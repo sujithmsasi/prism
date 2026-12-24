@@ -161,8 +161,8 @@ real table at the end, in one step. So a fill that stops or fails changes nothin
 
 Good to know:
 - **It works only once**, in a table without old versions.
-- Nothing that the table has now is lost. Rows from before the first day stay, a start that the table knows better is used, and a
-  key keeps its `created_ts`.
+- Nothing that the table has now is lost. Rows from before the first day stay, a start that the table knows better is used, and
+  `created_ts` is the earliest time that the table or the datalake knows.
 - PRISM reads the datalake as it is now. A file that came late counts on its business date. So the past can be more right than
   the table of a model that ran on each day.
 - PRISM uses the logic and the settings of today for all days.

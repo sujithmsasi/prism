@@ -1173,9 +1173,9 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               {detail.data?.publish_blocked ? detail.data.publish_blocked : isNew ? "Save the draft first." : dirty ? "Save your changes before publishing or running." : status === "draft" ? "Publish makes this the version that runs." : "Run builds the table from the saved spec."}
             </span>
           </div>
-          {!isNew && detail.data?.has_published && keepsHistory(spec) && !dirty && (
+          {!isNew && detail.data?.has_published && keepsHistory(detail.data.spec) && (
             <FillHistory domain={domain} model={model} engine={chosenEngine} oldVersions={dataEngine === chosenEngine ? data.data?.old_versions ?? 0 : 0}
-              blocked={run.isPending ? "Wait until the run has ended." : undefined} onDone={refresh} />
+              blocked={run.isPending ? "Wait until the run has ended." : dirty ? "Save your changes first, or leave them out." : undefined} onDone={refresh} />
           )}
           {!isNew && runs.length > 0 && (
             <div className="space-y-2">

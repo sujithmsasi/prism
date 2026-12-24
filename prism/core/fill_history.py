@@ -177,13 +177,14 @@ def plan(settings: Settings, domain: str, model: str, engine: str | None = None,
     engine = catalog.resolve_engine(settings, engine)
     spec, status = modelling.load_model(settings, domain, model)
     out: dict[str, Any] = {"why": None, "earliest": None, "first": None, "every": every, "builds": 0, "seconds": None, "engine": engine,
-                           "notes": []}
+                           "notes": [], "first_build": None, "every_day": False}
     try:
         _refused(settings, spec, status, engine)
         behind, days, earliest = _known(settings, spec, engine)
         first = first or earliest
         out |= {"earliest": earliest.isoformat(), "first": first.isoformat()}
-        out["builds"] = len(_chosen(days, earliest, behind.of_run, first, every)) + 1
+        steps = _chosen(days, earliest, behind.of_run, first, every)
+        out |= {"builds": len(steps) + 1, "first_build": steps[0].isoformat(), "every_day": behind.of_run}
         out["notes"] = [f"The table of {n} keeps keys that its inputs do not give any more. The past is built without them." for n in behind.keep]
     except (ModelError, catalog.NotFound, catalog.EngineUnavailable) as exc:
         return {**out, "why": str(exc)}
@@ -281,7 +282,7 @@ def _fill(settings: Settings, domain: str, model: str, engine: str, spec: ModelS
     record: dict[str, Any] = {"run_id": run_id, "started": started.isoformat(), "spec_status": "published", "table": f"{spec.layer}.{model}",
                               "engine": engine, "mode": spec.build.mode, "load": spec.load.model_dump(), "inputs": [], "tests": [], "rows_out": 0,
                               "filled": {"first": steps[0].isoformat(), "every": every, "builds": len(steps) + 1}}
-    with run_log.capture(f"fill-{run_id}"):
+    with run_log.capture(f"fill-{run_id}", own=True):
         try:
             run_log.log(f"Fill the past of {spec.layer}.{model} on the {engine} engine: {len(steps)} past "
                         f"{'day' if len(steps) == 1 else 'days'}, and the rows of now")

@@ -1744,6 +1744,8 @@ export interface FillPlan {
   seconds: number | null; // a guess from the last run
   engine: string;
   notes: string[];
+  first_build: string | null;
+  every_day: boolean; // a value of the run goes into the rows, so no day is left out
 }
 export interface FillProgress {
   running: { done: number; builds: number; day: string | null; stopping: boolean } | null;

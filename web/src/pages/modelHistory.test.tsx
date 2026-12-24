@@ -251,7 +251,7 @@ describe("turning history on for a table with rows", () => {
 });
 
 describe("filling the past", () => {
-  const PLAN = { why: null, earliest: "2026-11-02", first: "2026-11-02", every: "day", builds: 40, seconds: 300, engine: "local", notes: [] };
+  const PLAN = { why: null, earliest: "2026-11-02", first: "2026-11-02", every: "day", builds: 40, seconds: 300, engine: "local", notes: [], first_build: "2026-11-02", every_day: false };
   const shown = (over: Partial<Parameters<typeof FillHistory>[0]> = {}) =>
     wrap(<FillHistory domain="fin" model="payment_card" engine="local" oldVersions={0} onDone={() => {}} {...over} />);
 
@@ -268,10 +268,12 @@ describe("filling the past", () => {
     expect((screen.getByLabelText("First day") as HTMLInputElement).value).toBe("2026-11-02");
     expect(calls.some((c) => c.method === "POST")).toBe(false);
 
-    routes["/fill-history"] = { ...PLAN, every: "month", builds: 3 };
+    routes["/fill-history"] = { ...PLAN, every: "month", builds: 3, first_build: "2026-11-30", every_day: true };
+    expect(screen.getByText(/Days without a change in the datalake are left out/)).toBeTruthy();
     choose("Build the rows of", "month");
     const go = await screen.findByRole("button", { name: "Start 3 builds" });
     await waitFor(() => expect((go as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByText(/The first build is for 2026-11-30. The model uses a value of the run/)).toBeTruthy();
     routes["/progress"] = { running: { done: 1, builds: 3, day: "2026-11-30", stopping: false } };
     fireEvent.click(go);
     await screen.findByText(/build 2 of 3 \(2026-11-30\)/);

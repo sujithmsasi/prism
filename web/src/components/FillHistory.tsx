@@ -58,7 +58,9 @@ export function FillHistory({ domain, model, engine, blocked, oldVersions, onDon
             <Square /> {running.stopping ? "Stopping…" : "Stop"}
           </Button>
         </div>
-        <progress className="h-2 w-full" value={running.done} max={running.builds} aria-label="Builds done" />
+        <div className="h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Builds done" aria-valuenow={running.done} aria-valuemin={0} aria-valuemax={running.builds}>
+          <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${(100 * running.done) / running.builds}%` }} />
+        </div>
         <p className="text-xs text-muted-foreground">You can leave this page. The table changes only at the end, in one step.</p>
       </div>
     );
@@ -80,12 +82,12 @@ export function FillHistory({ domain, model, engine, blocked, oldVersions, onDon
           {p && (p.earliest || !p.why) && (
             <div className="flex flex-wrap items-end gap-3">
               <div>
-                <Label>First day</Label>
+                <Label className="block">First day</Label>
                 <Input type="date" aria-label="First day" className="mt-1 w-40" value={first || p.earliest || ""} min={p.earliest ?? undefined} onChange={(e) => setFirst(e.target.value)} />
               </div>
               <div>
-                <Label>Build the rows of</Label>
-                <NativeSelect aria-label="Build the rows of" className="mt-1 w-56" value={every} onChange={(e) => setEvery(e.target.value as "day" | "month")}>
+                <Label className="block">Build the rows of</Label>
+                <NativeSelect aria-label="Build the rows of" className="mt-1 w-64" value={every} onChange={(e) => setEvery(e.target.value as "day" | "month")}>
                   <option value="day">Each day</option>
                   <option value="month">The last day of each month</option>
                 </NativeSelect>
@@ -97,7 +99,7 @@ export function FillHistory({ domain, model, engine, blocked, oldVersions, onDon
               <p>
                 <strong>{p.builds.toLocaleString()} builds</strong>
                 {p.seconds ? `, ${aboutTime(p.seconds)}.` : ". PRISM can tell the time after the first run of this model."}{" "}
-                <span className="text-muted-foreground">Days without a change in the datalake are left out. The last build gives the rows of now.</span>
+                <span className="text-muted-foreground">{p.first_build !== p.first && `The first build is for ${p.first_build}. `}{p.every_day ? "The model uses a value of the run, such as the business date, so no build is left out." : "Days without a change in the datalake are left out."} The last build gives the rows of now.</span>
               </p>
               {p.notes.map((n) => <p key={n} className="text-xs text-muted-foreground">{n}</p>)}
               {blocked && <p className="text-xs text-muted-foreground">{blocked}</p>}

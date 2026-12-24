@@ -591,7 +591,8 @@ def test_it_can_be_stopped_and_only_one_runs(local, monkeypatch):
     with pytest.raises(ModelError, match="PRISM fills the past of card_payment now"):
         modelling.delete_model(local.settings, D, "card_payment")
     local.put(paid("other"))
-    local.run("other")  # other runs go on between two builds
+    other = local.run("other")  # other runs go on between two builds
+    assert other["log"] and not any("card_payment" in line["text"] for line in other["log"])
     fill_history.stop(local.settings, D, "card_payment")
     go.set()
     for _ in range(200):
@@ -599,6 +600,7 @@ def test_it_can_be_stopped_and_only_one_runs(local, monkeypatch):
             break
         time.sleep(.05)
     last = next(r for r in modelling._runs(local.settings, D, "card_payment") if "filled" in r)
+    assert "Fill the past of" in last["log"][0]["text"] and not any("master.other" in line["text"] for line in last["log"])
     assert last["status"] == "skipped" and "Stopped after 2 of 4 builds" in last["message"]
     listed = next(m for m in modelling.list_models(local.settings, D) if m["model"] == "card_payment")
     assert listed["last_run"]["status"] == "passed"  # a fill that changed nothing says nothing about the table
@@ -663,6 +665,7 @@ def test_the_page_gets_the_plan_and_starts_it(local):
     url = f"/api/domains/{D}/models/card_payment/fill-history"
     told = client.get(url, params={"every": "day"}).json()
     assert (told["why"], told["builds"], told["earliest"]) == (None, 4, str(day(1)))
+    assert told["first_build"] == str(day(1)) and told["every_day"] is False
     assert client.get(url, params={"first": "2027-01-01"}).json()["why"] == "Choose a first day before today"
     assert client.post(url, json={"first": "2026-01-01", "every": "day"}).status_code == 409
     assert client.post(url, json={"every": "day"}).status_code == 202
