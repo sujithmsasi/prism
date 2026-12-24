@@ -70,6 +70,11 @@ describe("the type of a master decides about history", () => {
     expect(now.history).toBe("scd1");
     choose("Type of master", "component");
     expect(keep()!.checked || keep()!.disabled).toBe(false);
+    choose("Type of master", "transaction");
+    choose("Type of master", "component"); // off at first, also after a look at another type
+    expect(keep()!.checked).toBe(false);
+    const saved = setMasterType(base(), "transaction");
+    expect(setMasterType(saved, "component", true).history).toBe("scd2"); // the table has old versions
   });
 
   it("keeps history in a new base table as standard, and changes no table that is there already", () => {
@@ -189,13 +194,14 @@ describe("reading a table with history", () => {
   });
 
   it("shows the latest rows, and all versions of one row", async () => {
-    const calls = server({ "/versions-of-row": { columns: ["card_id", "country", "latest_row_indicator"], rows: [
+    const calls = server({ "/versions-of-row": { columns: ["card_id", "country", "latest_row_indicator"], history: ["latest_row_indicator"], rows: [
       { card_id: 1, country: "US", latest_row_indicator: "Y" }, { card_id: 1, country: "IN", latest_row_indicator: "N" }] } });
     const data = { table: "master.payment_card", columns: ["card_id", "country", "key_hash"], total: 1, old_versions: 1, rows: [{ card_id: 1, country: "US", key_hash: "k1" }] };
     wrap(<ModelRows domain="fin" spec={base()} data={data} engine="local" />);
     expect(screen.getByText("1 latest row, 1 old version")).toBeTruthy();
     choose("Show all versions of", "k1");
     expect(await screen.findByText("IN")).toBeTruthy();
+    expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["card_id", "latest_row_indicator", "country"]);
     expect(calls[0].url).toContain("key_hash=k1");
     cleanup();
     wrap(<ModelRows domain="fin" spec={base()} data={{ ...data, old_versions: null }} engine="local" />);

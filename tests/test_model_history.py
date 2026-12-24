@@ -638,6 +638,12 @@ def test_prism_proposes_the_columns_that_start_no_version(settings):
     assert model_history.proposed(settings, D, card())["not_for"] == []
 
 
+def test_a_column_that_cannot_be_followed_is_never_left_out_by_itself(settings):
+    World(settings)
+    data = card("SELECT s.card_id, s.country, wrong.changed_on < :business_date AS is_old FROM s")
+    assert model_history.proposed(settings, D, data)["not_for"] == []
+
+
 def test_prism_proposes_a_daily_column_that_comes_through_another_model(settings):
     World(settings)
     daily = source_model("daily") | {"build": {"mode": "sql", "sql": "SELECT p.pan_id AS card_id, p.issuer_country AS country, "

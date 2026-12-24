@@ -436,5 +436,5 @@ def _of_the_day(settings: Settings, spec: ModelSpec, behind: tuple[str, ...]) ->
     relation, _ = lineage.model_relation(spec.model_dump_json(include=lineage.BUILD), given)
     # A parameter that the model declares has the same value each day
     moves = {*BUILTIN_PARAMS, sql_lineage.CLOCK} - {p.name for p in spec.params}
-    return {c: all(day.get(leaf) for leaf in made.sources) for c, made in relation.columns.items()
+    return {c: not made.unknown and all(day.get(leaf) for leaf in made.sources) for c, made in relation.columns.items()
             if made.params & moves or day.keys() & made.sources.keys()} if relation else {}

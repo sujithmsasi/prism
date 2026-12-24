@@ -15,13 +15,13 @@ const TYPES = {
   component: { label: "Component master", about: "A part that other masters are built from. You choose if old versions are kept." },
 };
 
-export function MasterTypeField({ spec, setSpec }: { spec: ModelSpec; setSpec: (s: ModelSpec) => void }) {
+export function MasterTypeField({ spec, setSpec, kept = false }: { spec: ModelSpec; setSpec: (s: ModelSpec) => void; kept?: boolean }) {
   if (spec.layer !== "master") return null;
   const type = spec.master_type ?? "";
   return (
     <div className="max-w-xl">
       <Label>Type of master</Label>
-      <NativeSelect value={type} onChange={(e) => setSpec(setMasterType(spec, (e.target.value || null) as ModelSpec["master_type"]))} className="mt-1 w-64" aria-label="Type of master">
+      <NativeSelect value={type} onChange={(e) => setSpec(setMasterType(spec, (e.target.value || null) as ModelSpec["master_type"], kept))} className="mt-1 w-64" aria-label="Type of master">
         <option value="">Not chosen yet</option>
         {Object.entries(TYPES).map(([v, t]) => <option key={v} value={v}>{t.label}</option>)}
       </NativeSelect>
@@ -142,7 +142,7 @@ export function ConfirmHistory({ table, about, onSave, onClose }: {
       <div>
         <div className="font-medium">Models in PRISM</div>
         {about.readers.length ? (
-          <p>{about.readers.join(", ")} {about.readers.length === 1 ? "reads" : "read"} this table. Nothing changes there: they get only the latest rows.</p>
+          <p>{about.readers.join(", ")} {about.readers.length === 1 ? "reads" : "read"} this table. Nothing changes there: {about.readers.length === 1 ? "it gets" : "they get"} only the latest rows.</p>
         ) : <p>No model reads this table.</p>}
       </div>
       <Callout tone="warn" icon={<History />} title="Saved queries, and reports outside PRISM, will see the old versions too">
@@ -173,6 +173,8 @@ export function ModelRows({ domain, spec, data, engine }: {
   });
   if (data.old_versions == null) return <DataTable columns={data.columns} rows={data.rows} systemColumns={SYSTEM} />;
   const name = (r: Record<string, unknown>) => spec.key.map((k) => String(r[k] ?? "blank")).join(", ");
+  const first = [...spec.key, ...(versions.data?.history ?? [])]; // what tells the versions of a row apart comes first
+  const listed = [...data.rows].sort((a, b) => name(a).localeCompare(name(b), undefined, { numeric: true }));
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -183,12 +185,12 @@ export function ModelRows({ domain, spec, data, engine }: {
           Show all versions of
           <NativeSelect value={row} onChange={(e) => setRow(e.target.value)} className="w-64" aria-label="Show all versions of">
             <option value="">Choose a row</option>
-            {data.rows.map((r) => <option key={String(r.key_hash)} value={String(r.key_hash)}>{name(r)}</option>)}
+            {listed.map((r) => <option key={String(r.key_hash)} value={String(r.key_hash)}>{name(r)}</option>)}
           </NativeSelect>
         </label>
       </div>
       <ErrorState error={versions.error} />
-      {row && versions.data ? <DataTable columns={versions.data.columns} rows={versions.data.rows} systemColumns={SYSTEM} />
+      {row && versions.data ? <DataTable columns={[...first, ...versions.data.columns.filter((c) => !first.includes(c))]} rows={versions.data.rows} systemColumns={SYSTEM} />
         : <DataTable columns={data.columns} rows={data.rows} systemColumns={SYSTEM} />}
     </div>
   );

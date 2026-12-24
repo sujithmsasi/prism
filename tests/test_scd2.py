@@ -89,7 +89,7 @@ def test_jdbc_scd2_run_then_changes_then_reprocess(settings):
     changes = catalog.run_object(settings, spec)[0]
     assert changes["status"] == "succeeded", changes["message"]
     assert changes["rows"]["base_inserted"] == 2 and changes["rows"]["base_updated"] == 2
-    assert changes["rows"]["base_total"] == 42  # current versions; the key removed at the source stays in base
+    assert changes["rows"]["base_total"] == 41  # latest rows: the key removed at the source is closed in base too (D214)
     assert changes["rows"]["datalake_deleted"] == 1  # the full extract closes it in the datalake
     assert next(c for c in changes["checks"] if c["name"] == "key_unique")["status"] == "pass"
     assert catalog.preview(settings, spec, "base")["total"] == 44  # plus two closed versions

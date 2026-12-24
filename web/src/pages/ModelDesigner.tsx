@@ -939,7 +939,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               </div>
             </div>
           </div>
-          <MasterTypeField spec={spec} setSpec={setSpec} />
+          <MasterTypeField spec={spec} setSpec={setSpec} kept={!isNew && !!detail.data && keepsHistory(detail.data.spec)} />
           <SpeedFields allowUnset value={spec} errors={fieldErrors(save.error)} onChange={(v) => setSpec({ ...spec, ...v })} />
           <div>
             <Label>Description</Label>

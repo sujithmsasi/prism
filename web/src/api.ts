@@ -2715,7 +2715,7 @@ export const api = {
   keepHistory: (domain: string, spec: ModelSpec) =>
     request<HistoryAbout>(`/api/domains/${domain}/models/keep-history`, { method: "POST", body: JSON.stringify({ spec }) }),
   versionsOfRow: (domain: string, model: string, keyHash: string, engine?: string) =>
-    request<{ columns: string[]; rows: Record<string, unknown>[] }>(
+    request<{ columns: string[]; history: string[]; rows: Record<string, unknown>[] }>(
       `/api/domains/${domain}/models/${model}/versions-of-row${query({ key_hash: keyHash, engine })}`,
     ),
   sqlParts: (domain: string, spec: Pick<ModelSpec, "inputs" | "build" | "params">, edit?: SqlEdit) =>

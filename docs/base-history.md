@@ -19,7 +19,7 @@ No table that you have today changes by itself. A master without a type keeps on
 
 ## Turn it on
 
-1. Open the model and choose **Edit**. For a master, choose the **Type of master** in the step **Target**.
+1. Open the model. For a master, choose the **Type of master** in the step **Target**.
 2. In the step **Review and publish**, tick **Keep history**. For a transaction master it is on, and you cannot turn
    it off. For a new base table it is on, and you can turn it off.
 3. Some columns change on each run, such as the business date. In a new table PRISM leaves them out by itself. In an older
@@ -73,7 +73,8 @@ If a column changes its type and an old value does not fit, the run stops and no
 
 - Models, live marts, the end of day check and lineage get **only the latest rows**, with the same columns as before.
 - A model gets every version with **Every version, old ones too** on its input (`read: history`).
-- On the model page, **Show all versions of** gives the versions of one row.
+- On the model page, **Show all versions of** gives the versions of one of the rows shown there. For another row, use the query
+  page.
 - **Reports and tools outside PRISM see the old versions too.** They must read only the rows with `latest_row_indicator = 'Y'`.
 - The **Query** page and its saved queries also see the table as it is. A table with old versions has the word *history* beside
   it. The first query for a model already leaves the old versions out.

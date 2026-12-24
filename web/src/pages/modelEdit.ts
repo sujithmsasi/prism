@@ -315,11 +315,12 @@ export function setVersions(spec: ModelSpec, change: NonNullable<ModelSpec["vers
   return { ...spec, versions: Object.keys(kept).length ? kept : null };
 }
 
-/** A gold master keeps no history, a transaction master always does, and a component master has the choice. */
-export function setMasterType(spec: ModelSpec, type: ModelSpec["master_type"]): ModelSpec {
+/** A gold master keeps no history, a transaction master always does, and a component master has the choice: off at first.
+ *  `kept`: the saved model keeps history, which a component master can go on with. */
+export function setMasterType(spec: ModelSpec, type: ModelSpec["master_type"], kept = false): ModelSpec {
   const next = { ...spec, master_type: type ?? null };
   if (type === "transaction") return setHistory(next, true);
-  return type === "component" ? next : setHistory(next, false);
+  return type === "component" && (kept || spec.master_type !== "transaction") ? next : setHistory(next, false);
 }
 
 /** Another layer: only a master has a type, and a mart keeps no history. A new base table keeps it as standard. */

@@ -399,8 +399,9 @@ def _check_history_change(settings: Settings, spec: ModelSpec, confirmed: bool) 
     about = history_of(settings, before)
     table = f"{before.layer}.{before.model}"
     if about["keeps"] and not spec.keeps_history:
-        raise ModelError(f"{table} keeps {about['old']} old {'version' if about['old'] == 1 else 'versions'}. Without Keep "
-                         "history the old versions would be lost, so it cannot be turned off. Make a new model instead")
+        raise ModelError(f"{table} keeps history, with {about['old']} old {'version' if about['old'] == 1 else 'versions'} now. "
+                         "Turning it off, or another type or layer without history, is refused, because the old versions "
+                         "would be lost. Make a new model instead")
     if spec.keeps_history and about["rows"] and not about["keeps"]:
         readers = f" In PRISM it is read by {', '.join(about['readers'])}: they get only the latest rows, as before." \
             if about["readers"] else ""
@@ -450,8 +451,9 @@ def versions_of_row(settings: Settings, domain: str, model: str, key_hash: str, 
         with catalog.engine_session(settings) as eng:
             table = eng.versions_of(spec.layer, spec.model, key_hash)
     if table is None:
-        return {"columns": [], "rows": []}
-    return {"columns": table.column_names, "rows": _rows(table)}
+        return {"columns": [], "history": [], "rows": []}
+    history = [c for c in model_history.names(settings) if c in table.column_names]
+    return {"columns": table.column_names, "history": history, "rows": _rows(table)}
 
 
 def _check_change_list_names(settings: Settings, domain: str, spec: ModelSpec) -> None:
