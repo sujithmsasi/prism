@@ -689,14 +689,15 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const [testValues, setTestValues] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    if (detail.data && !spec) {
+    // Only from a read made now: an agent build may have changed the model since this page last had it (D206).
+    if (detail.data && detail.isFetchedAfterMount && !spec) {
       latest.current = detail.data.spec;
       setSpecState(detail.data.spec);
       setEarlier(detail.data.earlier ?? null);
       setTab(TAB_OF[detail.data.spec.build.mode]);
       setStep(WIZARD_STEPS.length - 1); // an existing model opens on its review
     }
-  }, [detail.data, spec]);
+  }, [detail.data, detail.isFetchedAfterMount, spec]);
   useEffect(() => {
     if (spec) setKeyText(spec.key.join(", "));
   }, [spec?.key.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
