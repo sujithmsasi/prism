@@ -74,7 +74,7 @@ A typed step is better than SQL wherever it fits: the form checks the columns as
 
 Inputs stay as in D50 (catalog objects or other models, each with an alias), with three additions:
 
-- `read`: `current` (latest row per key; `is_current` on an SCD2 datalake table; the default, as D51 does locally), `history` (every version, for point-in-time joins), or `changes` (only the keys changed since this model last ran, from the input's change list, as in "Reading it" in `docs/change-list.md`). Locally `changes` still reads every current row.
+- `read`: `current` (latest row per key; `is_current` on an SCD2 datalake table; the default, as D51 does locally), `history` (every version, for point-in-time joins), or `changes` (only the keys changed since this model last ran, from the input's change list, as in "Reading it" in `docs/change-list.md`). Locally `changes` still reads every current row. A mart can also use `live`, which works out the input model again (D211, `docs/live-mart.md`).
 - `filter`: an optional SQL condition applied at read time.
 - `catalog`: optional, a logical catalog name for an input that lives in another catalog or account (the scan reads one table that way). The domain's configuration maps the name to a real catalog per environment; the spec never holds an account id.
 
