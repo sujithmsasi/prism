@@ -38,7 +38,8 @@ NAMED = {"totals": ["amount"], "by": "currency_code"}
 
 
 @pytest.fixture
-def sample(settings):
+def sample(settings, monkeypatch):
+    monkeypatch.setenv("PRISM_APS_URL", "")  # put back after the test, so no other test sees the sample database
     jdbc_source.use_sample(settings, D, "aps")
     return settings.root / jdbc_source.SAMPLE_DIR
 
