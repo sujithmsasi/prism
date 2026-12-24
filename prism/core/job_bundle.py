@@ -1757,7 +1757,7 @@ def model_reasons(settings: Settings, spec: Any, lumen_version: str, repo: Domai
                    "would replace the right total. So the model cannot be published this way. Set the input to read its "
                    "current rows, and set Rebuild to \"Only the changed rows\" in the model's load settings.")
     if reads_live(spec):
-        out.append("This mart reads a model live, and PRISM does not write its job for AWS yet. It runs in PRISM. To publish now, "
+        out.append("This mart reads an input live, and PRISM does not write its job for AWS yet. It runs in PRISM. To publish now, "
                    "set the input to read the saved table.")
     since = str((_config(settings).get("runtime") or {}).get("rebuild_changed_since")
                 or lumen_releases.since(settings, REBUILD_CHANGED, REBUILD_CHANGED_SINCE))

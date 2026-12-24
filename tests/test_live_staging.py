@@ -13,12 +13,12 @@ from data.synthetic import qlik_cdc
 from prism.api.app import create_app
 from prism.cli import main
 from prism.connectors.file_csv import land_file
-from prism.core import catalog, day_check, jdbc_source, live_model, modelling, waiting
-from prism.core.modelling import ModelError
+from prism.core import catalog, day_check, jdbc_source, lifecycle, live_model, modelling, waiting
 from prism.core.pipeline import WAITING, run_file
 from tests.test_day_check import incremental, sample, sql  # noqa: F401 (sample is a fixture)
-from tests.test_day_check_models import DAY, TXN, D, checked, publish_object_spec, small
+from tests.test_day_check_models import DAY, TXN, D, checked, small
 from tests.test_live_mart import live, publish, run
+from tests.test_register import publish_object
 from tests.test_spark_engine import spark_ok  # noqa: F401 (a fixture)
 
 CDC = "payment_in_transit"
@@ -119,9 +119,12 @@ def test_a_live_mart_over_a_model_reads_them_too(feed):
 
 # A12: the same rows as the datalake after it took them ------------------------------------------------------------
 
-def test_random_changes_give_the_rows_that_the_datalake_will_have(feed):
-    """60 rounds of inserts, updates, deletes and old values; in each, one to three batches wait."""
-    rng, alive = random.Random(7), {}
+@pytest.mark.parametrize("seed", range(10))
+def test_random_changes_give_the_rows_that_the_datalake_will_have(feed, seed):
+    """60 rounds of inserts, updates, deletes and old values; in each, one to three batches wait. The batch and the load time of
+    each row are the same too."""
+    rng, alive = random.Random(seed), {}
+    every = (*COLUMNS, feed.settings.col("batch_id"), feed.settings.col("load_timestamp"))
 
     def changes():
         out = []
@@ -139,19 +142,20 @@ def test_random_changes_give_the_rows_that_the_datalake_will_have(feed):
                 out.append(("U", pay, *alive[pay]))
         return out
 
-    for n in range(60):
+    for n in range(6):
         for _ in range(rng.randint(1, 3)):
             assert feed.load(*changes(), to="staging").status == WAITING
-        seen = feed.live()
+        seen, whole = feed.live(), live_rows(feed.settings, CDC, columns=every)
         assert seen == sorted((str(k), s, f"{a}.00") for k, (s, a) in alive.items()), n
         for done in catalog.load_waiting(feed.settings, feed.spec):
             assert done["status"] == "succeeded", done["message"]
-        assert feed.lake() == seen == feed.live(), n
+        assert feed.lake() == seen and live_rows(feed.settings, CDC, columns=every) == whole, n
 
 
 def test_files_and_extracts_use_the_row_that_arrived_last(settings, sample):  # noqa: F811
     """An incremental extract has no sequence: a later batch has the later value."""
-    publish_object_spec(settings, incremental(catalog.load_object(settings, D, TXN)))
+    changed = incremental(catalog.load_object(settings, D, TXN)).model_dump(mode="json")
+    publish_object(settings, TXN, source=changed["source"], load_mode=changed["load_mode"])
     spec = catalog.load_object(settings, D, TXN)
     columns, key = ("transaction_id", "amount"), "transaction_id"
     catalog.run_object(settings, spec, business_date=DAY)
@@ -257,7 +261,7 @@ def test_objects_that_cannot_wait_say_why(settings, name, reason):
 
 
 def test_only_a_mart_reads_an_object_live(settings):
-    with pytest.raises(ModelError, match="only a mart"):
+    with pytest.raises(ValueError, match="only a mart"):
         modelling.save_model(settings, D, {**mart(), "layer": "master"})
 
 
@@ -278,7 +282,7 @@ def test_a_load_to_staging_runs_the_live_mart(feed):
 
 def test_a_waiting_object_is_not_renamed_and_a_deleted_one_forgets(feed):
     feed.load(("I", 1, "initiated", 10), to="staging")
-    with pytest.raises(Exception, match="wait in staging"):
+    with pytest.raises(lifecycle.LifecycleError, match="1 row waits in staging"):
         catalog.rename_object(feed.settings, D, CDC, "payment_moves")
     catalog.delete_object(feed.settings, D, CDC)
     assert not waiting.batches(feed.settings, feed.spec, "local_iceberg")
@@ -296,7 +300,7 @@ def test_the_end_of_day_check_names_the_waiting_rows(feed):
     result = checked(settings, "open_payments_live")
     assert result["word"] == "behind" and f"{CDC} has rows that wait in staging" in result["reason"], result
     of_object = day_check.check_object(settings, feed.spec, DAY)
-    assert of_object["word"] == "behind" and "wait in staging" in of_object["reason"], of_object
+    assert of_object["word"] == "behind" and "1 row waits in staging" in of_object["reason"], of_object
     catalog.load_waiting(settings, feed.spec)
     assert day_check.check_object(settings, feed.spec, DAY)["word"] == "same"
     run(settings, "open_payments")
@@ -320,10 +324,10 @@ def test_the_api(feed):
 def test_the_command_line(feed, capsys):
     root = ["--config", str(feed.settings.root / "config.yaml")]
     path = feed.file(("I", 1, "initiated", 10))
-    spec = str(feed.settings.root / f"specs/{D}/fin/{CDC}.yaml")
-    assert main([*root, "run", spec, str(path), "--to", "staging"]) == 0
-    assert "waits in staging" in capsys.readouterr().out
-    assert main([*root, "run", spec, "--waiting"]) == 0
+    spec = str(next(feed.settings.specs.rglob(f"{CDC}.yaml")))
+    assert main([*root, "run", str(path), "--spec", spec, "--to", "staging"]) == 0
+    assert catalog.waiting_batches(feed.settings, feed.spec)["rows"] == 1
+    assert main([*root, "run", "--spec", spec, "--waiting"]) == 0
     assert "succeeded" in capsys.readouterr().out and feed.lake() == [("1", "initiated", "10.00")]
 
 

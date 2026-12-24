@@ -102,12 +102,11 @@ def test_the_new_fields_are_written_and_read_back(settings):
 
 @pytest.mark.parametrize("over, message", [
     ({"layer": "master"}, "only a mart"),
-    ({"inputs": [{"ref": TXN, "alias": "m", "kind": "object", "read": "live"}]}, "always read from the datalake"),
     ({"load": {"pattern": "append"}}, "adds rows"),
     ({"load": {"pattern": "merge", "rebuild": "changed", "delete_missing": True}}, "all its rows"),
     ({"load": {"pattern": "merge"}}, "removes the rows"),
     ({"inputs": [{"ref": MASTER, "alias": "m", "kind": "model"}],
-      "load": {"pattern": "merge", "delete_missing": True, "run_after_load": True}}, "reads a model live"),
+      "load": {"pattern": "merge", "delete_missing": True, "run_after_load": True}}, "reads an input live"),
     ({"build": {"mode": "steps", "output": "a", "steps": [{"name": "a", "type": "sql", "sql": "SELECT * FROM m"}]}}, "in steps"),
 ])
 def test_a_live_mart_that_cannot_work_is_refused(over, message):
@@ -217,7 +216,7 @@ def test_a_model_that_reads_a_model_goes_down_to_the_objects(ready):
     same(ready, "shop", "merchant_account, amount, n", key=("merchant_account",))
     spec = ModelSpec.model_validate(live(sql_text="SELECT m.merchant_account, m.amount FROM m", ref="shop"))
     whole = live_model.expanded(ready, spec)
-    assert [(i.ref, i.kind, i.read, i.filter) for i in whole.inputs] == [(TXN, "object", "current", "transaction_type = 'sale'")]
+    assert [(i.ref, i.kind, i.read, i.filter) for i in whole.inputs] == [(TXN, "object", "live", "transaction_type = 'sale'")]
     assert "10.5" in whole.build.sql and ":low" not in whole.build.sql
 
 
@@ -844,7 +843,7 @@ def test_a_live_mart_waits_with_its_pull_request(ready):
     spec = ModelSpec.model_validate(live())
     repo = DomainRepo(repo="a/b", root="data/prism")
     said = job_bundle.model_reasons(ready, spec, "0.12.0", repo, job_bundle.MODEL_ADAPTER)
-    assert any("reads a model live" in r for r in said)
+    assert any("reads an input live" in r for r in said)
 
 
 # A9: both engines --------------------------------------------------------------------------------------------------

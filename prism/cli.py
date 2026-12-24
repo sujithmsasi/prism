@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from prism.connectors.file_csv import land_file
-from prism.core import system_renames
+from prism.core import system_renames, waiting
 from prism.core.catalog import make_engine, reset_local_data
 from prism.core.config import Settings, load_settings
 from prism.core.pipeline import RunResult, run_file
@@ -94,6 +94,18 @@ def cmd_land(args, settings: Settings) -> int:
 
 def cmd_run(args, settings: Settings) -> int:
     spec = load_object_spec(_spec_path(settings, args.spec))
+    staging_only = args.to == "staging"
+    if staging_only and args.waiting:
+        print("Choose one: --to staging leaves rows in staging, and --waiting loads them")
+        return 1
+    if staging_only:
+        try:
+            waiting.check(spec, force=args.force, sample="extract_full" if args.full else None)
+        except waiting.CannotWait as exc:
+            print(exc)
+            return 1
+    if args.waiting:
+        return _load_waiting(args, settings, spec)
     if spec.source.connector == "jdbc":  # extract the table to landing, then run it (D49)
         from prism.core import catalog
         from prism.core.jdbc_source import SourceError
@@ -101,7 +113,7 @@ def cmd_run(args, settings: Settings) -> int:
         try:
             spec = catalog.load_object(settings, spec.domain, spec.object)
             results = catalog.run_object(settings, spec, sample="extract_full" if args.full else "extract",
-                                         force=args.force, engine=args.engine)
+                                         force=args.force, engine=args.engine, to=args.to)
         except catalog.EngineUnavailable as exc:
             print(exc)
             return 1
@@ -111,7 +123,7 @@ def cmd_run(args, settings: Settings) -> int:
         for r in results:
             print(f"{r['status']:24} {r['file']}  {r['message']}")
         _print_live_marts(results[-1].get("live_marts") if results else None)
-        return 0 if all(r["status"] in ("succeeded", "skipped_already_loaded") for r in results) else 2
+        return 0 if all(r["status"] in catalog.OK_STATUSES for r in results) else 2
     if spec.source.connector not in ("file_csv", "file_json", "cdc"):
         print(f"run is not available yet for {spec.source.connector} objects")
         return 1
@@ -134,11 +146,27 @@ def cmd_run(args, settings: Settings) -> int:
             print_json_run(r)
         _run_live_marts(settings, spec, runs, args.engine)
         return 0 if all(r["status"] in ("succeeded", "skipped_already_loaded") for r in runs) else 2
-    results = [run_file(settings, spec, f, engine, force=args.force, business_date=business_date) for f in files]
+    results = [run_file(settings, spec, f, engine, force=args.force, business_date=business_date, staging_only=staging_only) for f in files]
     for r in results:
         print_result(r)
     _run_live_marts(settings, spec, [r.to_dict() for r in results], args.engine)
     return 0 if all(r.ok for r in results) else 2
+
+
+def _load_waiting(args, settings: Settings, spec) -> int:
+    from prism.core import catalog
+
+    try:
+        results = catalog.load_waiting(settings, spec, engine=args.engine)
+    except catalog.EngineUnavailable as exc:
+        print(exc)
+        return 1
+    if not results:
+        print(f"no rows of {spec.object} wait in staging")
+    for r in results:
+        print(f"{r['status']:24} {r['file']}  {r['message']}")
+    _print_live_marts(results[-1].get("live_marts") if results else None)
+    return 0 if all(r["status"] in catalog.OK_STATUSES for r in results) else 2
 
 
 def _run_live_marts(settings: Settings, spec, results: list[dict], engine: str | None) -> None:
@@ -486,6 +514,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--full", action="store_true", help="jdbc: re-extract the whole table, ignoring the watermark")
     s.add_argument("--engine", choices=["local", "spark"], help="default: engine in config.yaml (local)")
     s.add_argument("--business-date", help="etl_business_date of the run, YYYY-MM-DD (default today, UTC)")
+    s.add_argument("--to", choices=["staging", "datalake"], default="datalake",
+                   help="staging: stop after the staging tests. The rows wait there for the next load")
+    s.add_argument("--waiting", action="store_true", help="load only the rows that wait in staging to the datalake")
     s.set_defaults(func=cmd_run)
 
     s = sub.add_parser("json-split", help="split a large JSON file into parts, to try a real file without a spec")

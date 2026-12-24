@@ -18,10 +18,10 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 
-from prism.core import catalog, freshness, model_steps
+from prism.core import catalog, freshness, model_steps, waiting
 from prism.core.config import Settings
 from prism.core.model_spec import Build, ModelInput, ModelSpec, _line_sql, model_sql, reads_live
-from prism.core.pipeline import SUCCEEDED
+from prism.core.pipeline import SUCCEEDED, WAITING
 from prism.core.spec import _check_snake
 
 _log = logging.getLogger("prism")
@@ -62,11 +62,13 @@ def expand(settings: Settings, spec: ModelSpec) -> Expanded:
     inputs: list[ModelInput] = []
     parts: list[str] = []
     for inp in spec.inputs:
-        if inp.read == "live":
+        if inp.read == "live" and inp.kind == "model":
             sql = _inside(settings, spec.domain, inp.ref, inp.alias, inputs, parts, names, (spec.model,), repeats)
             parts.append(_part(inp.alias, sql, inp.filter))
         else:
             inputs.append(inp)
+    if not parts:  # it reads only objects live, and the engine gives their rows
+        return Expanded(spec, "", repeats)
     given = "WITH " + ",\n".join(parts)
     sql = f"{given}\nSELECT * FROM (\n{model_sql(spec)}\n) AS __mart"
     return Expanded(spec.model_copy(update={"inputs": inputs, "build": Build(mode="sql", sql=sql)}), given, repeats)
@@ -100,7 +102,7 @@ def _inside(settings: Settings, domain: str, ref: str, prefix: str, inputs: list
         renamed[i.alias] = name = _new_name(f"{prefix}__{i.alias}", names, text)
         where = _with_values(spec, i.filter) if i.filter and i.filter.strip() else None
         if i.kind == "object":
-            inputs.append(ModelInput(ref=i.ref, alias=name, filter=where))
+            inputs.append(ModelInput(ref=i.ref, alias=name, read="live", filter=where))
         else:
             sql = _inside(settings, domain, i.ref, name, inputs, parts, names, (*on_way, ref), repeats)
             parts.append(_part(name, sql, where))
@@ -219,14 +221,16 @@ def business_date(settings: Settings, spec: ModelSpec) -> str | None:
 # What the page says ---------------------------------------------------------------------------------------------------
 
 def read_up_to(settings: Settings, spec: ModelSpec, engine: str) -> dict[str, Any]:
-    """For the record of a run that starts now: the end of the last load of each object behind the mart."""
+    """For the record of a run that starts now: the end of the last load of each object behind the mart, and how many of its rows
+    wait in staging."""
     found = []
     for ref in sources(settings, spec):
         owner = catalog.load_object(settings, spec.domain, catalog.table_owner(settings, spec.domain, ref))
-        loads = [r for r in catalog.runs_for(settings, owner) if "datalake" in (r.get("rows") or {})]
+        loads = [r for r in catalog.runs_for(settings, owner) if "datalake" in (r.get("rows") or {}) or r.get("status") == WAITING]
         mine = [r for r in loads if str(r.get("engine") or "local").startswith(engine)]
         # An object that only the other engine loaded is read there.
-        found.append({"ref": ref, "loaded": max((r["finished"] for r in mine or loads), default=None)})
+        found.append({"ref": ref, "loaded": max((r["finished"] for r in mine or loads), default=None),
+                      "waiting": sum(b["rows"] for b in waiting.batches(settings, owner, catalog.ENGINE_NAMES[engine]))})
     return {"data_up_to": max((s["loaded"] for s in found if s["loaded"]), default=None), "sources": found}
 
 
@@ -235,7 +239,7 @@ def about(settings: Settings, spec: ModelSpec, runs: list[dict[str, Any]]) -> di
     wrote = next((r for r in runs if r.get("status") == "passed" and r.get("live")), None)
     follows = []
     for i in spec.inputs:
-        if i.read == "live":
+        if i.read == "live" and i.kind == "model":
             try:
                 follows.append({"model": i.ref, "layer": followed(settings, spec.domain, i.ref).layer})
             except catalog.NotFound:  # it was deleted, and the build error says so
@@ -260,7 +264,7 @@ def after_loads(settings: Settings, domain: str, loads: dict[str, list[dict[str,
                 ) -> list[dict[str, Any]]:
     """Run each published live mart that asks for it, when one of these loads brought rows to an object behind it. `loads`: the
     results by object. The loads are finished, and nothing here can make them fail."""
-    loaded = {name for name, results in loads.items() if any(r.get("status") == SUCCEEDED for r in results)}
+    loaded = {name for name, results in loads.items() if any(r.get("status") in (SUCCEEDED, WAITING) for r in results)}
     if not loaded:
         return []
     from prism.core import modelling

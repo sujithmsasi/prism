@@ -460,7 +460,7 @@ def runs_locally(spec: ObjectSpec) -> bool:
 
 
 FAILED_STATUSES = {"stopped_tests_failed", "stopped_empty_file", "failed"}
-OK_STATUSES = {"succeeded", "skipped_already_loaded"}
+OK_STATUSES = {"succeeded", "skipped_already_loaded", "waiting_in_staging"}
 
 
 def object_health(last_run: dict[str, Any] | None, open_alerts: int, has_draft: bool) -> str:
@@ -1013,16 +1013,21 @@ def _mdm_file(sample: str) -> str:
 
 def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = None,
                force: bool = False, business_date: date | None = None,
-               engine: str | None = None, log_id: str | None = None) -> list[dict[str, Any]]:
+               engine: str | None = None, log_id: str | None = None, to: str | None = None) -> list[dict[str, Any]]:
     """Run now. With a sample, land that synthetic file first and run it; otherwise run every landed file.
 
     Files already loaded are skipped by the pipeline unless force is set. A jdbc object extracts its table
     to landing first (sample "extract_full" ignores the incremental watermark). business_date is the run's
     etl_business_date (default today, UTC); an earlier date is a backfill. engine picks local (default) or
     spark (D64); Spark that cannot start raises EngineUnavailable before anything is landed. log_id collects
-    the run's progress lines for the live log (D65).
+    the run's progress lines for the live log (D65). to "staging" stops after the staging tests, and the rows wait there (D212).
     """
-    from prism.core import run_log
+    from prism.core import run_log, waiting
+
+    if to not in (None, "datalake", "staging"):
+        raise ValueError(f"to is {to!r}; use datalake or staging")
+    if to == "staging":
+        waiting.check(spec, force=force, sample=sample)
 
     if not runs_locally(spec):
         raise NotRunnable(f"Run is not available yet for {spec.source.connector} objects; "
@@ -1047,20 +1052,47 @@ def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = Non
         with engine_session(settings, engine) as eng:
             monitor = getattr(eng, "monitor", None)
             with (monitor() if monitor else nullcontext()):
-                results = _run_with(settings, spec, eng, sample=sample, force=force, business_date=business_date)
+                results = _run_with(settings, spec, eng, sample=sample, force=force, business_date=business_date,
+                                    staging_only=to == "staging")
+    return _with_live_marts(settings, spec, results, engine)
+
+
+def waiting_batches(settings: Settings, spec: ObjectSpec, engine: str | None = None) -> dict[str, Any]:
+    """For the object page: whether a load can stop at staging, and the rows that wait there now (D212)."""
+    from prism.core import waiting
+
+    found = waiting.batches(settings, spec, ENGINE_NAMES[resolve_engine(settings, engine)])
+    reason = waiting.why_not(spec)
+    return {"can_wait": reason is None, "reason": reason, "rows": sum(b["rows"] for b in found),
+            "since": found[0]["staged_at"] if found else None,
+            "batches": [{k: b[k] for k in ("batch_id", "file", "rows", "etl_business_date", "staged_at")} for b in found]}
+
+
+def load_waiting(settings: Settings, spec: ObjectSpec, engine: str | None = None, log_id: str | None = None) -> list[dict[str, Any]]:
+    """Take the rows that wait in staging to the datalake, oldest batch first (D212). One result for each batch."""
+    from prism.core import pipeline, run_log
+
+    with run_log.capture(log_id), _run_lock:
+        run_log.log(f"Load the waiting rows: {spec.domain}.{spec.object} on the {resolve_engine(settings, engine)} engine")
+        with engine_session(settings, engine) as eng:
+            monitor = getattr(eng, "monitor", None)
+            with (monitor() if monitor else nullcontext()):
+                results = [r.to_dict() for r in pipeline.load_waiting(settings, spec, eng)]
     return _with_live_marts(settings, spec, results, engine)
 
 
 def _run_with(settings: Settings, spec: ObjectSpec, eng, *, sample: str | None, force: bool,
-              business_date: date | None) -> list[dict[str, Any]]:
+              business_date: date | None, staging_only: bool = False) -> list[dict[str, Any]]:
     from prism.connectors.file_csv import land_file
-    from prism.core.pipeline import run_file
+    from prism.core.pipeline import load_waiting, run_file
 
     if spec.source.connector == "jdbc":
         from prism.core import jdbc_source
 
-        return jdbc_source.run_extract(settings, spec, eng, full=sample == "extract_full", force=force,
-                                       business_date=business_date)
+        # Before the extract: one that finds no changed rows writes no file, and the waiting rows must load then too (D212).
+        first = [] if staging_only else [r.to_dict() for r in load_waiting(settings, spec, eng)]
+        return first + jdbc_source.run_extract(settings, spec, eng, full=sample == "extract_full", force=force,
+                                               business_date=business_date, staging_only=staging_only)
     if spec.source.connector == "salesforce":
         from prism.core import appflow, salesforce_pubsub, salesforce_pull
 
@@ -1081,7 +1113,8 @@ def _run_with(settings: Settings, spec: ObjectSpec, eng, *, sample: str | None, 
         from prism.core import json_source
 
         return json_source.run(settings, spec, eng, files, force=force, business_date=business_date)
-    return [run_file(settings, spec, f, eng, force=force, business_date=business_date).to_dict() for f in files]
+    return [run_file(settings, spec, f, eng, force=force, business_date=business_date, staging_only=staging_only).to_dict()
+            for f in files]
 
 
 def run_log_for(settings: Settings, spec: ObjectSpec, batch_id: str) -> dict[str, Any]:
@@ -1354,6 +1387,8 @@ def draft_from_schema_event(settings: Settings, spec: ObjectSpec, event: dict[st
 
 def rename_check(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     """Whether the UI can rename this object, and why not when it cannot."""
+    if obj in _object_paths(settings, domain) and (why := waiting_problem(settings, load_object(settings, domain, obj))):
+        return {"allowed": False, "reason": why}
     if obj in baseline_paths(settings, domain):
         return {"allowed": False,
                 "reason": "This object is defined by a spec file in the repo (specs/). Rename it there in a "
@@ -1362,6 +1397,14 @@ def rename_check(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     if group:
         return {"allowed": False, "reason": f"This object is in run group {group}. Remove it from the group first."}
     return {"allowed": True, "reason": None}
+
+
+def waiting_problem(settings: Settings, spec: ObjectSpec) -> str | None:
+    """A new name moves the tables, and rows that wait in staging must be in the datalake before that (D212)."""
+    from prism.core import waiting
+
+    found = waiting.batches(settings, spec)
+    return f"{waiting.note(sum(b['rows'] for b in found))} for {spec.object}. Load the waiting rows first." if found else None
 
 
 def _run_group_of(settings: Settings, domain: str, obj: str) -> str | None:

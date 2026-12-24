@@ -494,14 +494,14 @@ def profile_rows(settings: Settings) -> int:
 
 
 def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = False,
-                force: bool = False, business_date: date | None = None) -> list[dict[str, Any]]:
+                force: bool = False, business_date: date | None = None, staging_only: bool = False) -> list[dict[str, Any]]:
     """Extract the table to landing and run it through the pipeline. Returns one run result per landing file.
 
     The extract streams to disk in parts of chunk_rows rows (D69), and the parts load one after another, so a
     table of millions of rows never sits in memory at once. A full snapshot (load_mode full_file) split into parts
     loads each part without closing keys, then closes, once, the current datalake versions of keys that were in
     none of the parts, exactly as one big file would."""
-    from prism.core.pipeline import SKIPPED, SUCCEEDED, RunResult, run_file
+    from prism.core.pipeline import SKIPPED, SUCCEEDED, WAITING, RunResult, run_file
 
     src = spec.source
     sys = jdbc_system(settings, spec.domain, src.system)
@@ -548,7 +548,7 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
         if total > 1:
             log(f"Extract: loading part {i} of {total} ({path.name})")
         result = run_file(settings, part_spec, path, engine, force=force, now=now, business_date=business_date,
-                          part=(i, total), keys_seen=keys)
+                          part=(i, total), keys_seen=keys, staging_only=staging_only)
         if result.status == SKIPPED:
             if keys is not None:  # unchanged part: its keys are still in the snapshot, never closed
                 keys.update(part_keys(settings, part_spec, path, now, business_date))
@@ -558,7 +558,7 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
         d = result.to_dict()
         d["extract"] = {**info, "part": i}
         out.append(d)
-        if result.status not in (SUCCEEDED, SKIPPED):
+        if not result.ok:
             ok = False
             if i < total:
                 log(f"Extract: part {i} stopped ({result.status}); parts {i + 1} to {total} are left in landing "
@@ -569,7 +569,7 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
         out[-1]["rows"]["datalake_deleted"] = out[-1]["rows"].get("datalake_deleted", 0) + closed
         Ledger(settings.warehouse).add_run_rows(out[-1]["batch_id"], datalake_deleted=closed)
         log(f"Datalake: {closed} current version(s) closed for keys missing from the full snapshot")
-    if ok and incremental and ex.watermark is not None and out and out[-1]["status"] == SUCCEEDED:
+    if ok and incremental and ex.watermark is not None and out and out[-1]["status"] in (SUCCEEDED, WAITING):
         _save_watermark(settings, spec, ex.watermark, out[-1]["batch_id"])
     return out
 

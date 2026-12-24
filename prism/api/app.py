@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -64,6 +65,12 @@ class RunRequest(BaseModel):
     business_date: date | None = None  # etl_business_date of the run; default today (UTC), earlier = backfill
     engine: str | None = None  # local (default) or spark (D64)
     log_id: str | None = None  # the client's id for this run's live log, polled at /api/run-logs/{log_id} (D65)
+    to: str | None = None  # "staging": stop after the staging tests, and the rows wait there (D212)
+
+
+class LoadWaitingRequest(BaseModel):
+    engine: str | None = None
+    log_id: str | None = None
 
 
 class DayCheckRequest(BaseModel):
@@ -1378,12 +1385,9 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def runs(domain: str, name: str) -> list[dict[str, Any]]:
         return catalog.runs_with_groups(settings, obj(domain, name))
 
-    @app.post("/api/objects/{domain}/{name}/runs")
-    def run_now(domain: str, name: str, req: RunRequest) -> dict[str, Any]:
-        spec = obj(domain, name)
+    def loaded(spec: Any, load: Callable[[Any], list[dict[str, Any]]]) -> dict[str, Any]:
         try:
-            results = catalog.run_object(settings, spec, sample=req.sample, force=req.force,
-                                         business_date=req.business_date, engine=req.engine, log_id=req.log_id)
+            results = load(spec)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
         except catalog.EngineUnavailable as exc:  # Spark without Java, for example: nothing was landed or run
@@ -1393,6 +1397,21 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         except Exception as exc:  # noqa: BLE001 - show the reason in the UI instead of a bare 500
             raise HTTPException(status_code=500, detail=f"Run failed: {type(exc).__name__}: {exc}") from exc
         return {"results": results, "summary": catalog.object_summary(settings, spec)}
+
+    @app.post("/api/objects/{domain}/{name}/runs")
+    def run_now(domain: str, name: str, req: RunRequest) -> dict[str, Any]:
+        return loaded(obj(domain, name), lambda spec: catalog.run_object(
+            settings, spec, sample=req.sample, force=req.force, business_date=req.business_date, engine=req.engine,
+            log_id=req.log_id, to=req.to))
+
+    @app.get("/api/objects/{domain}/{name}/waiting")
+    def waiting_batches(domain: str, name: str, engine: str | None = None) -> dict[str, Any]:
+        """The rows that wait in staging, and whether a load of this object can stop there (D212)."""
+        return catalog.waiting_batches(settings, obj(domain, name), engine)
+
+    @app.post("/api/objects/{domain}/{name}/waiting/load")
+    def load_waiting(domain: str, name: str, req: LoadWaitingRequest) -> dict[str, Any]:
+        return loaded(obj(domain, name), lambda spec: catalog.load_waiting(settings, spec, engine=req.engine, log_id=req.log_id))
 
     @app.get("/api/objects/{domain}/{name}/schema-events")
     def schema_events(domain: str, name: str) -> list[dict[str, Any]]:

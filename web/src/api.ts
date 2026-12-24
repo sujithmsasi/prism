@@ -1565,7 +1565,7 @@ export interface ModelLoad {
   full_every?: string | null;
   /** Iceberg format of the model's table; left out: 2 (D198). */
   table_format?: 2 | 3;
-  /** A mart that reads a model live runs after each load of an object behind it (D211). */
+  /** A mart that reads an input live runs after each load of an object behind it (D211). */
   run_after_load?: boolean;
 }
 

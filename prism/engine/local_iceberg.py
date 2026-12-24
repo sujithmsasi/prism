@@ -1,6 +1,6 @@
 """Local Iceberg engine: PyIceberg with a SQLite catalog and a local warehouse folder. No Java needed.
 
-Tables: staging.<table> (current batch), datalake.<table> (SCD2 by standard: every version of every row, partitioned
+Tables: staging.<table> (current batch, and batches that wait), datalake.<table> (SCD2 by standard: every version of every row, partitioned
 by load date; or append-only), base.<table> (SCD1 or SCD2 MERGE).
 """
 
@@ -19,13 +19,13 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NamespaceAlreadyExistsError, NoSuchTableError
-from pyiceberg.expressions import And, EqualTo, In, IsNull, Or
+from pyiceberg.expressions import AlwaysTrue, And, EqualTo, In, IsNull, NotIn, Or
 from pyiceberg.io.pyarrow import ArrowScan
 from pyiceberg.table.snapshots import Operation
 from pyiceberg.types import BooleanType
 
 from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE
-from prism.core import change_list, standard_columns, table_format
+from prism.core import change_list, standard_columns, table_format, waiting
 from prism.core.config import Settings
 from prism.core.run_log import log
 from prism.core.spec import ObjectSpec
@@ -329,11 +329,39 @@ class LocalIcebergEngine(TableSchemas):
         return pa.concat_tables([old, self._arrow(spec, layer, new)], promote_options="default") if new else old
 
     # Layers ----------------------------------------------------------------------------------
+    staging_snapshot = None  # a waiting batch is found by its id
+
     def write_staging(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> int:
-        """Staging holds the current batch only."""
+        """Staging holds the current batch, and the batches that wait for the datalake load (D212)."""
         tbl = self.table(spec, "staging")
-        tbl.overwrite(self._arrow(spec, "staging", rows))
+        kept = [b["batch_id"] for b in waiting.batches(self.settings, spec, self.name)]
+        others = NotIn(self.settings.col("batch_id"), kept) if kept else AlwaysTrue()
+        tbl.overwrite(self._arrow(spec, "staging", rows), overwrite_filter=others)
         return len(rows)
+
+    def _staged(self, spec: ObjectSpec, batch: dict[str, Any]) -> pa.Table:
+        """The rows of a waiting batch, in the order of its file. It changes nothing in the table."""
+        tbl = self._found("staging", spec.table_name)
+        if tbl is None:
+            return self.schema(spec, "staging").empty_table()
+        one = EqualTo(self.settings.col("batch_id"), batch["batch_id"])
+        return standard_columns.arrange(self.settings, "staging", tbl.scan(row_filter=one).to_arrow())
+
+    def staged_rows(self, spec: ObjectSpec, batch: dict[str, Any]) -> list[dict[str, Any]]:
+        return self._staged(spec, batch).to_pylist()
+
+    def live_parts(self, spec: ObjectSpec, batches: list[dict[str, Any]]) -> tuple[pa.Table, pa.Table]:
+        """For a live mart: the datalake table, and the rows of these waiting batches with their key and their place (D212)."""
+        lake = self.load_arrow("datalake", spec.table_name)
+        parts = []
+        for n, batch in enumerate(batches, 1):
+            rows = self._staged(spec, batch)
+            keys = pa.array([key_hash(spec, r) for r in rows.select(spec.key).to_pylist()], pa.string())
+            for name, values in (("key_hash", keys), (waiting.BATCH_NO, pa.array([n] * len(rows), pa.int32())),
+                                 (waiting.ROW_NO, pa.array(range(1, len(rows) + 1), pa.int32()))):
+                rows = rows.append_column(name, values)
+            parts.append(rows)
+        return self.schema(spec, "datalake").empty_table() if lake is None else lake, pa.concat_tables(parts)
 
     def append_datalake(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> None:
         if not rows:

@@ -160,6 +160,9 @@ def rename_check(settings: Settings, domain: str, system: str) -> dict[str, Any]
     dom = catalog.load_domain(settings, domain)
     if system not in {s.name for s in dom.source_systems}:
         raise catalog.NotFound(f"source system {domain}.{system} not found")
+    for spec in catalog.live_specs(settings, domain):
+        if spec.source.system == system and (why := catalog.waiting_problem(settings, spec)):
+            return {"allowed": False, "reason": why, "seeded": _seeded(settings, domain, system)}
     return {"allowed": True, "reason": None, "seeded": _seeded(settings, domain, system)}
 
 
