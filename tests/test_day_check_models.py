@@ -412,6 +412,112 @@ def test_a_label_reaches_a_model_over_a_model(ready, monkeypatch):
     assert "EUR" not in json.dumps(result) and "sensitive" in result["reason"]
 
 
+PLAIN_TOPS = "SELECT c.transaction_id, c.coin, c.amount FROM c"
+
+
+@pytest.mark.parametrize("value", ["SUM(amount) FILTER (WHERE transaction_id = {0})",
+                                   "SUM(CASE WHEN transaction_id = {0} THEN amount END)", "SUM(amount * (transaction_id = {0})::INT)"])
+def test_a_condition_inside_a_masked_total_is_refused(ready, monkeypatch, value):
+    label(monkeypatch, "amount", "mask")
+    text = value.format("9000000001")
+    run(ready, small(day_check={"lines": [ROWS, {**AMOUNT, "input_value": text, "table_value": text}]}))
+    result = checked(ready, "daily")
+    assert [ln["line"] for ln in result["lines"]] == ["rows"] and "sensitive" in result["reason"]
+
+
+def test_the_rows_that_stay_do_not_show_a_hidden_value(ready, monkeypatch):
+    label(monkeypatch, "currency_code", "hide")
+    line = {**ROWS, "input_where": "currency_code = 'EUR'", "by": {"input": "transaction_id", "table": "transaction_id"}}
+    run(ready, small(day_check={"lines": [line]}))
+    result = checked(ready, "daily")
+    assert not result["lines"] and "sensitive" in result["reason"]
+
+
+@pytest.mark.parametrize("middle, text", [
+    (TXN, PLAIN_TOPS),  # a model with the name of an object
+    ("coins2", "WITH RECURSIVE n AS (SELECT 1 AS i) " + PLAIN_TOPS + " CROSS JOIN n"),  # SQL that PRISM cannot follow
+])
+def test_a_label_is_not_lost_on_the_way(ready, monkeypatch, middle, text):
+    label(monkeypatch, "currency_code", "hide")
+    run(ready, small("coins", "SELECT txn.transaction_id, txn.currency_code AS coin, txn.amount FROM txn"))
+    run(ready, small(middle, text, inputs=[{"ref": "coins", "alias": "c", "kind": "model"}], layer="master"))
+    line = {**ROWS, "input": "c", "by": {"input": "coin", "table": "coin"}}
+    run(ready, small("tops", PLAIN_TOPS, inputs=[{"ref": middle, "alias": "c", "kind": "model"}], layer="mart",
+                     day_check={"lines": [line]}))
+    result = checked(ready, "tops")
+    assert "EUR" not in json.dumps(result) and "sensitive" in result["reason"]
+
+
+KIND = [{"name": "kind", "type": "string", "default": "sale"}]
+MERGE = {"load": {"pattern": "merge"}, "params": KIND, "day_check": {"lines": [{**ROWS, "input_where": "transaction_type = :kind"}]}}
+
+
+@pytest.mark.parametrize("text", [
+    "WITH p AS (SELECT CAST(:kind AS VARCHAR) AS k) SELECT txn.transaction_id, txn.amount FROM txn JOIN p ON txn.transaction_type = p.k",
+    "WITH p AS (SELECT :kind AS k) SELECT txn.transaction_id, txn.amount FROM txn WHERE txn.transaction_type = (SELECT k FROM p)",
+    "WITH RECURSIVE n AS (SELECT 1 AS i) SELECT txn.transaction_id, txn.amount FROM txn, n WHERE txn.transaction_type = :kind",
+])
+def test_a_parameter_that_reaches_a_condition_through_a_column(ready, text):
+    modelling.save_model(ready, D, small(sql_text=text, **MERGE))
+    for kind in ("sale", "refund"):
+        assert modelling.run_model(ready, D, "daily", params={"kind": kind})["status"] == "passed"
+    result = checked(ready, "daily")
+    assert result["word"] == "not_checked" and "earlier runs" in result["reason"], result
+
+
+@pytest.mark.parametrize("text", [
+    "SELECT txn.transaction_id, txn.amount, :kind AS kind FROM txn",  # it only fills a column
+    "WITH RECURSIVE n AS (SELECT 1 AS i) SELECT txn.transaction_id, txn.amount FROM txn, n",
+])
+def test_a_merge_with_no_parameter_in_a_condition_is_compared(ready, text):
+    over = {} if "RECURSIVE" in text else {"params": KIND}
+    run(ready, small(sql_text=text, load={"pattern": "merge"}, day_check={"lines": [ROWS]}, **over))
+    assert checked(ready, "daily")["word"] == "same"
+
+
+RANKED = """WITH r AS (SELECT c.transaction_id, c.currency_code, c.amount, ROW_NUMBER() OVER (PARTITION BY {0} ORDER BY c.amount) AS rn
+            FROM c) SELECT transaction_id, currency_code, amount FROM r WHERE rn = {1}"""
+
+
+@pytest.mark.parametrize("by, n, loses", [
+    ("c.currency_code", 1, True), ("c.transaction_id, c.currency_code", 1, False),
+    ("c.transaction_id, c.currency_code, c.amount", 1, False), ("c.transaction_id, c.currency_code", 2, True),
+])
+def test_the_latest_row_of_each_key_loses_nothing(ready, by, n, loses):
+    key = ["transaction_id", "currency_code"]
+    run(ready, small("coins", "SELECT txn.transaction_id, txn.currency_code, txn.amount FROM txn", key=key))
+    top = small("tops", RANKED.format(by, n), key=key, layer="master", inputs=[{"ref": "coins", "alias": "c", "kind": "model"}])
+    assert any("does not use all rows" in note for note in proposed(ready, top)[0]["amount"]["notes"]) == loses
+
+
+def test_a_union_that_drops_repeated_rows_is_named(ready):
+    half = "SELECT txn.transaction_id, txn.amount FROM txn"
+    assert any("UNION" in n for n in proposed(ready, small(sql_text=f"{half} UNION {half}"))[0]["rows"]["notes"])
+
+
+def test_a_new_description_needs_no_new_run(ready):
+    def data(said):
+        step = {"name": "one", "type": "sql", "sql": "SELECT txn.transaction_id, txn.amount FROM txn", "description": said}
+        return {**small(day_check={"lines": [ROWS]}), "build": {"mode": "steps", "steps": [step], "output": "one"}}
+
+    run(ready, data("first"))
+    modelling.save_model(ready, D, data("better words"))
+    assert checked(ready, "daily")["word"] == "same"
+
+
+def test_lines_do_not_build_the_input_again(ready, monkeypatch):
+    assert modelling.run_model(ready, D, "merchant_activity")["status"] == "passed"  # as seeded: no columns in its spec
+    key = model(ready, "merchant_activity")["key"]
+    picks = ", ".join(f"c.{k}" for k in key)
+    line = {"input": "c", "input_value": "COUNT(*)", "table_value": "COUNT(*)", "by": {"input": key[0], "table": key[0]}}
+    run(ready, small("tops", f"SELECT {picks} FROM c", key=key, layer="mart",
+                     inputs=[{"ref": "merchant_activity", "alias": "c", "kind": "model"}],
+                     day_check={"lines": [{**line, "name": f"rows{i}"} for i in range(5)]}))
+    built, real = [], modelling._build
+    monkeypatch.setattr(modelling, "_build", lambda *a, **k: built.append(1) or real(*a, **k))
+    assert checked(ready, "tops")["word"] == "same" and len(built) <= 2
+
+
 # The page, the export and the register -------------------------------------------------------------------------------
 
 def test_models_come_after_objects_and_are_kept(ready):
