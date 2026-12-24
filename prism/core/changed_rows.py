@@ -22,6 +22,7 @@ from typing import Any, Protocol
 from prism.core import change_list, freshness, model_steps, sql_reach
 from prism.core.config import Settings
 from prism.core.model_spec import FULL_EVERY, ModelSpec
+from prism.core.surrogate_keys import DECIDE
 
 _log = logging.getLogger("prism")
 
@@ -226,7 +227,7 @@ class Place:
 
 
 def _own(spec: ModelSpec) -> dict[str, Any]:
-    own = spec.model_dump(mode="json", include={"inputs", "build", "key", "params", "load"}, exclude_none=True)
+    own = spec.model_dump(mode="json", include=DECIDE | {"inputs", "build", "key", "params", "load"}, exclude_none=True)
     if own.get("load"):
         own["load"].pop("table_format", None)  # it decides how the rows are kept, not which rows (D198)
     return own

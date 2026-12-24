@@ -29,8 +29,8 @@ from pydantic import ValidationError
 
 from prism.core import activity, asset_locks, catalog, lifecycle, local_overrides
 from prism.core.config import Settings
-from prism.core import (change_list, changed_rows, grounding, live_job, live_model, model_history, model_steps, sql_reach, sql_view, table_format,
-                        waiting)
+from prism.core import (change_list, changed_rows, grounding, live_job, live_model, model_history, model_steps, sql_reach, sql_view,
+                        surrogate_keys, table_format, waiting)
 from prism.core.ledger import Ledger
 from prism.core.model_spec import (
     FULL_EVERY,
@@ -376,6 +376,7 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any], keep_versi
                              "Keep history in that model")
     _check_change_list_names(settings, domain, spec)
     _check_history_change(settings, spec, keep_versions)
+    _check_keys(settings, spec)
     live_model.expanded(settings, spec)  # a model that cannot be read live is refused here, with the reason
     _guard(settings, domain, spec.model, "save", spec.layer)  # after the checks: a refused save locks nothing
     try:
@@ -848,9 +849,10 @@ def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
     if built is not None and built.num_rows:  # with history all its rows can be old versions, and it is still the table to read
         if inp.read != "history":
             return engine.load_arrow(mspec.layer, mspec.model, save), f"{mspec.layer} table", []
-        return model_history.as_versions(settings, built), f"{mspec.layer} table, every version", []
+        return surrogate_keys.filled(settings, mspec, model_history.as_versions(settings, built)), f"{mspec.layer} table, every version", []
     inner = _build(settings, engine, mspec, depth + 1)
-    rows = model_history.as_versions(settings, inner["output"]) if inp.read == "history" else inner["output"]
+    rows = surrogate_keys.filled(settings, mspec, model_history.as_versions(settings, inner["output"])) \
+        if inp.read == "history" else inner["output"]
     return rows, _computed_source(inner["inputs"]), []
 
 
@@ -873,6 +875,10 @@ def _input_schema(settings: Settings, domain: str, inp: ModelInput, spec: ModelS
         if live:
             return schema
         history = model_history.fields(settings) if inp.read == "history" else []
+        if history and of.surrogate_key:
+            history.append(pa.field(surrogate_keys.version_column(of.surrogate_key), pa.int64()))
+            if of.surrogate_key not in schema.names:  # not saved since it got its key
+                schema = schema.append(pa.field(of.surrogate_key, pa.string() if of.surrogate_key_type == "text" else pa.int64()))
         return pa.schema([*_with_written_columns(schema, of), *history])
 
     if mspec.columns:
@@ -903,8 +909,51 @@ def _display_sql(sql: str) -> str:
     return re.sub(r"\$([A-Za-z_][A-Za-z0-9_]*)", r":\1", format_sql(model_steps.to_duckdb_params(sql)))
 
 
+def with_keys(settings: Settings, spec: ModelSpec) -> ModelSpec:
+    """The model as it runs, with its surrogate key and its links in the SQL (D216)."""
+    try:
+        return surrogate_keys.with_keys(settings, spec)
+    except surrogate_keys.LinkError as exc:
+        raise ModelError(str(exc)) from exc
+
+
+def _check_keys(settings: Settings, spec: ModelSpec) -> None:
+    """The surrogate key and the links fit the columns that the SQL gives. SQL that does not run is refused elsewhere."""
+    if not spec.surrogate_key and not spec.links:
+        return
+    try:
+        with _empty_inputs(settings, spec) as con:
+            params = model_steps.resolve_params(spec)
+            sql = _compile_steps(con, spec, params)["sql"] if spec.build.mode == "steps" else model_sql(spec)
+            duck, bound = model_steps.bind(f"SELECT * FROM (\n{sql}\n) AS __parts LIMIT 0", params)
+            given = dict(_types_of(_as_table(con.sql(duck, params=bound or None).to_arrow_table())))
+    except (ModelError, catalog.NotFound, model_steps.StepError, _duckdb().Error):
+        return
+    try:
+        surrogate_keys.check_columns(settings, spec, given)
+    except surrogate_keys.LinkError as exc:
+        raise ModelError(str(exc)) from exc
+
+
+@contextmanager
+def _empty_inputs(settings: Settings, spec: ModelSpec) -> Iterator[Any]:
+    """DuckDB with the inputs of a model, without rows. An input that is read live has only the columns of its model."""
+    con = _connect()
+    try:
+        for inp in spec.inputs:
+            con.register(inp.alias, _input_schema(settings, spec.domain, inp).empty_table())
+        _lock(con)
+        yield con
+    finally:
+        con.close()
+
+
 def planned_sql(settings: Settings, spec: ModelSpec) -> str:
     """The model's SQL as it will run. A multi-step model is compiled over empty inputs with the right columns."""
+    try:
+        spec = with_keys(settings, spec)
+    except ModelError as exc:
+        logging.getLogger("prism").info("model %s.%s has a key or a link that cannot be made: %s", spec.domain, spec.model, exc)
     if spec.build.mode != "steps":
         return model_sql(spec)
     con = _connect()
@@ -970,6 +1019,10 @@ def sql_parts(settings: Settings, domain: str, data: dict[str, Any], edit: dict[
 def _planned(settings: Settings, spec: ModelSpec, live: bool = False) -> tuple[str, str | None]:
     """The model's SQL and what is wrong with it, tried over empty inputs with the right columns. `live`: its inputs that are
     models are worked out in the same run, so they have no columns that a run writes (D211)."""
+    try:
+        spec = with_keys(settings, spec)
+    except ModelError as exc:
+        return "" if spec.build.mode == "steps" else model_sql(spec), str(exc)
     sql = "" if spec.build.mode == "steps" else model_sql(spec)
     con = _connect()
     try:
@@ -1390,6 +1443,7 @@ def _connect():
     duckdb = _duckdb()
     con = duckdb.connect(":memory:")
     con.execute("SET TimeZone = 'UTC'")
+    surrogate_keys.add_function(con)
     return con
 
 
@@ -1425,7 +1479,7 @@ def spark_sql(sql: str) -> str:
     import sqlglot
 
     try:
-        return sqlglot.transpile(sql, read="duckdb", write="spark", pretty=True)[0]
+        return surrogate_keys.for_spark(sqlglot.parse_one(sql, read="duckdb")).sql(dialect="spark", pretty=True)
     except sqlglot.errors.ParseError as exc:
         raise ModelError(f"SQL cannot be converted to Spark SQL: {exc}") from exc
 
@@ -1476,8 +1530,11 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int, param
             source = f"spark {mspec.layer} table" + (", every version" if history else "")
             if df is None:
                 inner = _build(settings, engine, mspec, depth + 1)
-                rows_ = model_history.as_versions(settings, inner["output"]) if history else inner["output"]
+                rows_ = surrogate_keys.filled(settings, mspec, model_history.as_versions(settings, inner["output"])) \
+                    if history else inner["output"]
                 df, source = engine.frame_from_arrow(rows_), _computed_source(inner["inputs"])
+            elif history:
+                df = surrogate_keys.filled_in_spark(settings, mspec, df)
         if inp.filter and inp.filter.strip():
             df, rows = _spark_filter(engine, inp, df, params or {}, model_steps.param_types(spec), count)
         else:
@@ -1604,6 +1661,8 @@ def _check_columns(settings: Settings, spec: ModelSpec, types: dict[str, str]) -
     if taken:
         raise ModelError(f"PRISM adds the column{'s' if len(taken) > 1 else ''} {', '.join(taken)} to every model table. "
                          "Give this output column another name, or leave it out")
+    if why := surrogate_keys.key_problem(spec, types):
+        raise ModelError(why)
     try:
         model_history.check_columns(settings, spec, types)
     except model_history.HistoryError as exc:
@@ -1631,6 +1690,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
     A multi-step model compiles its steps over the inputs first (D115); step_limit adds a preview per step.
     `rebuild` (local engine) keeps only the rows this run builds (D192)."""
     duckdb = _duckdb()
+    _check_keys(settings, spec)
     written, (spec, live, repeats) = spec, live_model.expand(settings, spec)
     steps_mode = spec.build.mode == "steps"
     params, sql = _start_build(spec, params)
@@ -1674,7 +1734,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
                 raise ModelError(f"SQL failed: {_clean(exc)}") from exc
             if rebuild is not None:
                 output = rebuild.pick(output, ops)
-        _check_columns(settings, spec, dict(_types_of(output)))
+        _check_columns(settings, written, dict(_types_of(output)))
         warnings = _blank_columns(info, "spark" if is_spark(engine) else "local")
         warnings += _join_warnings(con, written, live, params) if written.build.mode == "mapping" else []
         steps = []
@@ -1686,9 +1746,11 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
         if is_spark(engine):  # the rules in Spark SQL, as a run and LUMEN check them
             engine.frame_from_arrow(output).createOrReplaceTempView("__out")
             tests = _tests(_SparkQueries(engine), spec, output.num_rows, info)
+            tests += _key_tests(settings, engine, written, _SparkQueries(engine)) if depth == 0 else []
         else:
             con.register("__out", output)
             tests = _tests(con, spec, output.num_rows, info, rebuild)
+            tests += _key_tests(settings, engine, written, con) if depth == 0 else []
         tests += live_model.key_tests(repeats, _typed(spec, params), lambda text: con.execute(text).fetchall()[0][0])
     finally:
         con.close()
@@ -1737,6 +1799,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
     inputs, steps and tests. No input and no result is brought into Python, so a large table does not have to fit
     there. Join warnings and step samples are for Verify, and are not worked out here. `rebuild` keeps only the rows
     this run builds (D192)."""
+    _check_keys(settings, spec)
     written, (spec, _, repeats) = spec, live_model.expand(settings, spec)
     params, sql = _start_build(spec, params)
     views, info = _spark_inputs(settings, engine, spec, 0, params, rebuild)
@@ -1750,7 +1813,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
                     i["rows"] = ops.count(views[i["alias"]])
                     log(f"Input {i['alias']} ({i['ref']}): {i['rows']} rows from the {i['source']}")
         df, _, _ = after.enter_context(_spark_result(engine, spec, views, params, sql, steps))
-        _check_columns(settings, spec, dict(df.dtypes))
+        _check_columns(settings, written, dict(df.dtypes))
         if rebuild is not None:
             df = rebuild.pick(df, ops)
         _blank_columns(info, "spark")
@@ -1760,6 +1823,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
             frame.drop("key_hash", "record_hash").createOrReplaceTempView("__out")
             try:
                 tests = _tests(_SparkQueries(engine), spec, rows, info, rebuild)
+                tests += _key_tests(settings, engine, written, _SparkQueries(engine))
                 tests += live_model.key_tests(repeats, _typed(spec, params), lambda text: _count_in_spark(engine, text, views))
             finally:
                 engine.spark.catalog.dropTempView("__out")
@@ -1849,6 +1913,36 @@ def _tests(con, spec: ModelSpec, rows_out: int, inputs: list[dict[str, Any]],
                         "rule": rule.rule, "samples": _rows(samples),
                         "message": f"{n} rows break the rule" if n else "every row meets the rule"})
     return results
+
+
+def _key_tests(settings: Settings, engine, spec: ModelSpec, con: Any) -> list[dict[str, Any]]:
+    """The checks of the surrogate key and the links (D216), over `__out` and the tables they belong to."""
+    if not spec.surrogate_key and not spec.links:
+        return []
+    names: list[str] = []
+
+    def table(name: str, layer: str, model: str, versions: bool = False) -> dict[str, str]:
+        names.append(name)
+        if is_spark(engine):
+            df = engine.table_frame(layer, model, versions=versions)
+            if df is not None:
+                df.createOrReplaceTempView(name)
+            return {} if df is None else dict(df.dtypes)
+        rows = engine.load_arrow(layer, model, versions=versions)
+        if rows is not None:
+            con.register(name, rows)
+        return {} if rows is None else dict(_types_of(rows))
+
+    try:
+        own = table(surrogate_keys.OWN, spec.layer, spec.model) if spec.surrogate_key else {}
+        others = {}
+        for n, link in enumerate(spec.links):
+            to = surrogate_keys.target(settings, spec.domain, link).spec
+            others[n] = table(f"{surrogate_keys.OTHER}{n}", to.layer, to.model, versions=bool(link.as_of))
+        return surrogate_keys.tests(settings, spec, own, others, lambda text: con.execute(text).fetchall())
+    finally:
+        for name in names if is_spark(engine) else ():
+            engine.spark.catalog.dropTempView(name)
 
 
 def _same(expected: Any, actual: Any) -> bool:
@@ -2124,7 +2218,7 @@ class _LocalOps:
     def _model_rows(self, alias: str, whole: ModelSpec, save: int) -> pa.Table:
         every = _reads_history(self.spec, alias)
         rows = self.engine.load_arrow(whole.layer, whole.model, save, versions=every)
-        return model_history.as_versions(self.settings, rows) if every else rows
+        return surrogate_keys.filled(self.settings, whole, model_history.as_versions(self.settings, rows)) if every else rows
 
     def written(self) -> pa.Table | None:
         return self.engine.load_arrow(self.spec.layer, self.spec.model)
@@ -2151,8 +2245,11 @@ class _SparkOps:
     def versions(self, alias: str, keys: Any, columns: list[str], saves: tuple[int, int]) -> Any:
         whole = _input_spec(self.settings, self.spec, alias)
         if isinstance(whole, ModelSpec):
-            was, now = (self.engine.table_frame(whole.layer, whole.model, save, versions=_reads_history(self.spec, alias))
-                        .join(keys, "key_hash", "left_semi").select(*columns) for save in saves)
+            every = _reads_history(self.spec, alias)
+            rows = [self.engine.table_frame(whole.layer, whole.model, save, versions=every) for save in saves]
+            if every:
+                rows = [surrogate_keys.filled_in_spark(self.settings, whole, df) for df in rows]
+            was, now = (df.join(keys, "key_hash", "left_semi").select(*columns) for df in rows)
             return was.unionByName(now)
         ospec = whole.in_datalake()
         df = self.engine.history_frame(ospec).join(keys, "key_hash", "left_semi")

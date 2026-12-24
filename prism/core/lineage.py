@@ -20,7 +20,9 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any
 
-from prism.core import catalog, model_history, model_steps, modelling, sql_lineage, standard_columns
+from pydantic import ValidationError
+
+from prism.core import catalog, model_history, model_steps, modelling, sql_lineage, standard_columns, surrogate_keys
 from prism.core.config import Settings
 from prism.core.model_spec import ModelInput, ModelSpec, model_sql
 from prism.core.register import _cell
@@ -243,9 +245,18 @@ def model_relation(build_json: str, inputs: tuple[tuple[str, tuple[str, ...]], .
         return None, "PRISM cannot read this SQL, so it cannot show where its columns come from"
 
 
+def as_it_runs(settings: Settings, spec: ModelSpec) -> str:
+    """The BUILD parts of a model, for model_relation, with the SQL of its surrogate key and its links (D216)."""
+    try:
+        spec = surrogate_keys.with_keys(settings, spec)
+    except (surrogate_keys.LinkError, ValidationError):  # the model page says what is wrong
+        pass
+    return spec.model_dump_json(include=BUILD)
+
+
 def _add_model(settings: Settings, g: Graph, spec: ModelSpec, status: str, read: dict[str, _Input]) -> None:
     tid = table_id(g.domain, spec.model, spec.layer)
-    build = spec.model_dump_json(include=BUILD)
+    build = as_it_runs(settings, spec)
     rel, problem = model_relation(build, tuple((a, i.columns) for a, i in read.items()))
     types = {c.name: c for c in spec.columns}
     mapped = {c.name: c.description for c in spec.build.mapping.columns} if spec.build.mapping else {}
@@ -278,6 +289,8 @@ def _written(settings: Settings, spec: ModelSpec) -> list[tuple[str, str, str]]:
            if n != "record_hash" or spec.load is not None]
     if spec.keeps_history:
         out += [(settings.scd2(i), standard_columns.BY_ID[i].type, standard_columns.BY_ID[i].meaning) for i in model_history.IDS]
+        if spec.surrogate_key:
+            out.append((surrogate_keys.version_column(spec.surrogate_key), "bigint", "The number of this version of the row."))
     return out
 
 
@@ -313,7 +326,8 @@ def graph(settings: Settings, domain: str) -> Graph:
         add(inp.ref, on_way)
         table = g.tables[table_id(domain, inp.ref, models[inp.ref][0].layer)]
         whole = not table["problem"] or any(not c["system"] for c in table["columns"])
-        history = model_history.names(settings) if inp.read != "history" else ()  # a plain read gives the latest rows without them
+        # A plain read gives the latest rows without these
+        history = () if inp.read == "history" else (*model_history.names(settings), surrogate_keys.version_column(models[inp.ref][0].surrogate_key or ""))
         return _Input(table["id"], tuple(c["name"] for c in table["columns"] if not (c["system"] and c["name"] in history))
                       if whole else ())
 

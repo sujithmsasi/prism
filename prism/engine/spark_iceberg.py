@@ -1773,8 +1773,8 @@ class SparkIcebergEngine(TableSchemas):
         df = spark_versions.every_version(self.settings, df)
         if versions:
             return df
-        left = {model_history.LEFT_COLUMNS: self._property(ident, model_history.LEFT_COLUMNS) or ""}
-        return df.where(spark_versions.is_latest(self.settings)).drop(*model_history.hidden(self.settings, df.columns, left))
+        says = {name: self._property(ident, name) or "" for name in (model_history.LEFT_COLUMNS, model_history.VERSION_NUMBER)}
+        return df.where(spark_versions.is_latest(self.settings)).drop(*model_history.hidden(self.settings, df.columns, says))
 
     def kept_versions(self, layer: str, name: str) -> str | None:
         """The print of the logic behind the latest versions of a model that keeps history; None for any other table."""

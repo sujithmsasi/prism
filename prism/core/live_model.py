@@ -55,6 +55,10 @@ def expanded(settings: Settings, spec: ModelSpec) -> ModelSpec:
 
 
 def expand(settings: Settings, spec: ModelSpec) -> Expanded:
+    """The model as it runs, also with the SQL of its surrogate key and its links (D216)."""
+    from prism.core import modelling
+
+    spec = modelling.with_keys(settings, spec)
     repeats: dict[str, str] = {}
     if not reads_live(spec):
         return Expanded(spec, "", repeats)
