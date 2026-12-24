@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import timedelta
 
 import pytest
 import yaml
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from prism.api.app import create_app
-from prism.core import (catalog, changed_rows, job_bundle, lineage, live_model, modelling, register, run_groups,
+from prism.core import (catalog, changed_rows, job_bundle, lineage, live_model, model_steps, modelling, register, run_groups,
                         workflows)
 from prism.core.model_spec import ModelSpec
 from prism.core.modelling import ModelError
@@ -238,6 +239,12 @@ def test_names_that_look_like_an_input(ready, text):
     same(ready, "tricky", columns, key=("transaction_id",))
 
 
+def test_a_whole_number_stays_a_decimal():
+    assert model_steps.with_values("SELECT :n / 3", {"n": ("decimal", "10")}) == "SELECT CAST(10 AS DECIMAL(2, 0)) / 3"
+    assert model_steps.with_values("SELECT :n", {"n": ("decimal", "-10")}) == "SELECT CAST(-10 AS DECIMAL(2, 0))"
+    assert model_steps.with_values("SELECT :n", {"n": ("decimal", "10.50")}) == "SELECT 10.50"
+
+
 def test_values_of_parameters_are_written_with_their_type(ready):
     kinds = [("d", "date", "2026-01-31"), ("s", "string", "it's \\ :x"), ("i", "integer", 7), ("n", "decimal", "-1.25"),
              ("b", "boolean", True)]
@@ -325,6 +332,56 @@ def test_a_model_that_changes_later_stops_the_run_with_the_reason(ready):
     assert done["status"] == "failed" and "daily" in done["message"] and "adds rows" in done["message"]
 
 
+TWICE = "SELECT transaction_id, currency_code, amount FROM txn UNION ALL SELECT transaction_id, currency_code, amount + 1 FROM txn"
+
+
+@pytest.mark.parametrize("tests", [{"generated": ["key_not_null"]}, {"generated": ["key_unique"]}])
+def test_a_followed_model_that_gives_a_key_twice_stops_the_run(ready, tests):
+    """Its table keeps one row for each key, or it does not write at all, so its SQL would give other totals."""
+    publish(ready, small("twice", TWICE, layer="master", tests=tests, load={"pattern": "merge", "delete_missing": True}))
+    publish(ready, live_model.make(ready, D, "twice", values=["amount"], key=["currency_code"])["spec"])
+    done = modelling.run_model(ready, D, "twice_live")
+    assert done["status"] == "failed" and "twice" in done["message"], done
+    test = next(t for t in done["tests"] if t["status"] == "failed")
+    assert "more than once" in test["message"] and "twice" in test["message"]
+
+
+def test_a_base_behind_it_that_gives_a_key_twice_stops_the_run(ready):
+    publish(ready, small("twice", TWICE, tests={"generated": []}, load={"pattern": "merge", "delete_missing": True}))
+    publish(ready, small("total", "SELECT currency_code, SUM(amount) AS amount FROM t GROUP BY 1", ("currency_code",), layer="master",
+                         inputs=[{"ref": "twice", "alias": "t", "kind": "model"}]))
+    publish(ready, live_model.make(ready, D, "total", values=["amount"])["spec"])
+    done = modelling.run_model(ready, D, "total_live")
+    assert done["status"] == "failed" and any("twice" in t["message"] and t["status"] == "failed" for t in done["tests"]), done
+
+
+def test_an_empty_and_a_blank_key_are_the_same_key(ready):
+    text = "SELECT CASE WHEN n = 1 THEN '' WHEN n > 2 THEN transaction_id END AS transaction_id, amount FROM (SELECT *, row_number() OVER (ORDER BY transaction_id) AS n FROM txn)"
+    publish(ready, small("blank", text, layer="master", tests={"generated": []}, load={"pattern": "full"}))
+    publish(ready, live(sql_text="SELECT m.transaction_id, m.amount FROM m", ref="blank", key=("transaction_id",)))
+    assert modelling.run_model(ready, D, LIVE)["status"] == "failed"
+
+
+def test_a_model_built_in_steps_over_a_model(ready):
+    publish(ready, small("daily", "SELECT txn.transaction_id, txn.merchant_account, txn.amount, txn.updated_at FROM txn"))
+    steps = [{"name": "last", "type": "latest_per_key", "from": "d", "partition_by": ["merchant_account"], "order_by": ["updated_at desc", "transaction_id"]}]
+    data = small("newest", key=("merchant_account",), layer="master", inputs=[{"ref": "daily", "alias": "d", "kind": "model"}])
+    publish(ready, {**data, "build": {"mode": "steps", "steps": steps, "output": "last"}})
+    run(ready, "daily")
+    run(ready, "newest")
+    publish(ready, live(sql_text="SELECT m.merchant_account, m.amount FROM m", ref="newest"))
+    run(ready, LIVE)
+    assert rows(ready, LIVE, ("merchant_account", "amount")) == rows(ready, "newest", ("merchant_account", "amount"))
+
+
+def test_a_column_that_only_a_saved_table_has_is_named(ready):
+    publish(ready, small("daily", "SELECT txn.transaction_id, txn.amount FROM txn"))
+    publish(ready, small("newest", "SELECT d.transaction_id, d.updated_ts AS seen FROM d", layer="master",
+                         inputs=[{"ref": "daily", "alias": "d", "kind": "model"}]))
+    message = refused(ready, live(sql_text="SELECT m.transaction_id, m.seen FROM m", ref="newest", key=("transaction_id",)))
+    assert "newest" in message and "updated_ts" in message and "saved table" in message
+
+
 # A8: the run after a load -----------------------------------------------------------------------------------------
 
 def load(settings, name=TXN, **kw):
@@ -379,6 +436,81 @@ def test_a_model_that_a_live_mart_follows_is_not_deleted(ready):
     publish(ready, live(sql_text="SELECT m.merchant_account, m.amount FROM m", ref="shop"))
     with pytest.raises(ModelError, match=LIVE):
         modelling.delete_model(ready, D, "shop")
+
+
+def test_the_published_live_mart_counts_and_not_only_its_draft(ready):
+    publish(ready, small("shop", "SELECT txn.merchant_account, SUM(txn.amount) AS amount FROM txn GROUP BY 1", ("merchant_account",)))
+    publish(ready, live(sql_text="SELECT m.merchant_account, m.amount FROM m", ref="shop"))
+    modelling.save_model(ready, D, live())  # the draft follows another model
+    with pytest.raises(ModelError, match=LIVE):
+        modelling.delete_model(ready, D, "shop")
+
+
+def test_the_run_is_for_the_newest_business_date_that_was_loaded(ready, sample):  # noqa: F811
+    """The day before is loaded after midnight, and an old day that is loaded again does not take the mart back."""
+    data = live_model.make(ready, D, MASTER, values=VALUES, where="etl_business_date = :business_date")["spec"]
+    publish(ready, data)
+    sql(sample, f"UPDATE onetimetransaction SET amount = ROUND(amount + 1000, 2) WHERE transaction_id = {LAST}")
+    load(ready)
+    done = modelling.model_detail(ready, D, LIVE)["runs"][0]
+    assert done["params"]["business_date"] == DAY.isoformat() and done["rows_out"] == 3
+    modelling.run_model(ready, D, MASTER, params={"business_date": DAY})
+    assert checked(ready, LIVE)["word"] == "same"
+    sql(sample, f"UPDATE onetimetransaction SET amount = ROUND(amount + 1000, 2) WHERE transaction_id = {LAST}")
+    catalog.run_object(ready, catalog.load_object(ready, D, TXN), business_date=DAY - timedelta(days=3))
+    assert modelling.model_detail(ready, D, LIVE)["runs"][0]["params"]["business_date"] == DAY.isoformat()
+    assert run(ready, LIVE)["params"]["business_date"] == DAY.isoformat()  # and when a person starts it
+
+
+def test_a_master_that_ran_for_another_day_is_behind_and_not_different(ready):
+    publish(ready, live_model.make(ready, D, MASTER, values=VALUES, where="etl_business_date = :business_date")["spec"])
+    run(ready, LIVE)
+    other = (DAY - timedelta(days=1)).isoformat()
+    modelling.run_model(ready, D, MASTER, params={"business_date": other})
+    result = checked(ready, LIVE)
+    assert result["word"] == "behind" and other in result["reason"] and f"Run {MASTER} for {DAY}" in result["reason"], result
+    modelling.run_model(ready, D, MASTER, params={"business_date": DAY})
+    assert checked(ready, LIVE)["word"] == "same"
+
+
+def test_an_object_that_the_mart_reads_itself_also_starts_it(ready, sample):  # noqa: F811
+    publish(ready, small("cards", "SELECT pan.pan_id, pan.card_scheme FROM pan", ("pan_id",), inputs=[{"ref": CARD, "alias": "pan"}]))
+    data = live(sql_text="SELECT txn.transaction_id, txn.amount, m.card_scheme FROM txn LEFT JOIN m ON m.pan_id = txn.pan_id",
+                ref="cards", key=("transaction_id",), load={"run_after_load": True})
+    publish(ready, {**data, "inputs": [{"ref": TXN, "alias": "txn"}, *data["inputs"]]})
+    sql(sample, f"UPDATE onetimetransaction SET amount = ROUND(amount + 1000, 2) WHERE transaction_id = {LAST}")
+    assert [r["model"] for r in load(ready)[-1]["live_marts"]] == [LIVE]
+    assert {x["ref"] for x in modelling.model_detail(ready, D, LIVE)["live"]["sources"]} == {TXN, CARD}
+
+
+def test_one_live_mart_that_breaks_does_not_stop_the_others(ready, sample, monkeypatch):  # noqa: F811
+    for name in ("a_live", "b_live"):
+        publish(ready, live(name, load={"run_after_load": True}))
+    really = modelling.run_model
+    monkeypatch.setattr(modelling, "run_model", lambda s, d, name, **kw: 1 / 0 if name == "a_live" else really(s, d, name, **kw))
+    sql(sample, f"UPDATE onetimetransaction SET amount = ROUND(amount + 1000, 2) WHERE transaction_id = {LAST}")
+    out = load(ready)[-1]
+    assert out["status"] == "succeeded" and [(r["model"], r["status"]) for r in out["live_marts"]] == [("a_live", "failed"), ("b_live", "passed")]
+
+
+def test_the_group_run_is_on_record_before_its_live_marts(ready, sample, monkeypatch):  # noqa: F811
+    seen = []
+    monkeypatch.setattr(live_model, "after_loads", lambda s, d, loads, engine: seen.append(
+        [r["status"] for r in run_groups.group_detail(s, d, "cards")["runs"]]) or [{"model": LIVE, "status": "passed", "message": ""}])
+    run_groups.save_draft(ready, D, "cards", group(members=[TXN, CARD]))
+    out = run_groups.run_group(ready, D, "cards", business_date=DAY, force=True)
+    assert seen == [["succeeded"]]
+    kept = run_groups.group_detail(ready, D, "cards")["runs"]
+    assert len(kept) == 1 and kept[0]["live_marts"] == out["live_marts"]
+
+
+def test_the_command_line_runs_them_too(ready, sample, monkeypatch, capsys):  # noqa: F811
+    from prism import cli
+
+    monkeypatch.setattr(live_model, "after_loads", lambda s, d, loads, engine: [{"model": f"after {o}", "status": "passed", "message": "Done."} for o in loads])
+    spec = catalog.load_object(ready, D, "adyen_settlement_detail")
+    cli._run_live_marts(ready, spec, [], None)
+    assert "live mart after adyen_settlement_detail: passed. Done." in capsys.readouterr().out
 
 
 def test_a_run_group_runs_the_live_mart_once_at_the_end(ready, sample):  # noqa: F811
@@ -445,6 +577,27 @@ def test_a_model_that_cannot_be_read_live_any_more_says_so(ready):
     publish(ready, small(sql_text="SELECT transaction_id, amount FROM txn", layer="master", load={"pattern": "append"}))
     result = checked(ready, "daily_live")
     assert result["word"] == "not_checked" and "adds rows" in result["reason"], result
+
+
+def test_a_draft_that_ran_has_to_be_published_first(ready):
+    run(ready, MASTER)
+    publish(ready, live_model.make(ready, D, MASTER, values=VALUES)["spec"])
+    run(ready, LIVE)
+    modelling.save_model(ready, D, json.loads(json.dumps(model(ready, MASTER)).replace("'refund'", "'R'")))
+    run(ready, MASTER)  # builds the draft
+    result = checked(ready, LIVE)
+    assert result["word"] == "behind" and "Publish the draft or discard it" in result["reason"], result
+
+
+def test_a_followed_model_whose_last_run_wrote_nothing(ready):
+    publish(ready, small("big", "SELECT transaction_id, amount FROM txn WHERE amount > 0", layer="master", load={"pattern": "merge"}))
+    run(ready, "big")
+    publish(ready, small("big", "SELECT transaction_id, amount FROM txn WHERE amount < 0", layer="master", load={"pattern": "merge"}))
+    assert modelling.run_model(ready, D, "big")["status"] == "skipped"
+    publish(ready, live_model.make(ready, D, "big", values=["amount"])["spec"])
+    run(ready, "big_live")
+    result = checked(ready, "big_live")
+    assert result["word"] == "behind" and "The last run of big wrote nothing" in result["reason"], result
 
 
 def test_a_master_that_never_ran(ready):
