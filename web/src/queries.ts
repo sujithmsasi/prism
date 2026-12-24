@@ -92,7 +92,7 @@ export const useModelInputs = (d: string) =>
   useQuery({ queryKey: ["models", d, "inputs"], queryFn: () => api.modelInputs(d) });
 export const useModelSkills = () => useQuery({ queryKey: ["model-skills"], queryFn: api.modelSkills, staleTime: Infinity });
 export const useModel = (d: string, m: string) =>
-  useQuery({ queryKey: ["models", d, "detail", m], queryFn: () => api.model(d, m), enabled: !!m && m !== "new", retry: false });
+  useQuery({ queryKey: ["models", d, "detail", m], queryFn: () => api.model(d, m), enabled: !!m && m !== "new", retry: false, refetchOnMount: "always" });
 export const useModelData = (d: string, m: string, enabled: boolean, engine = "local") =>
   useQuery({ queryKey: ["models", d, "data", m, engine], queryFn: () => api.modelData(d, m, engine), enabled });
 

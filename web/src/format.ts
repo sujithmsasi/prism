@@ -26,7 +26,7 @@ export function humanize(value: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-/** The three speeds of a table, slowest first (D183). */
+/** The three latencies of a table, slowest first (D183). Code and the export call it "speed"; people read "Latency" (D206). */
 export const SPEEDS = [
   { value: "end_of_day", label: "End of day" },
   { value: "intraday", label: "Intraday" },

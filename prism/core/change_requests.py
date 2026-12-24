@@ -348,10 +348,11 @@ def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]], car
     asked = set() if sent else {_flag_key(f) for f in req.get("flags", []) + (rounds[-1].get("flags") or [] if rounds
                                                                               else []) if f.get("change")}
     old = {_flag_key(f): f for f in _stage_flags(req, stage)
-           if f.get("resolved_by") and (sent or (not f.get("change") and _flag_key(f) not in asked))}
+           if f.get("resolved_by") and not f.get("closed") and (sent or (not f.get("change") and _flag_key(f) not in asked))}
     for other in carry_from:
         for f in _stage_flags(req, other):
-            if f.get("resolved_by") and not f.get("change") and _flag_key(f) not in old and _flag_key(f) not in asked:
+            if f.get("resolved_by") and not f.get("change") and not f.get("closed") and _flag_key(f) not in old \
+                    and _flag_key(f) not in asked:
                 old[_flag_key(f)] = {**f, "decided_in": other}
     others = [f for f in req.get("flags", []) if f.get("stage", "spec") != stage]
     used = others + [f for r in req.get("review_rounds") or [] for f in r.get("flags") or []]
@@ -398,7 +399,8 @@ def _decided_points(req: dict[str, Any]) -> list[str]:
     """What people already decided on the agent's findings, so a later look does not raise it again (D168)."""
     flags = req.get("flags", []) + [f for r in req.get("review_rounds") or [] for f in r.get("flags") or []]
     return list(dict.fromkeys(f"{f['text']} (decided: {f.get('resolution') or ''})" for f in flags
-                              if f.get("kind") == "review_finding" and f.get("resolved_by") and not f.get("change")))
+                              if f.get("kind") == "review_finding" and f.get("resolved_by") and not f.get("change")
+                              and not f.get("closed")))
 
 
 def _agent_review(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> dict[str, Any]:
@@ -420,6 +422,147 @@ def _build_review(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetti
                                                       "changed_only", "yaml")}
     _set_flags(req, "build", _finding_flags([f for f in review["findings"] if f["severity"] in ("high", "medium")]))
     return sum(1 for f in _stage_flags(req, "build") if not f.get("resolved_by"))
+
+
+def _close_point(f: dict[str, Any], why: str) -> None:
+    """PRISM closes a point the saved model does not have any more (D207). No person decided it, so it is not carried
+    as a decision, and the reviewer sees the list. Undo opens it again."""
+    f.pop("change", None)
+    f.update(closed=True, resolved_by="PRISM", resolution=f"Fixed in the saved model. {why}".strip(),
+             resolved_time=_now())
+
+
+def _recheck_points(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> str:
+    """Build: a person changed the model on the Models page, so the open review points are looked at again (D207).
+    Points from PRISM's rules are worked out again. The agent looks once at what changed, and says which of its open
+    points are fixed. Points a person decided stay as they are. Returns what to say on the request."""
+    built = req.get("build_review") or {}
+    same = built.get("yaml") == _draft_yaml(settings, req)
+    if not built or (same and not built.get("waits")):
+        return ""  # nothing changed since the last look
+    points = [f for f in _stage_flags(req, "build") if f.get("kind") == "review_finding"]
+    waiting = [f for f in points if not f.get("resolved_by") or f.get("change")]
+    ask = [f for f in waiting if not f.get("key")]
+    with _ai_scope(req, "review"):
+        look = request_delivery.review_findings(settings, _llm(settings, llm), req,
+                                                req.get("review_base") or built.get("yaml") or "",
+                                                _decided_points(req), ask)
+    found = _finding_flags([f for f in look["findings"] if f["severity"] in ("high", "medium")])
+    now = {_flag_key(f) for f in found}
+    closed = []
+    for f in points:
+        if _flag_key(f) in now:
+            if f.pop("closed", None):  # it was gone, and it is back
+                f.update(resolved_by=None, resolution=None, resolved_time=None)
+        elif f in waiting and (f.get("key") or f["id"] in look["fixed"]):
+            _close_point(f, look["fixed"].get(f["id"], ""))
+            closed.append(f)
+    known = {_flag_key(f) for f in points}
+    used = req["flags"] + [f for r in req.get("review_rounds") or [] for f in r.get("flags") or []]
+    start = max((int(f["id"][1:]) for f in used), default=0)
+    fresh = [f for f in found if _flag_key(f) not in known]
+    req["flags"] += [{**f, "stage": "build", "id": f"F{i}", "resolved_by": None, "resolution": None,
+                      "resolved_time": None, "carried": False} for i, f in enumerate(fresh, start + 1)]
+    looked = same or look["drafter"] == "ai"
+    if not looked:  # the next Refresh, or Review, asks the agent again
+        built["waits"] = True
+    else:
+        gone = {f["text"] for f in closed}
+        agent = [f for f in built.get("findings") or [] if f.get("by") == "agent" and f["text"] not in gone]
+        req["review_base"] = look["yaml"]
+        req["build_review"] = {**{k: look.get(k) for k in ("drafter", "summary", "model", "notice", "changed_only",
+                                                           "yaml")}, "findings": agent + look["findings"]}
+    said = []
+    if closed:
+        said.append(f"{len(closed)} point{' is' if len(closed) == 1 else 's are'} fixed in it, so PRISM closed "
+                    f"{'it' if len(closed) == 1 else 'them'}: {', '.join(f['id'] for f in closed)}.")
+    if fresh:
+        said.append(f"There {'is 1 new point' if len(fresh) == 1 else f'are {len(fresh)} new points'} about your change.")
+    if ask and not looked:
+        said.append("The AI could not look at the open points again, so they stay open. Decide them here.")
+    return " ".join(said)
+
+
+def _changed_since(settings: Settings, req: dict[str, Any]) -> bool:
+    """Whether the saved model is not the one this request last took in: what Verify ran on, or the build before that.
+    A build that saved no model has yaml None, so a model a person writes after it counts; a build from before PRISM
+    kept the yaml says nothing."""
+    build = req.get("build") or {}
+    taken = (req.get("verify") or {}).get("yaml") if req.get("stage") in ("verify", "review") else None
+    if not taken and "yaml" not in build:
+        return False
+    now = _draft_yaml(settings, req)
+    return now is not None and now != (taken or build["yaml"])
+
+
+def _mark_edited(settings: Settings, req: dict[str, Any]) -> bool:
+    """Whether a person changed the model since the request last took it in. The build remembers it until the next
+    agent build, so the page can ask before that build changes a person's work (D207)."""
+    if not _changed_since(settings, req):
+        return False
+    # What the page says about the last agent build's AI answer and kept copy is about a model that is not there now.
+    old = {k: v for k, v in (req.get("build") or {}).items() if k not in ("ai_down", "sql_kept", "kept_earlier", "kept_person")}
+    req["build"] = {**old, "edited": True}
+    return True
+
+
+def _take_in(settings: Settings, req: dict[str, Any], who: str) -> bool:
+    """Before an action changes the model or runs the checks at Build, Verify or Review: a person's edit that the
+    request has not seen goes into build.md first, under the engineer's name. So a later agent build still asks, and
+    the edit is not mixed up with what PRISM changes (D207)."""
+    if not req.get("build") or not _changed_since(settings, req):
+        return False
+    if req["stage"] in ENGINEER_STAGES:
+        _owner_only(req, who)
+    elif _assignee(req, "build"):
+        who = _assignee(req, "build")
+    else:
+        return _mark_edited(settings, req)  # Review with no engineer named: the reviewer did not make the edit
+    try:
+        _refresh_build(settings, req, who)
+    except RequestError:
+        _mark_edited(settings, req)  # the model does not build: the checks say so
+    return True
+
+
+def _saved_model(settings: Settings, req: dict[str, Any]) -> dict[str, bool] | None:
+    """changed: the saved model has edits this request has not taken in yet. edited: a person changed the model
+    after the last agent build, or that build left the person's SQL as it was (D207)."""
+    if req.get("stage") not in ("plan", "build", "verify", "review"):
+        return None
+    build = req.get("build")
+    if not build:  # the first build: a draft that waits on the model page is a person's until this request builds
+        waits = req["stage"] == "plan" and bool(req.get("model")) \
+            and request_delivery._earlier_draft(settings, req["domain"], req["model"]) is not None
+        return {"changed": False, "edited": True} if waits else None
+    changed = _changed_since(settings, req)
+    return {"changed": changed, "edited": changed or bool(build.get("edited") or build.get("own_sql"))}
+
+
+def _queued(req: dict[str, Any], stage: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The changes waiting on this stage's flags: (all, those that are settings PRISM changes itself)."""
+    queued = [f for f in _stage_flags(req, stage) if f.get("change")]
+    return queued, [f for f in queued if f.get("fix") and f["change"] == f.get("suggestion")]
+
+
+def _keep_replaced(settings: Settings, req: dict[str, Any], before: Any, model: str, persons: bool,
+                   last: dict[str, Any]) -> dict[str, Any]:
+    """The agent's build changed how the model is built: keep the saved model it replaced, as the Models page does
+    (D197), so a person can bring it back (D207). There is one copy. A person's model stays in it until they bring it
+    back or edit the model again: a second agent build does not put the first one's model over it."""
+    try:
+        after, _ = modelling.load_model(settings, req["domain"], model)
+    except (catalog.NotFound, ValueError):
+        return {}
+    held = {"kept_earlier": True, "kept_person": True} if last.get("kept_person") and not persons else {}
+    if before is None or before.model != model:
+        return held
+    if (before.build, before.key) == (after.build, after.key):
+        return {"own_sql": True} if persons else held  # still the person's own: the next agent build asks first, too
+    if held:
+        return held
+    modelling.keep_earlier(settings, req["domain"], before)
+    return {"kept_earlier": True, **({"kept_person": True} if persons else {})}
 
 
 def _apply_fixes(settings: Settings, req: dict[str, Any], model: str, flags: list[dict[str, Any]], who: str
@@ -446,6 +589,9 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
         # A build that saved nothing keeps no name: the next build uses the name in the accepted intent (D160).
         req.pop("built_model")
     checks = _plan_checks(settings, req)
+    before = request_delivery._earlier_draft(settings, req["domain"], _model_of(req) or "")
+    last = req.get("build") or {}
+    persons = bool((_saved_model(settings, req) or {}).get("edited")) or (not last and before is not None)
     with _ai_scope(req):
         build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
         missed = [c["change"] for c in build.get("changes") or [] if c.get("done") == "no"]
@@ -457,6 +603,7 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
                 build = {**again, "retried": missed}
             else:  # the second try did not build: keep the first one, which build_model had already replaced
                 modelling.save_model(settings, req["domain"], yaml.safe_load(build["yaml"]))
+    build.update(_keep_replaced(settings, req, before, build["model"], persons, last))
     if not req.get("model"):
         req["built_model"] = build["model"]
     made = _apply_fixes(settings, req, build["model"], fixes or [], who) if build["ok"] and fixes else []
@@ -466,18 +613,24 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
         _examples_into_build(settings, req, build, checks, None, llm)
     _attach_report(settings, req, build, checks)
     req["build"] = build
+    build.setdefault("yaml", _draft_yaml(settings, req))  # a build that failed: what a person saves after it shows
     _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, build), "agent", "agent",
                 "rebuilt with the note" if note else "built from the accepted plan", build.get("drafter"))
     if build["ok"]:
         report = build.get("report") or {}
         results = report.get("checks") or []
         counts = {k: sum(1 for r in results if r["status"] == k) for k in ("passed", "failed", "not_observed")}
-        text = (f"I {'changed' if req.get('model') else 'drafted'} model {build['model']} and saved it as a draft. "
-                f"build.md shows what changed, who reads the model and {len(report.get('tests') or [])} tests: "
+        done = (f"I did not change the SQL of {build['model']}, because the AI gave no answer that PRISM could use. "
+                if build.get("sql_kept") else
+                f"I {'changed' if req.get('model') else 'drafted'} model {build['model']} and saved it as a draft. ")
+        text = (f"{done}build.md shows what changed, who reads the model and {len(report.get('tests') or [])} tests: "
                 f"{counts['passed']} pass, {counts['failed']} fail, {counts['not_observed']} wait for a person. "
                 "Mark the build ready to verify it.")
         if report.get("sample_inputs"):
             text += " " + request_delivery.sample_note(report["sample_inputs"])
+        if build.get("kept_earlier"):
+            text += (f" {'Your saved model' if build.get('kept_person') else 'The model before this build'} is kept. "
+                     "To use it again, open the model page, go to its Build step and press Bring it back.")
         if any(ok for ok, _ in made):
             text += " PRISM made these changes itself: " + " ".join(said for ok, said in made if ok)
         if not all(ok for ok, _ in made):
@@ -612,6 +765,11 @@ def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettin
                   "findings": rules["findings"] + [f for f in built.get("findings") or [] if f.get("by") == "agent"]}
     else:
         review = _agent_review(settings, req, llm)
+    closed = [f for f in _stage_flags(req, "build") if f.get("closed")]
+    if closed:  # no person decided these, so the reviewer is told (D207)
+        review = {**review, "findings": review["findings"] + [{
+            "severity": "low", "text": "PRISM closed these points in Build, because a person fixed them in the model: "
+            + " ".join(f"{f['id']}: {f['text']}" for f in closed)}]}
     req["review"] = {k: review[k] for k in ("drafter", "summary", "findings", "model")}
     rounds = req.get("review_rounds") or []
     before = {_flag_key(f) for f in (rounds[-1].get("flags") or [])} if rounds else set()
@@ -762,6 +920,9 @@ def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     req["waiting_for"] = _assignee(req)
     req["assign"] = assign_view(settings, req)
     req["working"] = working_on(domain, req_id)
+    req["saved_model"] = _saved_model(settings, req)
+    queued, direct = _queued(req, req["stage"])
+    req["queued_build"] = len(queued) > len(direct) or bool(req["stage"] == "verify" and req.get("queued_fixes"))
     return req
 
 
@@ -1456,6 +1617,7 @@ def _refresh_build(settings: Settings, req: dict[str, Any], who: str) -> None:
         raise RequestError(f"model {model} does not build: {result.get('error') or result.get('errors')}")
     yaml_now = modelling.dump_model(spec)
     if yaml_now != req["build"].get("yaml"):
+        _mark_edited(settings, req)
         req["build"] = {**req["build"], "ok": True, "error": None, "yaml": yaml_now, "time": _now(), "drafter": None,
                         "notice": None}
         _attach_report(settings, req, req["build"], _plan_checks(settings, req))
@@ -1568,6 +1730,7 @@ def write_examples(settings: Settings, domain: str, req_id: str, actor: str | No
         if req["stage"] not in ("build", "verify") or not req.get("build"):
             raise RequestError("example tests are written in Build or Verify")
         _with_current(settings, req)
+        _take_in(settings, req, who)
         checks = _plan_checks(settings, req)
         results = (req.get("verify") or {}).get("results") if req["stage"] == "verify" else None
         _event(req, who, "person", "examples", "asked the agent for example tests")
@@ -1595,28 +1758,56 @@ def write_examples(settings: Settings, domain: str, req_id: str, actor: str | No
     return get_request(settings, domain, req_id)
 
 
-def refresh_report(settings: Settings, domain: str, req_id: str, actor: str | None = None) -> dict[str, Any]:
+def refresh_report(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
+                   llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
     """Build: compare the model draft as it stands with the published model and run every test again, without
-    redrafting it (a person may have changed it on the Models page)."""
+    redrafting it (a person may have changed it on the Models page). When it changed, its open review points are
+    looked at again too (D207). Nothing here changes the model."""
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
         if req["stage"] != "build" or not req.get("build"):
             raise RequestError("the change report belongs to the Build stage")
+        _owner_only(req, who)
         _with_current(settings, req)
         model = req["build"]["model"]
         try:
             spec, _ = modelling.load_model(settings, domain, model)
         except catalog.NotFound as exc:
             raise RequestError(f"model {model} is gone; rebuild with a note") from exc
-        build = {**req["build"], "yaml": modelling.dump_model(spec)}
+        edited = _mark_edited(settings, req)
+        works = modelling.preview(settings, domain, spec.model_dump(exclude_none=True), limit=1)
+        why = None if works.get("ok") else str(works.get("error") or works.get("errors") or "it does not build")
+        build = {**req["build"], "yaml": modelling.dump_model(spec), "ok": why is None, "error": why}
         _attach_report(settings, req, build, _plan_checks(settings, req))
         req["build"] = build
         _event(req, who, "person", "report", "compared the draft with the published model and ran the tests")
-        _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, build), "agent", "agent",
-                    "change report and tests", build.get("drafter"))
+        _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, build),
+                    who if edited else "agent", "person" if edited else "agent",
+                    "the model draft changed on the Models page" if edited else "change report and tests",
+                    None if edited else build.get("drafter"))
+        said = _recheck_points(settings, req, llm)
+        if edited or said:
+            left = sum(1 for f in _stage_flags(req, "build") if not f.get("resolved_by"))
+            _agent_says(req, " ".join(x for x in (
+                f"I took in the saved model {model}. No agent build ran, and the SQL is as it was saved.", said,
+                "The saved model does not build yet. Fix it on the model page and save it." if why else "",
+                f"{left} point{' waits' if left == 1 else 's wait'} for you to decide." if left else
+                "Press Mark build ready to go on to Verify." if not why and _accept_block(req, settings) is None else "") if x))
         _save(settings, req)
     return get_request(settings, domain, req_id)
+
+
+def use_saved_model(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
+                    llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    """Take the model a person saved on the Models page into its request, with no agent build (D207). At Build the
+    change report, tests and review points are worked out again; at Verify the checks run again."""
+    stage = _load(settings, domain, req_id)["stage"]
+    if stage == "build":
+        return refresh_report(settings, domain, req_id, actor, llm=llm)
+    if stage == "verify":
+        return rerun_verify(settings, domain, req_id, actor)
+    raise RequestError(f"{req_id} takes in a saved model at Build or Verify. It is at {STAGE_TITLES[stage]} now.")
 
 
 def confirm_check(settings: Settings, domain: str, req_id: str, check_id: str, result: str, note: str,
@@ -1636,6 +1827,7 @@ def confirm_check(settings: Settings, domain: str, req_id: str, check_id: str, r
         if result == "passed" and line["how"] != "person" and line["status"] == "failed":
             raise RequestError(f"{check_id} fails on the built model ({line['message']}); a person cannot mark a "
                                "failing check as holding. Send it back to Build with what to fix.")
+        _take_in(settings, req, who)
         req.setdefault("confirmed", {})[check_id] = {"result": result, "note": note, "by": who, "time": _now()}
         _event(req, who, "person", "confirmed", f"{check_id} {'passes' if result == 'passed' else 'fails'}: {note}")
         _verify_turn(settings, req, who, "person")
@@ -1652,6 +1844,7 @@ def read_example(settings: Settings, domain: str, req_id: str, example: str, act
         req = _load(settings, domain, req_id)
         _need_stage(req, "verify")
         _owner_only(req, who)  # marking an example as read by a person is the engineer's act (D169)
+        _take_in(settings, req, who)
         model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
         spec, _ = modelling.load_model(settings, domain, model)
         data = spec.model_dump(exclude_none=True)
@@ -1717,6 +1910,7 @@ def automate_check(settings: Settings, domain: str, req_id: str, line_id: str, s
         result = request_delivery.try_check(settings, req, sql)
         if result["status"] == "error":
             raise RequestError(f"The query for {line_id} does not run: {result['message']}")
+        _take_in(settings, req, who)
         req.setdefault("automated", {})[line_id] = {"check": sql, "by": who, "time": _now()}
         (req.get("confirmed") or {}).pop(line_id, None)
         (req.get("suggestions") or {}).pop(line_id, None)
@@ -1736,6 +1930,7 @@ def manual_check(settings: Settings, domain: str, req_id: str, line_id: str, act
         _need_stage(req, "verify")
         if line_id not in (req.get("automated") or {}):
             raise RequestError(f"{line_id} has no check query to remove")
+        _take_in(settings, req, who)
         was = req["automated"].pop(line_id)
         _event(req, who, "person", "check_manual", f"{line_id} goes back to a person (query was: {was['check']})")
         _verify_turn(settings, req, who, "person")
@@ -1770,6 +1965,7 @@ def fix_plan(settings: Settings, domain: str, req_id: str, line_id: str, actor: 
             raise RequestError(f"{line_id} has not failed, so there is nothing to fix")
         if not any(line.get(k) for k in DETAIL_KEYS) and (line.get("check") in request_delivery.REQUEST_TESTS
                                                          or "example" in str(line.get("message"))):
+            _take_in(settings, req, who)
             _event(req, who, "person", "verify", "ran Verify again to see what failed")
             _verify_turn(settings, req, who, "person")
             line = _verify_line(req, line_id)
@@ -1840,6 +2036,7 @@ def apply_fix(settings: Settings, domain: str, req_id: str, line_id: str, option
             _event(req, who, "person", "fix_queued", f"{line_id}: {option['title']}. {note}")
             _save(settings, req)
             return get_request(settings, domain, req_id)
+        _take_in(settings, req, who)
         if action["type"] == "not_card_columns":
             cc = req.setdefault("card_check", {})
             cc["not_card_columns"] = sorted(set(cc.get("not_card_columns") or []) | set(action["columns"]))
@@ -1885,6 +2082,7 @@ def rerun_verify(settings: Settings, domain: str, req_id: str, actor: str | None
     with _lock:
         req = _load(settings, domain, req_id)
         _need_stage(req, "verify")
+        _take_in(settings, req, who)
         _event(req, who, "person", "verify", "ran Verify again")
         _verify_turn(settings, req)
         _save(settings, req)
@@ -1905,8 +2103,7 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
         if why:
             raise RequestError(why)
         stage = req["stage"]
-        queued = [f for f in _stage_flags(req, stage) if f.get("change")]
-        direct = [f for f in queued if f.get("fix") and f["change"] == f.get("suggestion")]
+        queued, direct = _queued(req, stage)
         changes = " ".join(f"{f['id']} ({f['text']}): {f['change']}." for f in queued if f not in direct)
         if direct and not changes and not (note or "").strip() and stage in FIX_STAGES:
             _use(settings, req, direct, who)  # only setting changes: PRISM makes them, nothing is rebuilt (D168)
@@ -1943,6 +2140,7 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
             _event(req, who, "person", "redraft", note)
             _plan_turn(settings, req, llm, note)
         else:
+            _mark_edited(settings, req)  # before the stage changes: Build reads it, to keep the person's model (D207)
             if stage == "verify":
                 failed = [f"{r['id']} ({r['message']})" for r in (req.get("verify") or {}).get("results", [])
                           if r["status"] == "failed"]
@@ -1991,6 +2189,7 @@ def _use(settings: Settings, req: dict[str, Any], flags: list[dict[str, Any]], w
     if not direct:
         return
     model = _model_of(req)
+    unseen = _take_in(settings, req, who)  # a person's edit that no review has looked at yet
     done = _apply_fixes(settings, req, model, direct, who)
     for f, (ok, said) in zip(direct, done, strict=True):
         f.pop("change", None)
@@ -2009,7 +2208,7 @@ def _use(settings: Settings, req: dict[str, Any], flags: list[dict[str, Any]], w
         _attach_report(settings, req, req["build"], _plan_checks(settings, req))
         _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, req["build"]), "agent",
                     "agent", f"PRISM made the setting changes {who} picked")
-    if req.get("review_base") and req.get("build"):
+    if req.get("review_base") and req.get("build") and not unseen:
         old = req["review_base"]
         req["review_base"] = req["build"]["yaml"]  # a setting change is not a new point to review
         if (req.get("build_review") or {}).get("yaml") == old:
@@ -2072,6 +2271,7 @@ def reopen_spec(settings: Settings, domain: str, req_id: str, note: str, actor: 
                                 "text": note, "kind": "review_note"})
         _ai_outcome(settings, req, req["stage"], "sent back", who)
         _event(req, who, "person", "spec_change_asked", note)
+        _mark_edited(settings, req)  # accepting the new plan starts an agent build, which asks first (D207)
         req.pop("queued_fixes", None)  # fixes were for the old spec
         _stage(req, "spec", who, "person")
         everyone, _error = _everyone(settings, req["domain"])
@@ -2119,6 +2319,10 @@ def reopen_flag(settings: Settings, domain: str, req_id: str, flag_id: str, acto
             q.update(answer=None, answered_by=None, time=None)  # the answer came from this flag
         flag.update(resolved_by=None, resolution=None, resolved_time=None)
         flag.pop("change", None)
+        if flag.pop("closed", None) and not flag.get("key") and req.get("build_review"):  # the finding stands again
+            req["build_review"]["findings"] = [*(req["build_review"].get("findings") or []), {
+                "severity": flag["severity"], "text": flag["text"], "by": "agent",
+                **({"suggestion": flag["suggestion"]} if flag.get("suggestion") else {})}]
         _event(req, who, "person", "flag_reopened", f"{flag_id}: undid \"{was}\"")
         _save(settings, req)
     return get_request(settings, domain, req_id)
@@ -2549,7 +2753,8 @@ WORKING_LABELS = {
     "accept": "Accepting this stage and starting the next one",
     "draft_stage": "Writing the next file",
     "write_examples": "Writing example rows",
-    "refresh_report": "Comparing the build and running the tests",
+    "refresh_report": "Comparing the saved model and running its tests",
+    "use_saved_model": "Taking in the saved model and running its tests",
     "suggest_check": "Suggesting a check",
     "automate_check": "Running the check",
     "fix_plan": "Working out a fix",
@@ -2631,7 +2836,8 @@ def _in_request_scope(fn):
 
 
 for _name in ("send_message", "answer_question", "add_source", "edit_file", "submit_intent", "accept",
-              "open_pull_request", "draft_stage", "write_examples", "refresh_report", "confirm_check", "read_example",
+              "open_pull_request", "draft_stage", "write_examples", "refresh_report", "use_saved_model",
+              "confirm_check", "read_example",
               "suggest_check", "automate_check", "manual_check", "fix_plan", "apply_fix", "unqueue_fix",
               "rerun_verify", "send_back", "use_suggestion", "reopen_spec", "reopen_flag", "resolve_flag",
               "build_new_model", "delete_request", "assign", "late_review", "withdraw_approval",

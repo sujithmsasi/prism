@@ -1,4 +1,6 @@
-"""How often a table should be refreshed (D183): intervals such as "30 minutes", and the standard of each speed.
+"""How often a table should be refreshed (D183): intervals such as "30 minutes", and the standard of each latency.
+
+People read "latency" on every screen; code and the register export still say `speed` (D206).
 
 A spec names a speed (`freshness_tier`) and may name its own refresh and allowed delay. A blank value uses the
 standard of that speed from the `freshness:` block of config.yaml. These settings describe what is expected of a
@@ -72,10 +74,10 @@ def check_every(tier: str | None, every: str | None) -> None:
     if every is None:
         return
     if tier is None:
-        raise ValueError("choose a speed before you set how often the table is refreshed")
+        raise ValueError("choose a latency before you set how often the table is refreshed")
     if tier == "end_of_day" and minutes(every) < DAY:
-        raise ValueError(f"an end of day table is refreshed once a day or slower, not every {every}. Choose a faster "
-                         "speed, or a longer time")
+        raise ValueError(f"an end of day table is refreshed once a day or slower, not every {every}. Choose "
+                         "Intraday or Near real time, or a longer time")
     if tier != "end_of_day" and minutes(every) >= DAY:
         name = "an intraday" if tier == "intraday" else "a near real time"
         raise ValueError(f"{name} table is refreshed more than once a day, not every {every}. Choose End of day, or a "

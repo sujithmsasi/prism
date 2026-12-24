@@ -672,14 +672,15 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const [testValues, setTestValues] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    if (detail.data && !spec) {
+    // Only from a read made now: an agent build may have changed the model since this page last had it (D207).
+    if (detail.data && detail.isFetchedAfterMount && !spec) {
       latest.current = detail.data.spec;
       setSpecState(detail.data.spec);
       setEarlier(detail.data.earlier ?? null);
       setTab(TAB_OF[detail.data.spec.build.mode]);
       setStep(WIZARD_STEPS.length - 1); // an existing model opens on its review
     }
-  }, [detail.data, spec]);
+  }, [detail.data, detail.isFetchedAfterMount, spec]);
   useEffect(() => {
     if (spec) setKeyText(spec.key.join(", "));
   }, [spec?.key.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -710,7 +711,10 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
     const fromCatalog = pickOf(ref)?.columns.map((c) => c.name) ?? [];
     return fromCatalog.length ? fromCatalog : (preview?.inputs?.find((i) => i.ref === ref)?.columns ?? []);
   };
-  const refresh = () => qc.invalidateQueries({ queryKey: ["models", domain] });
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["request", domain] }); // its request says that the saved model changed (D207)
+    return qc.invalidateQueries({ queryKey: ["models", domain] });
+  };
 
   const engines = useEngines();
   const [engine, setEngine] = useState<string | null>(null);
@@ -869,7 +873,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
         }
       />
       {!isNew && <AssetLock domain={domain} kind="model" name={model} />}
-      {!isNew && <OpenRequestBanner domain={domain} model={spec.model} />}
+      {!isNew && <OpenRequestBanner domain={domain} model={spec.model} unsaved={dirty || busy || save.isPending} />}
       <Stepper current={step} reachable={(i) => !busy && reachable(i)} onGo={setStep} />
       {isNew && startPrompt && step < 2 && (
         <Callout tone="info" icon={<Sparkles />} title="The agent will draft this model from your words">
@@ -941,7 +945,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               <ul className="list-disc pl-4">{notes.map((n) => <li key={n}>{n}</li>)}</ul>
             </Callout>
           )}
-          {earlier && !sameBuild(earlier, spec) && (
+          {earlier && (!sameBuild(earlier, spec) || earlier.key.join() !== spec.key.join()) && (
             <Callout tone="info" icon={<History />} title={`Your earlier ${BUILD_NAME[earlier.build.mode]} ${earlier.build.mode === "steps" ? "are" : "is"} kept`} action={
               <Button size="sm" variant="outline" onClick={() => {
                 const back = bringBack(spec, earlier);
@@ -1079,7 +1083,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
         <Step n={5} title="Review and publish" description="Check the target columns, save, publish, then run locally to build the Iceberg table.">
           <div className="grid gap-3 md:grid-cols-5">
             <Summary label="Layer" value={<span className="capitalize">{spec.layer}</span>} />
-            <Summary label="Speed" value={speedLabel(spec.freshness_tier)} tone={spec.freshness_tier ? undefined : "warn"} />
+            <Summary label="Latency" value={speedLabel(spec.freshness_tier)} tone={spec.freshness_tier ? undefined : "warn"} />
             <Summary label="Inputs" value={spec.inputs.length} />
             <Summary label="Built with" value={spec.build.mode === "sql" ? "SQL" : spec.build.mode === "steps" ? `${spec.build.steps?.length ?? 0} steps` : "Visual mapping"} />
             <Summary label="Key" value={<Mono className="text-sm">{spec.key.join(", ") || "none"}</Mono>} />
@@ -1250,7 +1254,17 @@ function PreviewError({ preview }: { preview: ModelPreview }) {
 
 
 /** A model a request is building or changing points back to that request, where its change report and tests are. */
-function OpenRequestBanner({ domain, model }: { domain: string; model: string }) {
+function OpenRequestBanner({ domain, model, unsaved }: { domain: string; model: string; unsaved: boolean }) {
+  const qc = useQueryClient();
+  // Takes the saved model into its request with no agent build, then opens the request (D207).
+  const use = useMutation({
+    mutationFn: (id: string) => requestsApi.useModel(domain, id),
+    onSuccess: (req) => {
+      qc.setQueryData(["request", domain, req.id], req);
+      void qc.invalidateQueries({ queryKey: ["requests", domain] });
+      window.location.hash = href.request(domain, req.id);
+    },
+  });
   const list = useQuery({ queryKey: ["requests", domain, "model", model], queryFn: () => requestsApi.list(domain, model), retry: false });
   const all = Array.isArray(list.data) ? list.data : [];
   const open = all.filter((r) => r.stage !== "live" && ["build", "verify", "review"].includes(r.stage));
@@ -1276,20 +1290,46 @@ function OpenRequestBanner({ domain, model }: { domain: string; model: string })
     );
   }
   const r = open[0];
+  const takes = r.stage === "build" || r.stage === "verify";
   return (
+    <>
+    {use.isPending && (
+      // The page stays closed for changes until the request has taken in the saved model.
+      <div className="fixed inset-0 z-50 m-0! flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label={`Using this model in ${r.id}`}>
+        <div className="w-full max-w-lg space-y-2 rounded-xl border bg-background p-5 text-sm shadow-2xl" role="status">
+          <div className="text-base font-semibold">Using this model in {r.id}…</div>
+          <p>PRISM runs the request's tests on the saved model. No agent build runs, so the SQL stays as it is. This can take a minute. Then {r.id} opens.</p>
+        </div>
+      </div>
+    )}
     <Callout
       tone="info"
       icon={<ClipboardList />}
       title={`${r.id} is ${r.model ? "changing" : "building"} this model (stage: ${r.stage_title}).`}
       action={
-        <Button size="sm" variant="outline" asChild>
-          <a href={href.request(domain, r.id)} className="hover:no-underline">
-            Back to {r.id} <ArrowRight />
-          </a>
-        </Button>
+        <div className="flex flex-wrap justify-end gap-2">
+          {takes && (
+            <Button size="sm" onClick={() => use.mutate(r.id)} disabled={unsaved || use.isPending} title={unsaved ? "Save the draft first" : undefined}>
+              <Check /> Use this model in {r.id}
+            </Button>
+          )}
+          <Button size="sm" variant="outline" asChild>
+            <a href={href.request(domain, r.id)} className="hover:no-underline">
+              Back to {r.id} <ArrowRight />
+            </a>
+          </Button>
+        </div>
       }
     >
-      What changed, who reads this model and every test with its acceptance line are on the request. Edits saved here show there after Refresh.
+      {takes ? (
+        <>
+          Did you change the model here? {unsaved ? "Save the draft first. Then press" : "Press"} <strong>Use this model in {r.id}</strong> to go on there. No agent build runs, and the SQL stays as you saved it.
+        </>
+      ) : (
+        "What changed, who reads this model and every test with its acceptance line are on the request."
+      )}
+      {use.error && <div className="mt-2"><ErrorState error={use.error} stripStatus /></div>}
     </Callout>
+    </>
   );
 }

@@ -82,7 +82,7 @@ def test_a_refresh_must_fit_its_speed(settings, tier, every, message):
 
 def test_a_model_needs_a_speed_before_a_refresh(settings):
     for refresh in ({"every": "1 day"}, {"allowed_delay": "1 hour"}):
-        with pytest.raises(ValidationError, match="choose a speed"):
+        with pytest.raises(ValidationError, match="choose a latency"):
             ModelSpec.model_validate(model_data(settings, freshness_tier=None, refresh=refresh))
 
 

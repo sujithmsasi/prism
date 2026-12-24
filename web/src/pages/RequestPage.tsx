@@ -130,7 +130,7 @@ function FileCard({
   req: ChangeRequest;
   file: FileName;
   editable: boolean;
-  run: (fn: () => Promise<ChangeRequest>) => Promise<boolean>;
+  run: Run;
 }) {
   const versions = req.files[file] ?? [];
   const latest = versions[versions.length - 1];
@@ -255,7 +255,7 @@ function QuestionCard({ q, disabled, onAnswer }: { q: RequestQuestion; disabled:
   );
 }
 
-function AttachRow({ req, run }: { req: ChangeRequest; run: (fn: () => Promise<ChangeRequest>) => Promise<boolean> }) {
+function AttachRow({ req, run }: { req: ChangeRequest; run: Run }) {
   const [mode, setMode] = useState<"jira" | "confluence" | "text" | null>(null);
   const [value, setValue] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -319,14 +319,14 @@ function AttachRow({ req, run }: { req: ChangeRequest; run: (fn: () => Promise<C
   );
 }
 
-function AgentPanel({ req, run, busy }: { req: ChangeRequest; run: (fn: () => Promise<ChangeRequest>) => Promise<boolean>; busy: boolean }) {
+function AgentPanel({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const [text, setText] = useState("");
   const capture = req.stage === "capture";
   const open = req.questions.filter((q) => !q.answer);
   const answered = req.questions.filter((q) => q.answer);
   const send = async () => {
     if (!text.trim()) return;
-    if (await run(() => requestsApi.message(req.domain, req.id, text.trim()))) setText("");
+    if (await run(() => requestsApi.message(req.domain, req.id, text.trim()), DOING.agent)) setText("");
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -368,7 +368,7 @@ function AgentPanel({ req, run, busy }: { req: ChangeRequest; run: (fn: () => Pr
             <section className="space-y-2" aria-label="Open questions">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Questions that change the design</h3>
               {open.map((q) => (
-                <QuestionCard key={q.id} q={q} disabled={!capture || busy} onAnswer={(a) => run(() => requestsApi.answer(req.domain, req.id, q.id, a))} />
+                <QuestionCard key={q.id} q={q} disabled={!capture || busy} onAnswer={(a) => run(() => requestsApi.answer(req.domain, req.id, q.id, a), DOING.agent)} />
               ))}
             </section>
           )}
@@ -484,7 +484,8 @@ function NoteAction({ label, submitLabel, icon, placeholder, help, onSubmit }: {
   );
 }
 
-type Run = (fn: () => Promise<ChangeRequest>) => Promise<boolean>;
+/** Runs an action on the request. `doing` says what runs, while the page waits for it. */
+type Run = (fn: () => Promise<ChangeRequest>, doing?: string) => Promise<boolean>;
 
 const KEEP = "Kept as it is";
 const KEEP_WARNING = "Kept it as a warning";
@@ -578,7 +579,7 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
   // Settings PRISM can change itself (a check that should stop the run, missing key checks) are made at once (D168).
   const fixes = ["build", "verify", "review"].includes(stage);
   const open = flags.filter((f) => !f.resolved_by && f.suggestion);
-  const useOne = (f: RequestFlag) => run(() => requestsApi.useSuggestion(req.domain, req.id, f.id));
+  const useOne = (f: RequestFlag) => run(() => requestsApi.useSuggestion(req.domain, req.id, f.id), fixes && f.fix ? DOING.settings : undefined);
   const useAll = () => run(() => requestsApi.useAll(req.domain, req.id));
   const decide = (f: RequestFlag, text: string) => run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, text));
   const undo = (f: RequestFlag) => run(() => requestsApi.reopenFlag(req.domain, req.id, f.id));
@@ -662,7 +663,7 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
           <div key={f.id} className="space-y-2 rounded-md border p-3" aria-label={`Flag ${f.id}`}>
             <div className="flex items-start gap-2 text-sm">
               <Badge tone={f.change ? "warn" : f.resolved_by ? "good" : f.severity === "high" ? "bad" : "warn"}>
-                {f.change ? "change queued" : f.resolved_by ? "decided" : f.severity}
+                {f.change ? "change queued" : f.closed ? "fixed" : f.resolved_by ? "decided" : f.severity}
               </Badge>
               {f.new && <Badge tone="info">new</Badge>}
               <span className="min-w-0 flex-1">
@@ -692,7 +693,7 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
             {locked ? (
               f.resolved_by && (
                 <div className="text-xs text-muted-foreground">
-                  {f.resolved_by} decided: {shownResolution(f.resolution)}
+                  {f.closed ? "PRISM closed this" : `${f.resolved_by} decided`}: {shownResolution(f.resolution)}
                   {f.decided_in && f.decided_in !== stage
                     ? ` (decided in ${STAGE_WORD[f.decided_in] ?? f.decided_in})`
                     : f.carried && (f.sent ? SENT_NOTE : " (kept from the last time)")}
@@ -701,7 +702,7 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
             ) : f.resolved_by ? (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span className="min-w-0 flex-1">
-                  {f.resolved_by} decided: {shownResolution(f.resolution)}
+                  {f.closed ? "PRISM closed this" : `${f.resolved_by} decided`}: {shownResolution(f.resolution)}
                   {f.decided_in && f.decided_in !== stage
                     ? ` (decided in ${STAGE_WORD[f.decided_in] ?? f.decided_in})`
                     : f.carried && (f.sent ? SENT_NOTE : " (kept from the last time)")}
@@ -730,7 +731,7 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
                     </Button>
                   )}
                   {f.kind === "target_mismatch" ? (
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.newModel(req.domain, req.id))}>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.newModel(req.domain, req.id), DOING.agent)}>
                       <Sparkles /> Build a new {req.target_hint?.layer ?? ""} model instead
                     </Button>
                   ) : (
@@ -1253,7 +1254,7 @@ function SuggestedCheck({
   }, [suggestion?.time, suggestion?.query]);
   if (!suggestion) {
     return (
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.suggestCheck(req.domain, req.id, r.id))}>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.suggestCheck(req.domain, req.id, r.id), "The agent looks for a way to check this line.")}>
         <Sparkles /> Suggest a check
       </Button>
     );
@@ -1410,12 +1411,12 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
         {inVerify && (
           <div className="flex flex-wrap gap-2">
             {waiting.length > 0 && (
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.writeExamples(req.domain, req.id))}
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.writeExamples(req.domain, req.id), "The agent writes example rows, and PRISM runs them. This can take a minute.")}
                 title="For each waiting line, the agent writes a few input rows and the output they must give. PRISM runs them on the model.">
                 <Sparkles /> Write example tests
               </Button>
             )}
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.rerunVerify(req.domain, req.id))}>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.rerunVerify(req.domain, req.id), DOING.checks)}>
               Run again
             </Button>
           </div>
@@ -1484,12 +1485,88 @@ const CHANGE_RESULT: Record<BuildChange["done"], { label: string; tone: "good" |
   unknown: { label: "Not sure", tone: "warn" },
 };
 
+/** Where the request stands with a model a person changed on the model page: what to press next (D207). */
+function SavedModelNote({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
+  const saved = req.saved_model;
+  const atBuild = req.stage === "build";
+  if (!saved?.edited) return null;
+  if (saved.changed)
+    return (
+      <div aria-label="Saved model not in this request">
+        <Callout
+          tone="warn"
+          icon={<GitCompare />}
+          title="The model was changed on the model page. This request does not have that change yet."
+          action={
+            <Button size="sm" onClick={() => run(() => requestsApi.useModel(req.domain, req.id), atBuild ? DOING.useModel : DOING.checks)} disabled={busy}>
+              Use the saved model
+            </Button>
+          }
+        >
+          {atBuild ? "PRISM runs the tests on the saved model and looks at the open points again." : "PRISM runs the checks again on the saved model."} No agent build runs, so the SQL
+          stays as it was saved.
+        </Callout>
+      </div>
+    );
+  if (!atBuild) return null;
+  if (!req.build?.ok)
+    return (
+      <div aria-label="Saved model does not build">
+        <Callout tone="warn" icon={<Flag />} title="The saved model does not build yet">
+          Fix it on the model page and save it. Then press Refresh here. You can also ask the agent to fix it: press Rebuild with a note.
+        </Callout>
+      </div>
+    );
+  return (
+    <div aria-label="Saved model is in this request">
+      <Callout tone="good" icon={<Check />} title="This request uses the model saved on the model page">
+        {req.accept_block
+          ? "Decide the open points below. Then press Mark build ready to go on to Verify. You do not need a new agent build."
+          : "Press Mark build ready to go on to Verify. You do not need a new agent build."}
+      </Callout>
+    </div>
+  );
+}
+
+/** Before an agent build that can change a model a person edited: go on with the saved model, or let the agent build. */
+function AgentBuildDialog({ req, onBuild, onKeep }: { req: ChangeRequest; onBuild: () => void; onKeep: () => void }) {
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && onKeep();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onKeep]);
+  const title = "Let the agent change your saved model?";
+  return (
+    <div className="fixed inset-0 z-50 m-0! flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="absolute inset-0 bg-black/50" onClick={onKeep} />
+      <div className="relative w-full max-w-lg space-y-4 rounded-xl border bg-background p-5 text-sm shadow-2xl">
+        <div className="text-base font-semibold">{title}</div>
+        <p>
+          <Mono className="text-xs">{req.build?.model ?? req.model}</Mono> {req.build ? "was changed on the model page" : "has a saved draft on the model page"}. An agent build starts from that model and
+          can change its SQL.
+        </p>
+        <p>PRISM keeps a copy of the saved model. You can bring it back on the model page, in the Build step.</p>
+        {req.stage === "build" && <p>To go on with the saved model as it is, keep it and press Mark build ready.</p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" onClick={onBuild}>
+            <Sparkles /> Start the agent build
+          </Button>
+          <Button onClick={onKeep} autoFocus>
+            Keep my model
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** The changes sent to this build, and what the agent says it did with each one. */
-function BuildChanges({ changes }: { changes?: BuildChange[] }) {
+function BuildChanges({ changes, edited }: { changes?: BuildChange[]; edited?: boolean }) {
   if (!changes?.length) return null;
   return (
     <div className="space-y-1.5" aria-label="Changes in this build">
-      <div className="text-sm font-medium">Changes you asked for, in this build</div>
+      <div className="text-sm font-medium">Changes you asked for, in {edited ? "the last agent build" : "this build"}</div>
+      {edited && <p className="text-xs text-muted-foreground">The model was changed on the model page after that build, so this list can be out of date.</p>}
       <ul className="space-y-1.5">
         {changes.map((c, i) => (
           <li key={i} className="flex items-start gap-2 rounded-md border p-2 text-sm">
@@ -1509,7 +1586,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
   const b = req.build;
   if (!b) return null;
   const r = b.report;
-  const refresh = () => run(() => requestsApi.refreshReport(req.domain, req.id));
+  const refresh = () => run(() => requestsApi.refreshReport(req.domain, req.id), DOING.useModel);
   const editLink = (
     <Button variant="ghost" size="sm" asChild>
       <a href={href.model(req.domain, b.model)} className="hover:no-underline" title="Opens the model draft on the Models page; come back here to see the change report again">
@@ -1554,7 +1631,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
           </CardDescription>
         </div>
         <div className="flex gap-2">
-          <Button size="sm" variant="outline" onClick={refresh} disabled={busy} title="Compare again and rerun the tests, for example after an edit on the Models page">
+          <Button size="sm" variant="outline" onClick={refresh} disabled={busy} title="Takes in the saved model, runs its tests and looks at the open points again. No agent build runs.">
             Refresh
           </Button>
           {editLink}
@@ -1565,13 +1642,22 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
         {(r.sample_inputs?.length ?? 0) > 0 && (
           <Callout tone="warn" icon={<Flag />} title={<span aria-label="Sample rows">{sampleStep(r.sample_inputs ?? [], "Refresh")}</span>} />
         )}
-        <BuildChanges changes={b.changes} />
-        {b.ai_down && (
+        {b.kept_earlier && (
+          <Callout tone="info" icon={<Undo2 />} title={`The agent changed the SQL. ${b.kept_person ? "Your saved model" : "The model before this build"} is kept.`}>
+            To use it again, <a href={href.model(req.domain, b.model)}>open the model page</a>, go to its Build step and press Bring it back.
+          </Callout>
+        )}
+        <BuildChanges changes={b.changes} edited={b.edited} />
+        {b.ai_down && b.sql_kept ? (
+          <Callout tone="warn" icon={<Flag />} title="The AI gave no answer that PRISM could use, so the SQL was not changed">
+            {b.ai_down} You can also change the model yourself on the model page.
+          </Callout>
+        ) : b.ai_down ? (
           <Callout tone="warn" icon={<Flag />} title="The AI is not working, so simple rules made this build">
             {b.ai_down} The rules cannot follow notes or fixes. Fix the AI connection, then send the request back to Build.{" "}
             <a href={href.settings("llm")}>Open Settings &gt; LLM connection</a>
           </Callout>
-        )}
+        ) : null}
         {r.after && (
           <div className="flex flex-wrap gap-2">
             <Stat label="Rows" value={r.before ? `${r.before.rows} before, ${r.after.rows} after` : `${r.after.rows} (new)`} />
@@ -1901,7 +1987,7 @@ function LateReviewBox({ req, run }: { req: ChangeRequest; run: Run }) {
   );
 }
 
-function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
+function StageActions({ req, run, runBuild, busy }: { req: ChangeRequest; run: Run; runBuild: Run; busy: boolean }) {
   const d = req.domain;
   const [rollback, setRollback] = useState<RollbackPlan | null>(null);
   const [planError, setPlanError] = useState<unknown>(null);
@@ -1997,7 +2083,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
         icon={<Sparkles />}
         title={`The agent has not written ${missing}.md for this stage yet.`}
         action={
-          <Button onClick={() => run(() => requestsApi.draftStage(d, req.id))} disabled={busy}>
+          <Button onClick={() => run(() => requestsApi.draftStage(d, req.id), req.stage === "build" ? DOING.agentBuild : DOING.agent)} disabled={busy}>
             <Sparkles /> Draft {missing}.md
           </Button>
         }
@@ -2043,15 +2129,24 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
   const queued = [...queuedFlags.map((f) => f.id), ...queuedFixes];
   const redraft = req.stage === "spec" || req.stage === "plan";
   const toWhom = redraft ? "to the agent" : "to Build";
+  // Accepting the plan starts an agent build, so it asks first when a person's saved model waits (D207).
+  const accept = () => {
+    const send = () => requestsApi.accept(d, req.id, assignee);
+    return req.stage === "plan" ? runBuild(send) : run(send, lateReview ? DOING.publish : handsBack ? undefined : ACCEPT_DOING[req.stage]);
+  };
+  const sendNote = (n: string) => {
+    const send = () => requestsApi.sendBack(d, req.id, n);
+    return req.stage === "intent_review" ? run(send) : redraft ? run(send, DOING.agent) : runBuild(send);
+  };
   return (
     <Card>
       <CardContent className="flex flex-wrap items-center gap-2 pt-6">
         {picker}
-        <Button onClick={() => run(() => requestsApi.accept(d, req.id, assignee))} disabled={busy || !req.can_accept}>
+        <Button onClick={() => accept()} disabled={busy || !req.can_accept}>
           <Check /> {handsBack ? "Approve" : a.accept}
         </Button>
         {queued.length > 0 && (
-          <Button onClick={() => run(() => requestsApi.sendBack(d, req.id, ""))} disabled={busy}>
+          <Button onClick={() => (redraft ? run(() => requestsApi.sendBack(d, req.id, ""), DOING.agent) : req.queued_build === false ? run(() => requestsApi.sendBack(d, req.id, ""), DOING.settings) : runBuild(() => requestsApi.sendBack(d, req.id, "")))} disabled={busy}>
             <Sparkles /> Send {queued.length} queued {queued.length === 1 ? "change" : "changes"} {toWhom}
           </Button>
         )}
@@ -2062,10 +2157,10 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
             icon={<Sparkles />}
             placeholder={`Anything else to change? It goes ${toWhom} with the queued changes`}
             help={redraft ? undefined : SEND_BACK_HELP}
-            onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))}
+            onSubmit={(n) => sendNote(n)}
           />
         ) : (
-          <NoteAction label={a.back} icon={req.stage === "intent_review" ? <Undo2 /> : <Sparkles />} placeholder={a.backHint} help={["build", "verify", "review"].includes(req.stage) ? SEND_BACK_HELP : undefined} onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
+          <NoteAction label={a.back} icon={req.stage === "intent_review" ? <Undo2 /> : <Sparkles />} placeholder={a.backHint} help={["build", "verify", "review"].includes(req.stage) ? SEND_BACK_HELP : undefined} onSubmit={(n) => sendNote(n)} />
         )}
         {ENGINEER_STAGES.includes(req.stage) && (
           <NoteAction
@@ -2115,7 +2210,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
  * What the agent is doing, or what went wrong, shown where the person acts: it sits under the stage actions and
  * sticks to the bottom of the screen while the request's cards are in view, so it never covers the Timeline.
  */
-function StatusBar({ busy, working, error, stage, onDismiss }: { busy: boolean; working: RequestWork | null; error: unknown; stage: RequestStage; onDismiss: () => void }) {
+function StatusBar({ busy, doing, working, error, onDismiss }: { busy: boolean; doing: string | null; working: RequestWork | null; error: unknown; onDismiss: () => void }) {
   if (!busy && !working && !error) return null;
   return (
     <div className="sticky bottom-3 z-30 rounded-lg bg-card shadow-lg">
@@ -2130,7 +2225,7 @@ function StatusBar({ busy, working, error, stage, onDismiss }: { busy: boolean; 
       ) : busy ? (
         <div role="status" aria-label="Agent working">
           <Callout tone="info" icon={<Sparkles className="animate-pulse" />} title="Working…">
-            {BUSY_TEXT[stage] ?? "The agent reads everything in the request and updates the files."} The buttons come back when it finishes.
+            {doing ?? "PRISM is making this change."} The buttons come back when it finishes.
           </Callout>
         </div>
       ) : (
@@ -2147,10 +2242,25 @@ function StatusBar({ busy, working, error, stage, onDismiss }: { busy: boolean; 
 
 const WORK_POLL_MS = 2000;
 
-const BUSY_TEXT: Partial<Record<RequestStage, string>> = {
-  build: "The agent builds the model on this computer and runs its tests. This can take a minute. The page moves to the result.",
-  verify: "The agent runs the checks, or rebuilds with your changes. This can take a minute. The page moves to the result.",
-  review: "The agent rebuilds with your changes and runs the checks again. This can take a minute. The page moves to the result.",
+/** What runs while the page waits. Only an agent build says that the agent builds the model (D207). */
+const DOING = {
+  agentBuild: "The agent builds the model on this computer and runs its tests. This can take a minute. The page moves to the result.",
+  useModel: "PRISM runs the tests on the saved model and looks at the open points again. No agent build runs. This can take a minute.",
+  checks: "PRISM runs the checks on the saved model. No agent build runs. This can take a minute.",
+  settings: "PRISM changes the settings and runs the checks again. No agent build runs.",
+  agent: "The agent reads everything in the request and updates the files. This can take a minute.",
+  review: "The agent checks the model against the team's rules. This can take a minute.",
+  publish: "PRISM publishes the model.",
+} as const;
+
+/** What accepting a stage starts. */
+const ACCEPT_DOING: Partial<Record<RequestStage, string>> = {
+  intent_review: DOING.agent,
+  spec: DOING.agent,
+  plan: DOING.agentBuild,
+  build: DOING.checks,
+  verify: DOING.review,
+  review: DOING.publish,
 };
 
 const FILE_ORDER: FileName[] = ["review", "test-record", "build", "plan", "spec", "intent"];
@@ -2185,6 +2295,8 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
     refetchOnWindowFocus: true,
   });
   const [busy, setBusy] = useState(false);
+  const [doing, setDoing] = useState<string | null>(null);
+  const [asking, setAsking] = useState<{ build: () => void; keep: () => void } | null>(null);
   const [deleting, setDeleting] = useState<DeletePlan | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [tab, setTab] = useState<FileName | null>(null);
@@ -2198,8 +2310,9 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
     }
   };
 
-  const run = async (fn: () => Promise<ChangeRequest>) => {
+  const run: Run = async (fn, what) => {
     setBusy(true);
+    setDoing(what ?? null);
     setError(null);
     try {
       const before = qc.getQueryData<ChangeRequest>(key)?.stage;
@@ -2223,6 +2336,22 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   if (query.error) return <ErrorState error={query.error} />;
   if (!query.data) return <PageSkeleton />;
   const req = query.data;
+  /** An action that starts an agent build: ask first when the build can change a model a person edited (D207). */
+  const runBuild: Run = (fn) => {
+    if (!req.saved_model?.edited) return run(fn, DOING.agentBuild);
+    return new Promise<boolean>((done) =>
+      setAsking({
+        build: () => {
+          setAsking(null);
+          void run(fn, DOING.agentBuild).then(done);
+        },
+        keep: () => {
+          setAsking(null);
+          done(false);
+        },
+      }),
+    );
+  };
   const working = busy ? null : req.working ?? null;
   const locked = busy || !!working;
   const files = FILE_ORDER.filter((f) => req.files[f]?.length);
@@ -2317,6 +2446,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
           }
         />
         {deleting && <DeleteDialog plan={deleting} busy={locked} onDelete={(m) => void remove(m)} onArchive={() => void archive()} onClose={() => setDeleting(null)} />}
+        {asking && <AgentBuildDialog req={req} onBuild={asking.build} onKeep={asking.keep} />}
         <StageBar req={req} />
         <RollbackNotes req={req} />
         <AssigneeBar req={req} run={run} busy={locked} />
@@ -2367,6 +2497,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
             <div className={cn("grid gap-5", open && "xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]")}>
               <div className="min-w-0 space-y-4">
                 {/* The engineer's cards stay readable for everyone, but only the person named acts on them (D165). */}
+                {(req.stage === "build" || req.stage === "verify") && <SavedModelNote req={req} run={run} busy={locked || pending} />}
                 {req.stage === "build" && <BuildCard req={req} run={run} busy={locked || pending} />}
                 {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={locked || pending} />}
                 <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
@@ -2374,8 +2505,8 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
                   {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={locked} />}
                   {req.flags.length > 0 && <FlagList req={req} run={run} busy={locked} locked={pending} />}
                 </fieldset>
-                <StageActions req={req} run={run} busy={locked} />
-                <StatusBar busy={busy} working={working} error={error} stage={req.stage} onDismiss={() => setError(null)} />
+                <StageActions req={req} run={run} runBuild={runBuild} busy={locked} />
+                <StatusBar busy={busy} doing={doing} working={working} error={error} onDismiss={() => setError(null)} />
               </div>
               {open ? (
                 <div className="min-w-0 space-y-2">

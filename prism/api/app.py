@@ -1916,6 +1916,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def request_report(domain: str, req_id: str) -> dict[str, Any]:
         return request_call(change_requests.refresh_report, settings, domain, req_id, actor=actor())
 
+    @app.post("/api/domains/{domain}/requests/{req_id}/use-model")
+    def request_use_model(domain: str, req_id: str) -> dict[str, Any]:
+        return request_call(change_requests.use_saved_model, settings, domain, req_id, actor=actor())
+
     @app.post("/api/domains/{domain}/requests/{req_id}/verify")
     def request_verify(domain: str, req_id: str) -> dict[str, Any]:
         return request_call(change_requests.rerun_verify, settings, domain, req_id, actor=actor())

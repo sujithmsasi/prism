@@ -114,8 +114,9 @@ def test_random_files_leave_the_same_rows_in_both_tables_and_on_both_engines(set
 def test_with_every_row_kept_base_takes_the_last_change_of_each_file(engine, settings):
     spec = catalog.load_object(settings, D, "payment_in_transit")
     spec = spec.model_copy(update={"datalake": spec.datalake.model_copy(update={"history": "append"})})
-    _, base = _load(engine, spec, ["I05a | U10b D11b", "I05a | D10a | I12b", "I05a U07b"])
-    assert base == [None, "b", "b"]
+    # B is the row before an update. It has the sequence of its update and is never the last change
+    _, base = _load(engine, spec, ["I05a | U10b D11b", "I05a | D10a | I12b", "I05a U07b", "I05a | U10b B10a", "I--c U05b"])
+    assert base == [None, "b", "b", "b", "c"]
 
 
 # Whole files, with the real record hash -------------------------------------------------------------------------------

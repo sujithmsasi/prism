@@ -1485,14 +1485,37 @@ Revisit if: the first run on a real source takes too long, or a landed file is t
 
 ## D205. A change file from before a delete does not bring the key back
 - A deleted key has no current version, so an older insert or update looked like a new key. Now the sequence of the last delete loaded is used, as the sequence of the current version is (D61): a change at or below it is skipped. Both engines do this.
-- For change files the 1:1 base table is a copy of the current rows of the datalake, which is loaded first. For each key in the file, base gets the row that is current there, or loses the key when there is none. It does not look at the file's own values, sequences or hashes. So an older file puts no old values back, and a file that failed at base is complete after it is loaded again, also with another layout.
+- For change files the 1:1 base table is a copy of the current rows of the datalake, which is loaded first. For each key in the file, base gets the row that is current there, or loses the key when there is none. It does not look at the file's own values, sequences or hashes. So an older file puts no old values back, and a file that failed at base is complete after it is loaded again. A row whose values did not change keeps the batch and the sequence of its earlier load.
+- A column that is blank in the datalake is blank in base too. This is so for a new or renamed column when old files are loaded again, because the datalake skips them. A new full load fills it.
 - With `history: append` the datalake has no current row, so base takes the last change of each file, as before. A base with `history: scd2` keeps a deleted key as it was: closing it is not built.
 - In one file, a row with no sequence comes after the rows that have one, on both engines.
 - A key that is made again after its delete has a higher sequence, so it loads as before.
 - Rows with no sequence (an AWS DMS full load) still load like a file, as before (D98).
-- Limits: the datalake keeps no row of a change that altered nothing, so its sequence is not known later. (1) A delete of a key that the datalake never had is not kept, and an older insert loaded after it is then current. This can happen when the first file of a table is corrected and loaded after the second one. (2) After an update that changed no value, a late change from before it is applied.
+- Limits: the datalake keeps no row of a change that altered nothing, so its sequence is not known later. (1) A delete of a key that the datalake does not have, or has deleted already, is not kept, and an older insert loaded after it can then be current. This can happen when the first file of a table is corrected and loaded after the second one. (2) After an update that changed no value, a late change from before it is applied.
 Why: loading one older change file again, or a late change, brought back rows that the source had deleted, and the load still succeeded.
 Revisit if: a change tool starts its sequence again from a low number. Then every change after that is skipped, and the table needs a new full load. Also if one of the limits is seen on a real source: then the last sequence of each key must be kept, also for a change that altered nothing.
+
+## D206. Screens and messages say "Latency", and the register shows what to check below each table
+- Every label, flag and refusal about `freshness_tier` says "Latency" (how soon new data reaches the table). The values stay End of day, Intraday and Near real time.
+- Names that other programs read do not change: `freshness_tier` in specs, `speed` in the API and in `prism-register/v1`. Code keeps `speed` too.
+- "Speed options" and "Speed tip" on model steps stay: they are about how fast a job runs.
+- In the register, what to check stands below the table's row, across every column. Few tables have a flag, and its own column took a quarter of the width and pushed the text past the edge.
+- "Standard" is not repeated under each time. Only a table with its own time is marked ("Own value").
+Why: "speed" can also mean how fast a job runs, and latency is the usual word for how late data is.
+Revisit if: a new version of the register export is made; its field can then be named `latency`.
+
+## D207. A request goes on with the model a person saved, with no new agent build
+- The model page has "Use this model in REQ-n" while the request is at Build or Verify. PRISM takes in the saved model, runs its tests and opens the request. No agent build runs, so the SQL stays as it was saved. Refresh on the request does the same.
+- When the model changed since the last look, PRISM looks at the open review points again. It works out its own points from the rules. For the agent's points, one AI call reads only the changed lines and says which points are fixed. PRISM closes a point only when a changed line has a name from that point. With no usable AI answer, the points stay open. The page says so, and the next Refresh tries again.
+- A closed point says that PRISM closed it, and why. Undo opens it again. The reviewer gets the list of closed points. A change that waits in the queue for a closed point is not sent any more. A point that a person decided is not touched.
+- Before an agent build that can change a saved edit, the page asks first, also when a new plan is accepted. The agent starts from the saved model. When it changes how the model is built, or its key, the model before the build is kept as the "earlier" copy, and "Bring it back" on the model page returns it. There is one copy. A second agent build does not put its own model over the copy a person saved.
+- An edit that an action finds at Verify (a line confirmed, Run again, a fix) goes into build.md first, with the name of the engineer. Only the named engineer takes an edit in.
+- While the page waits, it says what really runs. Only an agent build says that the agent builds the model. When the AI gives no answer that PRISM can use, the page says that the SQL was not changed.
+- The eval set has a case for closing points (`points-card-transaction`, D166). A point closed by mistake costs more than a fixed point left open.
+- The Verify checks, and approval by a person who did not build the model, stay as they are.
+Why: open points from an older build kept "Mark build ready" off, even when the edit had fixed them. The only way on was "Send queued changes", which started an agent build. That build replaced the saved SQL and kept no copy.
+Extends: D168 (the review of the changed lines), D172 (what the page says while it works), D197 (the earlier copy).
+Revisit if: people often undo a point that PRISM closed, or one earlier copy is not enough.
 
 ## Open
 - End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too
@@ -1536,7 +1559,7 @@ Revisit if: a change tool starts its sequence again from a low number. Then ever
 - AI evals (D166, D174, D175): floors for models other than claude-opus-5-5, which cases run on every pull request that touches a prompt, and whether eval results go to IRIS as release evidence
 - AI readiness (D140, D154): the organisation's classification levels and tags (the default scheme in `sensitive_data` stands until then; a first table of levels is in `skills/data-classification`, with where it differs from the scheme), the directory group behind the admin role
 - Change list (D187): which LUMEN release writes it, how many days of it to keep, for objects and for models (D196)
-- Speed and register (D183): which dashboard reads the export and how, whether the standards (30 minutes, 5 minutes) are right, and which LUMEN release accepts the new spec fields
+- Latency and register (D183): which dashboard reads the export and how, whether the standards (30 minutes, 5 minutes) are right, and which LUMEN release accepts the new spec fields
 - VS Code and Cursor extension (D146): whether the org laptop allows `.vsix` installs, Cursor and the Red Hat YAML extension; which private marketplace; whether engineers may save straight to repo files; when single sign-on lets it use a shared server; the publisher id
 - REST API ingestion (D176): how the first API (booking times) signs in, pages and filters by date, its network and volume, and the time zone of its times
 - JSON files (D178): the real MDM export's size, layout, number of files, daily change and way of showing deletes and merges; which nested lists are read downstream; whether one core of a Lambda reads as fast as the test machine; whether JSON objects join run groups
