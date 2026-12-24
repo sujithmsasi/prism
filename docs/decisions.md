@@ -1648,6 +1648,22 @@ Alternatives: compare in each load. See the time above. Do it only when the base
 Extends: D71 (1:1 base table), D205 and D214.
 Revisit if: a source with an `append` datalake needs its base table turned on later.
 
+## D216. A surrogate key is a number made from the key, and a link works it out again
+- `surrogate_key` on a model adds one column with a number for each row. The number is the first 16 characters of the SHA-256 hash of the key columns, without the sign bit. The hash is the `key_hash` of D51, so a table that has rows already can get its numbers.
+- `links` adds the surrogate key of a row in another model. PRISM makes it from the columns of this model, with the type of the key there. So the other table is not read, and the order of the two runs does not matter.
+- With `as_of` a link also names the version of that time, in `<column>_version`. For this PRISM reads the versions of the other table, as an input that starts no run here. A time before the first version gets the first version.
+- In a table with history each version has its own number, in `<surrogate key>_version`. It is made from the key and the start of the version, which never change. A plain read leaves it out, as it does with the history columns.
+- **All of it is SQL around the SQL of the model.** Both engines, live marts, lineage and the job in AWS get the same text, so nobody writes a hash by hand. In DuckDB the number is the function `prism_number`. Spark SQL gets it written out.
+- A surrogate key starts no version. A model that gets one corrects its latest versions, and the old versions get their numbers in the same run.
+- Keys can be whole numbers, decimals with up to 6 places, texts and dates. The text of other types is not the same on each engine, so they are refused.
+- **Two keys with the same number stop the run**, and nothing is written. Each run looks for this among its own rows and against the table. For 1 crore keys the chance is about 1 in 2 lakh, and for 100 crore keys about 1 in 20. `surrogate_key_type: text` keeps the whole hash instead.
+- A row without a match gets the number anyway, and a warning that counts such rows. When the other row comes later, the link is right without a new run. `no_match: fail` stops the run.
+- Publish waits for `spec_field:model_history`, as in D214.
+Why: a report that joins by many columns is slow and easy to get wrong. A join by number took 2.8 to 3.4 seconds for 1 crore rows on Spark, and by a text of 64 characters 7.3 to 11.5 seconds.
+Alternatives: a running number from a sequence. It needs one place that gives the numbers, a lookup in each load, and gives other numbers when a table is built again. Always text. See the times above. A number of the row's place in the table. It changes when rows are added.
+Extends: D51 (key hash), D94, D192 (changed rows), D211 (live marts) and D214.
+Revisit if: a tool cannot read whole numbers of 19 digits, or many tables have more than 10 crore rows.
+
 ## Open
 - History in base and master tables (D214): which tables keep it first, how long old versions are kept, and which LUMEN release writes them
 - Live marts (D211): which numbers need it, how old they may be, and whether a dashboard may show numbers that are not final

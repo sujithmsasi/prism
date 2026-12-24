@@ -152,6 +152,10 @@ Core (`prism/core/`):
   `prism/engine/spark_versions.py` (the same rows with a MERGE). A table with versions has the property `prism.versions`, and both engines
   give only the latest rows unless `versions=True` is asked. Web: `KeepHistory.tsx`. Risky: a new reader that opens an Iceberg table
   itself counts old versions too. Read through the engine, or use `model_history.latest`. Tests: `tests/test_model_history.py`.
+- Surrogate keys and links (D216): `surrogate_keys` (the number, the SQL around the SQL of a model, the checks of a run).
+  `modelling.with_keys` gives the model as it runs, and `live_model.expand` calls it. The version numbers are written by
+  `model_history.Local` and `spark_versions.Write`. Web: `KeysAndLinks.tsx`. Risky: the number must stay the same on each engine
+  and in each release, or links find nothing. Tests: `tests/test_model_links.py`.
 - Lineage (D193): `sql_lineage` (follows the columns of one query to its inputs), `lineage` (the graph of a domain from
   the published specs: map, table, column, impact of a spec change, CSV and JSON export). Worked out on request, not
   stored. Web: `LineagePage.tsx`, `LineageMap.tsx`, `ImpactList.tsx` (in the spec editor).

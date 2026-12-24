@@ -430,6 +430,16 @@ def test_a_live_mart_has_the_same_key(world):
         modelling.save_model(world.settings, D, {**mart, "inputs": [{**mart["inputs"][0], "ref": PAID}]})
 
 
+def test_the_page_gets_the_whole_number(local):
+    """A browser would round it."""
+    local.put((1, "IN"))
+    local.run(keyed())
+    row = modelling.model_data(local.settings, D, CARD)["rows"][0]
+    assert row[SK] == str(number(1)) and row["card_id"] == 1
+    versions = modelling.versions_of_row(local.settings, D, CARD, row["key_hash"])
+    assert VERSION in versions["history"] and isinstance(versions["rows"][0][VERSION], str)
+
+
 def test_the_sql_and_the_lineage_show_the_key(local):
     local.put((1, "IN"))
     local.run(keyed())
