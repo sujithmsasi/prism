@@ -49,7 +49,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import change_list, changed_check, day_check, day_check_models, fill_history, freshness, glossary, glossary_agent, glossary_sheet, lineage, live_model, register, table_format, work_items
+from prism.core import change_list, changed_check, code_lists, day_check, day_check_models, fill_history, freshness, glossary, glossary_agent, glossary_sheet, lineage, live_model, register, table_format, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -367,6 +367,11 @@ class GlueJobPick(BaseModel):
 class RepoFilePick(BaseModel):
     repo: str
     path: str
+
+
+class CodeListBody(BaseModel):
+    description: str | None = None
+    values: list[dict[str, Any]]
 
 
 class WorkflowBody(BaseModel):
@@ -2248,6 +2253,52 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return workflow_call(workflows.run_workflow, settings, domain, name, engine=req.engine,
                              business_date=req.business_date, params=req.params, ignore_waits=req.ignore_waits,
                              start_at=req.start_at, log_id=req.log_id)
+
+    # Code lists (D218) ------------------------------------------------------------------------------
+    def code_list_call(fn, *args) -> Any:
+        try:
+            return fn(*args)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=code_lists.validation_errors(exc)) from exc
+        except code_lists.CodeListError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/domains/{domain}/code-lists")
+    def code_list_list(domain: str) -> list[dict[str, Any]]:
+        return code_list_call(code_lists.overview, settings, domain)
+
+    @app.post("/api/domains/{domain}/code-lists/read-excel")
+    async def code_list_read_excel(domain: str, request: Request) -> dict[str, Any]:
+        """The values in an Excel file. Saves nothing."""
+        return code_list_call(code_lists.from_excel, await request.body())
+
+    @app.get("/api/domains/{domain}/code-lists/{name}")
+    def code_list_detail(domain: str, name: str) -> dict[str, Any]:
+        return code_list_call(code_lists.detail, settings, domain, name)
+
+    @app.put("/api/domains/{domain}/code-lists/{name}")
+    def code_list_save(domain: str, name: str, req: CodeListBody) -> dict[str, Any]:
+        return code_list_call(code_lists.save, settings, domain, name, req.model_dump())
+
+    @app.post("/api/domains/{domain}/code-lists/{name}/publish")
+    def code_list_publish(domain: str, name: str) -> dict[str, Any]:
+        return code_list_call(code_lists.publish, settings, domain, name)
+
+    @app.delete("/api/domains/{domain}/code-lists/{name}/draft")
+    def code_list_discard(domain: str, name: str) -> dict[str, Any]:
+        return {"detail": code_list_call(code_lists.discard, settings, domain, name)}
+
+    @app.delete("/api/domains/{domain}/code-lists/{name}")
+    def code_list_delete(domain: str, name: str) -> dict[str, Any]:
+        return code_list_call(code_lists.delete, settings, domain, name)
+
+    @app.get("/api/domains/{domain}/code-lists/{name}/excel")
+    def code_list_excel(domain: str, name: str) -> Response:
+        return Response(code_list_call(code_lists.to_excel, settings, domain, name),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
 
     @app.get("/api/domains/{domain}/run-groups")
     def run_group_list(domain: str) -> list[dict[str, Any]]:

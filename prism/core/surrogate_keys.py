@@ -230,6 +230,11 @@ def _no_text(types: Mapping[str, str], key: Iterable[str]) -> str | None:
     return None
 
 
+def adds_columns(spec: ModelSpec) -> bool:
+    """Whether PRISM puts SQL of its own around the SQL of this model."""
+    return bool(spec.surrogate_key or spec.links or spec.codes)
+
+
 # The SQL ------------------------------------------------------------------------------------------------------------
 
 def _q(name: str) -> str:
@@ -256,12 +261,17 @@ def _text_there(column: str, wanted: str) -> str:
     return f"CASE WHEN regexp_matches({text} || '|', '{exact}') THEN CAST(TRY_CAST({text} AS DECIMAL({digits}, {places})) AS VARCHAR) END"
 
 
-def with_keys(settings: Settings, spec: ModelSpec) -> ModelSpec:
-    """The model as it runs: its SQL, and around it the surrogate key and the links. The model itself when it has none."""
-    if not spec.surrogate_key and not spec.links:
+def with_keys(settings: Settings, spec: ModelSpec, trace: bool = False) -> ModelSpec:
+    """The model as it runs: its SQL, and around it the columns of the code lists (D218), then the surrogate key and the links, which
+    can use these columns. The model itself when it has none. `trace`: for the lineage, without the values of the lists."""
+    if not adds_columns(spec):
         return spec
+    from prism.core import code_lists  # it imports this module
+
     steps = spec.build.mode == "steps"
     given = f"SELECT * FROM {spec.build.output}" if steps else model_sql(spec)
+    if spec.codes:
+        given = code_lists.traced(spec, given) if trace else code_lists.joined(settings, spec, given)
     columns = []
     if spec.surrogate_key:
         texts = [f"COALESCE(CAST(q.{_q(k)} AS VARCHAR), '')" for k in spec.key]
@@ -273,7 +283,7 @@ def with_keys(settings: Settings, spec: ModelSpec) -> ModelSpec:
         columns.append(f"{_hashed(texts, to.as_text)} AS {link.column}")
         if link.as_of:
             joined.append((link, to))
-    sql = "SELECT q.*,\n  " + ",\n  ".join(columns) + f"\nFROM (\n{given}\n) AS q"
+    sql = "SELECT q.*,\n  " + ",\n  ".join(columns) + f"\nFROM (\n{given}\n) AS q" if columns else given
     if joined:
         sql = _with_versions(settings, spec, sql, joined)
     if not steps:
@@ -284,7 +294,7 @@ def with_keys(settings: Settings, spec: ModelSpec) -> ModelSpec:
             name += "_"
         last = SqlStep(name=name, type="sql", sql=sql)
         build = spec.build.model_copy(update={"steps": [*spec.build.steps, last], "output": name})
-    return spec.model_copy(update={"build": build, "surrogate_key": None, "links": []})
+    return spec.model_copy(update={"build": build, "surrogate_key": None, "links": [], "codes": []})
 
 
 def _with_versions(settings: Settings, spec: ModelSpec, sql: str, links: list[tuple[Link, Target]]) -> str:
@@ -317,6 +327,11 @@ def fits(here: str, there: str) -> bool:
 
 def check_columns(settings: Settings, spec: ModelSpec, types: Mapping[str, str]) -> None:
     """`types`: the columns that the model gives before PRISM adds its own. Raises LinkError with what to correct."""
+    if spec.codes:
+        from prism.core import code_lists
+
+        code_lists.check_columns(settings, spec, types)
+        types = {**types, **{use.column: "string" for use in spec.codes}}
     ours = [spec.surrogate_key] if spec.surrogate_key else []
     if spec.surrogate_key and spec.keeps_history:
         ours.append(version_column(spec.surrogate_key))

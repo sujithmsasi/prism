@@ -438,7 +438,7 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
     elif earlier is not None:  # a rebuild of a new model keeps what an engineer set on the first draft
         mine = earlier.model_dump(exclude_none=True)
         spec = {**spec, **{k: mine[k] for k in ("owner", "freshness_tier", "refresh", "day_check", "master_type",
-                                                "surrogate_key", "surrogate_key_type", "links") if k in mine}}
+                                                "surrogate_key", "surrogate_key_type", "links", "codes") if k in mine}}
         if earlier.keeps_history:  # it needs its load
             spec |= {k: mine[k] for k in ("history", "versions", "load") if k in mine}
     else:

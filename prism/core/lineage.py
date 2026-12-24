@@ -246,9 +246,10 @@ def model_relation(build_json: str, inputs: tuple[tuple[str, tuple[str, ...]], .
 
 
 def as_it_runs(settings: Settings, spec: ModelSpec) -> str:
-    """The BUILD parts of a model, for model_relation, with the SQL of its surrogate key and its links (D216)."""
+    """The BUILD parts of a model, for model_relation, with the SQL of its surrogate key and its links (D216), and the
+    columns of its code lists (D218)."""
     try:
-        spec = surrogate_keys.with_keys(settings, spec)
+        spec = surrogate_keys.with_keys(settings, spec, trace=True)
     except (surrogate_keys.LinkError, ValidationError):  # the model page says what is wrong
         pass
     return spec.model_dump_json(include=BUILD)

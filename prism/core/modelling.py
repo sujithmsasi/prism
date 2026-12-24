@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from prism.core import activity, asset_locks, catalog, lifecycle, local_overrides
 from prism.core.config import Settings
-from prism.core import (change_list, changed_rows, grounding, live_job, live_model, model_history, model_steps, sql_reach, sql_view,
+from prism.core import (change_list, changed_rows, code_lists, grounding, live_job, live_model, model_history, model_steps, sql_reach, sql_view,
                         surrogate_keys, table_format, waiting)
 from prism.core.ledger import Ledger
 from prism.core.model_spec import (
@@ -995,7 +995,7 @@ def _display_sql(sql: str) -> str:
 
 
 def with_keys(settings: Settings, spec: ModelSpec) -> ModelSpec:
-    """The model as it runs, with its surrogate key and its links in the SQL (D216)."""
+    """The model as it runs, with its surrogate key, its links (D216) and the columns of its code lists (D218) in the SQL."""
     try:
         return surrogate_keys.with_keys(settings, spec)
     except surrogate_keys.LinkError as exc:
@@ -1003,8 +1003,8 @@ def with_keys(settings: Settings, spec: ModelSpec) -> ModelSpec:
 
 
 def _check_keys(settings: Settings, spec: ModelSpec) -> None:
-    """The surrogate key and the links fit the columns that the SQL gives. SQL that does not run is refused elsewhere."""
-    if not spec.surrogate_key and not spec.links:
+    """The surrogate key, the links and the code lists fit the columns that the SQL gives. SQL that does not run is refused elsewhere."""
+    if not surrogate_keys.adds_columns(spec):
         return
     try:
         with _empty_inputs(settings, spec) as con:
@@ -2001,9 +2001,11 @@ def _tests(con, spec: ModelSpec, rows_out: int, inputs: list[dict[str, Any]],
 
 
 def _key_tests(settings: Settings, engine, spec: ModelSpec, con: Any) -> list[dict[str, Any]]:
-    """The checks of the surrogate key and the links (D216), over `__out` and the tables they belong to."""
+    """The checks of the code lists (D218), and of the surrogate key and the links (D216) with the tables they belong to. All of
+    them read the rows of the run in `__out`."""
+    codes = code_lists.tests(spec, lambda text: con.execute(text).fetchall())
     if not spec.surrogate_key and not spec.links:
-        return []
+        return codes
     names: list[str] = []
 
     def table(name: str, of: ModelSpec, versions: bool, other: bool = True) -> dict[str, str]:
@@ -2029,7 +2031,7 @@ def _key_tests(settings: Settings, engine, spec: ModelSpec, con: Any) -> list[di
         own = table(surrogate_keys.OWN, spec, versions=spec.keeps_history, other=False) if spec.surrogate_key else {}
         others = {n: table(f"{surrogate_keys.OTHER}{n}", surrogate_keys.target(settings, spec.domain, link).spec, versions=bool(link.as_of))
                   for n, link in enumerate(spec.links)}
-        return surrogate_keys.tests(settings, spec, own, others, lambda text: con.execute(text).fetchall())
+        return codes + surrogate_keys.tests(settings, spec, own, others, lambda text: con.execute(text).fetchall())
     finally:
         for name in names if is_spark(engine) else ():
             engine.spark.catalog.dropTempView(name)
