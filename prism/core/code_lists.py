@@ -72,7 +72,7 @@ class CodeValue(BaseModel):
     @field_validator("meaning", mode="before")
     @classmethod
     def _meaning(cls, v: Any) -> str:
-        return _clean(v, "meaning")
+        return _clean(v, "meaning") if v not in (None, "") else ""
 
     @field_validator("codes", mode="before")
     @classmethod
@@ -83,6 +83,12 @@ class CodeValue(BaseModel):
                 raise ValueError(f"The source system {system} must have only small letters, numbers and _, and start with a letter")
             out[system] = [_clean(c, "code") for c in codes or []]
         return {s: c for s, c in out.items() if c}
+
+    @model_validator(mode="after")
+    def _has_a_meaning(self) -> CodeValue:
+        if not self.meaning:
+            raise ValueError(f"The standard value {self.value} has no meaning. Write what it means")
+        return self
 
 
 class CodeList(BaseModel):
@@ -134,7 +140,8 @@ def _twice(items: Iterable[str]) -> str | None:
 
 
 def validation_errors(exc: ValidationError) -> list[dict[str, str]]:
-    return [{"path": ".".join(str(p) for p in e["loc"]) or "list", "message": e["msg"].removeprefix("Value error, ")}
+    """Each message says by itself what it is about, so none names a field."""
+    return [{"path": "spec", "message": e["msg"].removeprefix("Value error, ")}
             for e in exc.errors()]
 
 

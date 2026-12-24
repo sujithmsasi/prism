@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardList,
+  ListChecks,
   Compass,
   Database,
   FileInput,
@@ -196,6 +197,7 @@ export const NAV_TIPS = {
   query: "Read-only SQL over your local test tables",
   lineage: "Where every column comes from, and what uses it",
   glossary: "What each column means, how sensitive it is, and the Excel sheet for Collibra",
+  codeLists: "One meaning for each code that a source system sends",
   settings: "LLM connection, repositories, logging, Jira and Confluence",
 } as const;
 
@@ -515,6 +517,9 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
           </NavItem>
           <NavItem icon={<BookA />} href={forDomain((d) => href.glossary(d))} active={route.page === "glossary"} disabled={!domain} tip={NAV_TIPS.glossary}>
             Glossary
+          </NavItem>
+          <NavItem icon={<ListChecks />} href={forDomain((d) => href.codeLists(d))} active={route.page === "code-lists"} disabled={!domain} tip={NAV_TIPS.codeLists}>
+            Code lists
           </NavItem>
           <NavItem icon={<GitBranch />} href={forDomain((d) => href.lineage(d))} active={route.page === "lineage"} disabled={!domain} tip={NAV_TIPS.lineage}>
             Lineage

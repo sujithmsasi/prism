@@ -91,7 +91,7 @@ def test_a_list_is_a_file_that_reads_back(settings, tmp_path):
 @pytest.mark.parametrize("values, message", [
     ([], "at least 1"),
     ([{"value": "", "meaning": "x"}], "A value is blank"),
-    ([{"value": "a", "meaning": " "}], "A meaning is blank"),
+    ([{"value": "a", "meaning": ""}], "The standard value a has no meaning"),
     ([{"value": "a", "meaning": "x"}, {"value": "a ", "meaning": "y"}], "two times"),
     ([{"value": "a", "meaning": "x", "codes": {"aps": ["R"]}}, {"value": "b", "meaning": "y", "codes": {"aps": [" R"]}}],
      "only one meaning"),
@@ -393,7 +393,7 @@ def test_the_page_works_through_the_api(settings):
     saved = client.put(f"{url}/{LIST}", json={"description": "Kinds", "values": values}).json()
     assert saved["status"] == "draft" and not saved["has_published"] and saved["spec"]["list"] == LIST
     refused = client.put(f"{url}/{LIST}", json={"values": [{"value": "a", "meaning": ""}]})
-    assert refused.status_code == 422 and "meaning is blank" in refused.json()["detail"][0]["message"]
+    assert refused.status_code == 422 and "a has no meaning" in refused.json()["detail"][0]["message"]
     assert client.post(f"{url}/{LIST}/publish").json()["versions"][0]["version"] == 1
     assert client.get(url).json()[0] | {"description": "Kinds"} == {
         "list": LIST, "description": "Kinds", "status": "published", "values": 1, "codes": 1, "systems": ["aps"], "published": ["aps"]}
