@@ -108,7 +108,8 @@ CREATE TABLE IF NOT EXISTS staging_waiting (
     etl_business_date TEXT,
     staged_at TEXT,
     snapshot_id INTEGER,
-    watermark TEXT
+    watermark TEXT,
+    tries INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS day_check (
     domain TEXT NOT NULL,
@@ -239,6 +240,11 @@ class RunControl:
             rows = db.execute("SELECT w.* FROM staging_waiting w JOIN object_registry o ON o.object_id = w.object_id "
                               "WHERE o.object_key = ? ORDER BY w.place", (key,)).fetchall()
             return [dict(r) for r in rows if engine is None or r["engine"] == engine]
+
+    def try_waiting(self, batch_id: str) -> None:
+        """A load of this batch starts."""
+        with self._db() as db:
+            db.execute("UPDATE staging_waiting SET tries = tries + 1 WHERE batch_id = ?", (batch_id,))
 
     def not_waiting(self, batch_id: str) -> None:
         with self._db() as db:

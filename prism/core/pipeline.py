@@ -262,7 +262,8 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
             control.add_waiting(control.object_id(spec), engine.name, batch_id=batch_id, file=path.name, file_hash=file_hash,
                                 rows=len(typed.rows), etl_business_date=business_date.isoformat(), staged_at=now.isoformat(),
                                 snapshot_id=engine.staging_snapshot)
-            return finish(WAITING, f"{waiting.note(len(typed.rows))}. The next load takes them to the datalake.")
+            return finish(WAITING, f"{waiting.note(len(typed.rows))}. The next load takes {'it' if len(typed.rows) == 1 else 'them'} "
+                                   "to the datalake.")
 
         # keys_seen: a part of a chunked full extract, where the caller closes missing keys at the end
         stopped = _to_datalake(run, typed.rows, now, last_part=last_part, keys_seen=keys_seen)
@@ -274,14 +275,14 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
 
 
 def _to_datalake(run: _Run, rows: list[dict[str, Any]], now: datetime, *, last_part: bool = True,
-                 keys_seen: set[str] | None = None, there: bool = False) -> RunResult | None:
+                 keys_seen: set[str] | None = None) -> RunResult | None:
     """The second half of a load: the rows of a tested batch to the datalake and base, with their checks. Returns the result when
-    the run stops here. `there`: the datalake has the rows already."""
+    the run stops here."""
     settings, spec, engine, result = run.settings, run.spec, run.engine, run.result
     batch_id = result.batch_id
     # Datalake: SCD2 by standard (new versions for new and changed rows), or append-only
     log(f"Datalake: {spec.datalake.history} into datalake.{spec.table_name}")
-    lake = MergeResult(len(rows), 0, 0) if there else engine.merge_datalake(spec, rows, now)
+    lake = engine.merge_datalake(spec, rows, now)
     log(f"Datalake: {lake.inserted} new, {lake.updated} changed, {lake.skipped} unchanged, {lake.deleted} closed")
     scd2 = spec.datalake.history == "scd2"
     result.rows["datalake"] = lake.inserted + lake.updated + lake.skipped  # rows of this batch the datalake took
@@ -388,13 +389,13 @@ def _load_batch(settings: Settings, spec: ObjectSpec, engine, batch: dict[str, A
     run = _Run(settings, spec, engine, result, ledger, control, mark(), recorded=True)
     try:
         log(f"Staging: load the {batch['rows']:,} waiting rows of {batch['file']}, batch {batch_id}")
+        control.try_waiting(batch_id)
         rows = engine.staged_rows(spec, batch)
         if len(rows) != batch["rows"]:
             stopped = run.finish(FAILED, f"The staging table has {len(rows):,} of the {batch['rows']:,} rows of this batch, so nothing "
                                          "was loaded. Run the object again")
         else:
-            there = spec.datalake.history == "append" and engine.count_datalake_batch(spec, batch_id) > 0
-            stopped = _to_datalake(run, rows, datetime.fromisoformat(batch["staged_at"]), there=there)
+            stopped = _to_datalake(run, rows, datetime.fromisoformat(batch["staged_at"]))
         if stopped:
             control.forget_waiting_watermarks(batch_id)
         else:

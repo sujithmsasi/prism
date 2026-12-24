@@ -67,6 +67,12 @@ def batches(settings: Settings, spec: ObjectSpec, engine: str | None = None) -> 
     return RunControl(settings.warehouse).waiting(object_key(spec), engine)
 
 
+def in_datalake(settings: Settings, engine: Any, spec: ObjectSpec, batch_id: str | None) -> bool:
+    """An earlier try took this waiting batch to the datalake, and a later step of it stopped."""
+    again = any(b["batch_id"] == batch_id and b["tries"] > 1 for b in batches(settings, spec, engine.name))
+    return again and engine.count_datalake_batch(spec, batch_id) > 0
+
+
 def note(rows: int) -> str:
     return f"{rows:,} {'row waits' if rows == 1 else 'rows wait'} in staging"
 
@@ -124,10 +130,7 @@ SELECT {names} FROM (
 ) AS numbered WHERE prism_n = 1"""
 
     seq = spec.source.sequence_column if spec.source.connector == "cdc" else None
-    table = "__lake" if versions else f"""(
-  SELECT *, '{flag}' AS "{s("is_current")}" FROM (
-    SELECT *, ROW_NUMBER() OVER (PARTITION BY key_hash ORDER BY "{loaded}" DESC) AS prism_new FROM __lake) AS every_row
-  WHERE prism_new = 1)"""
+    table = "__lake" if versions else f"""(SELECT *, '{flag}' AS "{s("is_current")}" FROM __lake)"""
     none = "CAST(NULL AS BIGINT)"
     if seq:  # every change of the source
         arrived = f"SELECT *, 1 AS prism_n FROM __waiting WHERE \"{op}\" IS NULL OR \"{op}\" <> '{OP_BEFORE_IMAGE}'"
@@ -151,9 +154,12 @@ steps AS (
   UNION ALL
   SELECT {pick(staged, "w.")}, w.key_hash, w."{rh}", {wait_seq}, COALESCE(w."{op}" = '{OP_DELETE}', FALSE), w.{BATCH_NO}, w.{ROW_NO}
   FROM arrived AS w),
+real AS (  -- the datalake leaves out a delete of a key that is not there, and keeps no sequence of it
+  SELECT * FROM (SELECT *, LAG(prism_gone) OVER (PARTITION BY key_hash ORDER BY {place}) AS prism_none FROM steps) AS every_step
+  WHERE {BATCH_NO} = 0 OR NOT prism_gone OR NOT COALESCE(prism_none, TRUE)),
 parts AS (  -- a row without a sequence, such as one of a full load, counts as it comes, and the sequences start again after it
   SELECT *, SUM(CASE WHEN {BATCH_NO} > 0 AND prism_seq IS NULL THEN 1 ELSE 0 END)
-              OVER (PARTITION BY key_hash ORDER BY {place} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS prism_part FROM steps),
+              OVER (PARTITION BY key_hash ORDER BY {place} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS prism_part FROM real),
 ranked AS (
   SELECT *, MAX(prism_seq) OVER (PARTITION BY key_hash, prism_part ORDER BY {place}
                                  ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prism_top FROM parts),
@@ -164,7 +170,8 @@ marked AS (  -- a change at or below the highest sequence before it is one that 
 versions AS (  -- a row equal to the one before it makes no new version
   SELECT *, ROW_NUMBER() OVER (PARTITION BY key_hash ORDER BY {back}) AS prism_last FROM marked
   WHERE prism_gone OR gone_before IS NULL OR gone_before OR hash_before IS DISTINCT FROM prism_hash)
-SELECT {pick(lake, "l.")} FROM {table} AS l
-WHERE {now} AND NOT EXISTS (SELECT 1 FROM touched AS t WHERE t.key_hash = l.key_hash)
+SELECT {names} FROM (
+  SELECT {pick(lake, "l.")}, ROW_NUMBER() OVER (PARTITION BY l.key_hash ORDER BY l."{loaded}" DESC) AS prism_n FROM {table} AS l
+  WHERE {now} AND NOT EXISTS (SELECT 1 FROM touched AS t WHERE t.key_hash = l.key_hash)) AS others WHERE prism_n = 1
 UNION ALL
 SELECT {names} FROM versions WHERE prism_last = 1 AND NOT prism_gone"""

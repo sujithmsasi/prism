@@ -601,6 +601,7 @@ def test_a_table_that_keeps_every_row_gets_a_batch_once(feed, monkeypatch):
 
 def test_changes_without_a_sequence_make_their_versions_once(settings, tmp_path, monkeypatch):
     feed = Dms(settings, tmp_path)
+    feed.spec = feed.spec.model_copy(update={"tests": feed.spec.tests.model_copy(update={"generated": []})})  # else it stops at key_unique
     feed.load([("I", 1, "requested", 10), ("U", 1, "approved", 11)], full=True, to="staging")
     broken_base(monkeypatch)
     assert load(feed)[0]["status"] == "failed"

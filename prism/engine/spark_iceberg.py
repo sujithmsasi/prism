@@ -1055,13 +1055,16 @@ class SparkIcebergEngine(TableSchemas):
         ident = self.table(spec, "datalake")
         result = MergeResult(0, 0, len(rows))  # when an earlier try took the batch, and the load stopped after that (D212)
         pending = self._pending(spec, object_id, batch_id)
+        there = waiting.in_datalake(self.settings, self, spec, batch_id)
         log(f"Datalake: {len(pending)} new staging snapshot(s) after snapshot "
             f"{(self.control.load_state(object_id, HOP_STAGING_TO_DATALAKE, self.name) or {}).get('last_snapshot_id')}")
         for snap in pending:
             log(f"Datalake: incremental read of staging snapshot {snap['snapshot_id']} "
                 f"(parent {snap['parent_id']}) and MERGE INTO {ident}")
             src = self._read_snapshot(spec, snap)
-            if spec.datalake.history == "append":
+            if there and snap["snapshot_id"] == self._snapshots.get("staging"):
+                got = MergeResult(0, 0, len(rows))
+            elif spec.datalake.history == "append":
                 got = self._append(spec, src, now)
             else:
                 got = self._merge_scd2(spec, src, now)

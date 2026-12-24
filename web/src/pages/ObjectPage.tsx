@@ -326,7 +326,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
             </Button>
           }
         >
-          {waiting.batches.length === 1 ? "One batch waits. It came" : `${waiting.batches.length} batches wait. The first one came`} {formatTime(waiting.since!)}. A live mart can read these rows now. The next load takes them to the datalake first, in the order in which they came.
+          {waiting.batches.length === 1 ? "One batch waits. It came" : `${waiting.batches.length} batches wait. The first one came`} {formatTime(waiting.since!)}. A live mart can read {waiting.rows === 1 ? "this row" : "these rows"} now. The next load takes {waiting.rows === 1 ? "it" : "them"} to the datalake first.
         </Callout>
       )}
 
@@ -867,7 +867,7 @@ function RunsTab({
             return (
               <TableRow key={r.batch_id} className="cursor-pointer" onClick={() => onPick(r.batch_id)} title="Show this run's tests">
                 <TableCell className="whitespace-nowrap text-muted-foreground">{formatTime(r.started)}</TableCell>
-                <TableCell className="min-w-48 font-mono text-xs break-all">{r.file}</TableCell>
+                <TableCell className="min-w-32 font-mono text-xs break-all">{r.file}</TableCell>
                 <TableCell>
                   <RunStatusBadge status={r.status} />
                   {r.staged && r.rows.datalake != null && <div className="mt-1 text-[11px] text-muted-foreground">Reached the datalake {formatTime(r.finished)}</div>}

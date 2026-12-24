@@ -1590,6 +1590,7 @@ Revisit if: a run takes longer than the time between two loads, or a person need
 - Full files, JSON files and objects with child tables cannot wait. Only the datalake load finds what is gone from them, or keeps their tables together.
 - The end of day check says Behind while rows of that day or an earlier one wait.
 - One case can differ until the load: a source that gives the same sequence to two changes of one key, when the first of them changes nothing.
+- On Spark, a normal load that stopped before its datalake save goes along with the next load (D64). A live mart does not show those rows before that.
 Details in `docs/live-mart.md`.
 Why: a datalake load of a large table starts a big job, and staging is quick. The datalake can then load every 30 minutes, and live numbers are still minutes old.
 Differs from the plan: no place is written in the datalake save. The list in run control is enough, and older datalake saves need no change.

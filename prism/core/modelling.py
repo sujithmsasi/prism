@@ -2449,7 +2449,7 @@ def _written(spec: ModelSpec, load: Any, counts: dict[str, int], rows: int,
              rebuild: changed_rows.Rebuild | None = None, built: int = 0) -> dict[str, Any]:
     msg = (f"{load.pattern.capitalize()} into {spec.layer}.{spec.model}: {counts['inserted']} inserted, "
            f"{counts['updated']} updated, {counts['unchanged']} unchanged, {counts['deleted']} removed; "
-           f"{rows} rows in the table.")
+           f"{rows} {'row' if rows == 1 else 'rows'} in the table.")
     if rebuild is None:
         return {"status": "passed", "message": msg, "counts": counts}
     record = rebuild.record(built, rows)

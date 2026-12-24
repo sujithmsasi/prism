@@ -461,6 +461,8 @@ class LocalIcebergEngine(TableSchemas):
         the current version, or of the delete when the key has none, is skipped; before-images are skipped. A
         full-file object closes the current version of every key missing from the file. Append: every row is
         written."""
+        if rows and waiting.in_datalake(self.settings, self, spec, rows[0][self.settings.col("batch_id")]):
+            return MergeResult(inserted=0, updated=0, skipped=len(rows))
         if spec.datalake.history == "append":
             self.append_datalake(spec, rows)
             return MergeResult(inserted=len(rows), updated=0, skipped=0)
