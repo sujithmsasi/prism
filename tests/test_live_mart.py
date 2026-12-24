@@ -342,8 +342,7 @@ def test_a_followed_model_that_gives_a_key_twice_stops_the_run(ready, tests):
     publish(ready, live_model.make(ready, D, "twice", values=["amount"], key=["currency_code"])["spec"])
     done = modelling.run_model(ready, D, "twice_live")
     assert done["status"] == "failed" and "twice" in done["message"], done
-    test = next(t for t in done["tests"] if t["status"] == "failed")
-    assert "more than once" in test["message"] and "twice" in test["message"]
+    assert "twice gives 40 keys more than once" in done["message"] and "Correct twice" in done["message"]
 
 
 def test_a_base_behind_it_that_gives_a_key_twice_stops_the_run(ready):
@@ -506,6 +505,16 @@ def test_the_group_run_is_on_record_before_its_live_marts(ready, sample, monkeyp
     assert len(kept) == 1 and kept[0]["live_marts"] == out["live_marts"]
 
 
+def test_a_group_that_is_deleted_during_its_live_marts(ready, sample, monkeypatch):  # noqa: F811
+    def after(s, d, loads, engine):
+        run_groups._paths(s, d, "cards")["runs"].unlink()
+        return [{"model": LIVE, "status": "passed", "message": ""}]
+
+    monkeypatch.setattr(live_model, "after_loads", after)
+    run_groups.save_draft(ready, D, "cards", group(members=[TXN, CARD]))
+    assert run_groups.run_group(ready, D, "cards", business_date=DAY, force=True)["status"] == "succeeded"
+
+
 def test_the_command_line_runs_them_too(ready, sample, monkeypatch, capsys):  # noqa: F811
     from prism import cli
 
@@ -564,7 +573,7 @@ def test_new_logic_in_the_master_is_behind_until_both_ran(ready):
     run(ready, LIVE)
     publish(ready, json.loads(json.dumps(model(ready, MASTER)).replace("'refund'", "'R'")))
     result = checked(ready, LIVE)
-    assert result["word"] == "not_checked" and "changed after the run" in result["reason"]
+    assert result["word"] == "not_checked" and "or a model that it follows, was changed after the run" in result["reason"]
     run(ready, LIVE)
     result = checked(ready, LIVE)
     assert result["word"] == "behind" and f"{MASTER} was changed after its last run" in result["reason"], result
@@ -600,6 +609,69 @@ def test_a_followed_model_whose_last_run_wrote_nothing(ready):
     run(ready, "big_live")
     result = checked(ready, "big_live")
     assert result["word"] == "behind" and "The last run of big wrote nothing" in result["reason"], result
+
+
+def test_a_draft_of_the_master_does_not_change_the_date(ready):
+    """Only the published version says which objects are behind the mart, also for the day of the check."""
+    publish(ready, small("shop", "SELECT txn.merchant_account, SUM(txn.amount) AS amount FROM txn GROUP BY 1", ("merchant_account",), layer="master"))
+    publish(ready, live_model.make(ready, D, "shop", values=["amount"])["spec"])
+    run(ready, "shop")
+    catalog.run_object(ready, catalog.load_object(ready, D, CARD), business_date=DAY + timedelta(days=1), force=True)
+    data = model(ready, "shop")
+    modelling.save_model(ready, D, {**data, "inputs": [*data["inputs"], {"ref": CARD, "alias": "pan"}]})
+    assert run(ready, "shop_live")["params"]["business_date"] == DAY.isoformat()
+    assert checked(ready, "shop_live")["word"] == "same"
+
+
+def test_a_followed_model_that_asks_for_the_month_end(ready):
+    text = "SELECT txn.merchant_account, SUM(CASE WHEN :is_month_end THEN 0 ELSE txn.amount END) AS amount FROM txn GROUP BY 1"
+    publish(ready, small("shop", text, ("merchant_account",), layer="master"))
+    publish(ready, live_model.make(ready, D, "shop", values=["amount"])["spec"])
+    run(ready, "shop_live")
+    modelling.run_model(ready, D, "shop", params={"business_date": "2026-11-30"})
+    result = checked(ready, "shop_live")
+    assert result["word"] == "behind" and "shop ran for 2026-11-30" in result["reason"], result
+
+
+def test_another_day_is_named_also_when_an_object_of_the_mart_is_newer(ready, sample):  # noqa: F811
+    text = "SELECT txn.pan_id, SUM(txn.amount) + day(:business_date) AS amount FROM txn GROUP BY 1"
+    publish(ready, small("shop", text, ("pan_id",), layer="master"))
+    data = live(sql_text="SELECT pan.pan_id, m.amount FROM pan JOIN m ON m.pan_id = pan.pan_id", ref="shop", key=("pan_id",),
+                day_check={"lines": [{"name": "amount", "input": "m", "input_value": "SUM(amount)", "table_value": "SUM(amount)"}]})
+    publish(ready, {**data, "inputs": [{"ref": CARD, "alias": "pan"}, *data["inputs"]]})
+    run(ready, LIVE)
+    modelling.run_model(ready, D, "shop", params={"business_date": "2026-12-22"})
+    assert checked(ready, LIVE)["word"] == "behind"
+    sql(sample, "UPDATE paninfo SET card_scheme = 'new' WHERE pan_id = (SELECT MIN(pan_id) FROM paninfo)")
+    load(ready, CARD)
+    result = checked(ready, LIVE)
+    assert result["word"] == "behind" and "shop ran for 2026-12-22" in result["reason"], result
+
+
+def test_a_later_run_that_failed_does_not_hide_equal_numbers(ready, sample):  # noqa: F811
+    publish(ready, small("shop", "SELECT txn.merchant_account, SUM(txn.amount) * :rate AS amount FROM txn GROUP BY 1", ("merchant_account",),
+                         layer="master", params=[{"name": "rate", "type": "integer", "default": 1}]))
+    publish(ready, live_model.make(ready, D, "shop", values=["amount"])["spec"])
+    run(ready, "shop")
+    run(ready, "shop_live")
+    assert modelling.run_model(ready, D, "shop", params={"rate": "many"})["status"] == "failed"
+    result = checked(ready, "shop_live")
+    assert result["word"] == "same", result
+    sql(sample, f"UPDATE onetimetransaction SET amount = ROUND(amount + 1000, 2) WHERE transaction_id = {LAST}")
+    load_inputs(ready)
+    run(ready, "shop_live")
+    result = checked(ready, "shop_live")
+    assert result["word"] == "behind" and "The last run of shop failed" in result["reason"], result
+
+
+def test_a_draft_that_never_ran_is_not_named(ready):
+    run(ready, MASTER)
+    publish(ready, live_model.make(ready, D, MASTER, values=VALUES)["spec"])
+    publish(ready, json.loads(json.dumps(model(ready, MASTER)).replace("'refund'", "'R'")))
+    run(ready, LIVE)
+    modelling.save_model(ready, D, json.loads(json.dumps(model(ready, MASTER)).replace("'R'", "'S'")))
+    result = checked(ready, LIVE)
+    assert "used its draft" not in result["reason"] and "Publish the draft or discard it" in result["reason"], result
 
 
 def test_a_master_that_never_ran(ready):
