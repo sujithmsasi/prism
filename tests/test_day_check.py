@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import sqlite3
+import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -17,6 +20,7 @@ from data.synthetic import qlik_cdc, sample_db
 from prism.api.app import create_app
 from prism.cli import main
 from prism.connectors.file_csv import land_file
+from prism.connectors.jdbc.extract import Connection
 from prism.core import catalog, day_check, jdbc_source, job_bundle, register, sensitive_data
 from prism.core.pipeline import run_file
 from prism.core.run_control import RunControl
@@ -86,6 +90,7 @@ def test_the_setting_is_written_and_read_back(settings):
     ({"totals": ["amount", "amount"]}, "more than once"),
     ({"totals": ["amount"], "by": "nope"}, "unknown column"),
     ({"by": "currency_code"}, "at least one total"),
+    ({"totals": ["amount"], "by": "transaction_ts"}, "cannot be a time"),
 ])
 def test_a_wrong_setting_is_refused(settings, block, message):
     with pytest.raises(ValidationError, match=message):
@@ -222,8 +227,9 @@ def put(settings, engine, spec, name, rows, n, day=DAY, **kw):
     src.parent.mkdir(exist_ok=True)
     with src.open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow(["payment_term_id", "term_code", "days_due", "updated_at"] + kw.pop("extra", []))
-        w.writerows([k, f"T{k}", v, "2026-12-20 10:00:00"] for k, v in rows.items())
+        extra = kw.pop("extra", [])
+        w.writerow(["payment_term_id", "term_code", "days_due", "updated_at", *extra])
+        w.writerows([k, f"T{k}", v, "2026-12-20 10:00:00", *extra] for k, v in rows.items())
     return run_file(settings, spec, land_file(settings, spec, src), engine, now=T0 + timedelta(minutes=n),
                     business_date=day, **kw)
 
@@ -351,6 +357,189 @@ def test_a_key_deleted_by_a_newer_change_must_stay_gone(settings):
     landed.leave_out_older({keys[0]: ("9" * 35, True), keys[1]: ("9" * 35, False), keys[2]: ("0", True)})
     assert keys[0] in landed.keys() and keys[0] not in landed.current()  # deleted since: it must not be current
     assert keys[1] not in landed.keys() and keys[2] in landed.current()
+
+
+# Things that must not raise a false alarm, or hide a real one ----------------------------------------------------------
+
+def test_a_check_during_a_load_waits_for_it(settings, engine):
+    spec = terms()
+    put(settings, engine, spec, "terms_1.csv", {1: 10, 2: 20}, 0)
+    out = {}
+    with catalog._run_lock:  # as a load holds it
+        waiting = threading.Thread(target=lambda: out.update(checked(settings, spec)))
+        waiting.start()
+        time.sleep(0.3)
+        put(settings, engine, spec, "terms_2.csv", {1: 99}, 1)
+    waiting.join()
+    assert out["word"] == "same" and lines(out, "days_due")[None]["source"] == "119"
+
+
+def test_a_corrected_file_with_the_same_name_clears_the_stop(settings, engine):
+    spec = terms()
+    assert put(settings, engine, spec, "terms_1.csv", {1: 10}, 0, extra=["new"]).status == "stopped_schema_change"
+    assert checked(settings, spec)["word"] == "not_checked"  # nothing loaded yet
+    assert put(settings, engine, spec, "terms_1.csv", {1: 10}, 5).ok
+    assert checked(settings, spec)["word"] == "same"
+
+
+def test_a_file_that_was_written_over_is_not_read_as_the_old_one(settings, engine):
+    spec = terms(datalake={"history": "append"})
+    put(settings, engine, spec, "terms_1.csv", {1: 10, 2: 20}, 0)
+    put(settings, engine, spec, "terms_1.csv", {1: 11, 2: 20, 3: 30}, 1)
+    result = checked(settings, spec)
+    assert result["word"] == "not_checked" and "terms_1.csv" in result["reason"]
+
+
+def test_capital_letters_do_not_split_a_total(settings, sample):
+    """Some databases see eur and EUR as one value, and the datalake keeps both."""
+    ddl = sql(sample, "SELECT sql FROM sqlite_master WHERE name = 'onetimetransaction'")[0][0]
+    sql(sample, "ALTER TABLE onetimetransaction RENAME TO old")
+    sql(sample, re.sub(r"(currency_code\s+\w+)", r"\1 COLLATE NOCASE", ddl))
+    sql(sample, "INSERT INTO onetimetransaction SELECT * FROM old")
+    sql(sample, "UPDATE onetimetransaction SET currency_code = 'eur' WHERE transaction_id = "
+                "(SELECT MIN(transaction_id) FROM onetimetransaction WHERE currency_code = 'EUR')")
+    spec = with_check(txn(settings))
+    assert catalog.run_object(settings, spec, business_date=DAY)[0]["status"] == "succeeded"
+    assert checked(settings, spec)["word"] == "same"
+
+
+def test_the_source_adds_exact_decimals():
+    """Floating point columns add up to 250431225.0500003, so each value is made a decimal before it is added."""
+    seen = []
+
+    class Cursor:
+        def execute(self, text, *params):
+            seen.append((text, params))
+
+        def fetchmany(self, n):
+            return [("EUR", 2, Decimal("3.50"))]
+
+        def close(self):
+            pass
+
+    class Driver:
+        quote = staticmethod(lambda n: f'"{n}"')
+        placeholder = staticmethod(lambda: "?")
+        exact_cursor = staticmethod(lambda conn: Cursor())  # Oracle asks for decimals here
+
+    rows = Connection(Driver(), None).numbers("aps", "txn", {"amount": 2}, by="ccy", upto=("changed", 5), limit=9)
+    assert rows == [("EUR", 2, Decimal("3.50"))]
+    assert seen == [('SELECT "ccy", COUNT(*), SUM(CAST("amount" AS DECIMAL(38, 2))) FROM "aps"."txn" '
+                     'WHERE ("changed" <= ? OR "changed" IS NULL) GROUP BY "ccy"', ((5,),))]
+
+
+def test_a_bad_new_row_neither_hides_a_difference_nor_shows_its_value(settings, sample):
+    data = incremental(txn(settings)).model_dump(mode="json")
+    label = next(k for k, v in sensitive_data.load_scheme(settings).labels.items() if v == "hide")
+    next(c for c in data["columns"] if c["name"] == "transaction_id")["classification"] = label
+    spec = ObjectSpec.model_validate(data)
+    sql(sample, "CREATE TABLE loose AS SELECT * FROM onetimetransaction")
+    sql(sample, "DROP TABLE onetimetransaction")
+    sql(sample, "ALTER TABLE loose RENAME TO onetimetransaction")
+    catalog.run_object(settings, spec, business_date=DAY)
+    sql(sample, "DELETE FROM onetimetransaction WHERE transaction_id IN (SELECT transaction_id FROM onetimetransaction LIMIT 3)")
+    sql(sample, "INSERT INTO onetimetransaction (transaction_id, amount, currency_code, updated_at) "
+                "VALUES ('SECRET-K1234567', 5, 'EUR', '2099-01-01 00:00:00')")
+    result = checked(settings, spec)
+    assert result["word"] == "different" and result["keys"]["only_target"] == ["hidden"] * 3
+    assert "SECRET" not in json.dumps(result)
+
+
+def test_a_key_list_that_fails_does_not_hide_the_difference(settings, sample, monkeypatch):
+    spec = incremental(txn(settings))
+    catalog.run_object(settings, spec, business_date=DAY)
+    sql(sample, "DELETE FROM onetimetransaction WHERE transaction_id = (SELECT MIN(transaction_id) FROM onetimetransaction)")
+
+    def broken(self, *a, **k):
+        yield (1,)
+        raise TimeoutError("server db01 closed the connection")
+
+    monkeypatch.setattr(Connection, "keys", broken)
+    result = checked(settings, spec)
+    assert result["word"] == "different" and result["keys"] is None and "db01" not in result["reason"]
+
+
+def test_errors_of_the_database_stay_in_the_log(settings, sample, caplog):
+    spec = with_check(txn(settings))
+    catalog.run_object(settings, spec, business_date=DAY)
+    jdbc_source.save_connection(settings, D, "aps", "sqlite:///gone/finance.db")
+    result = checked(settings, spec)
+    assert result["word"] == "not_checked" and "gone" not in result["reason"] and "did not answer" in result["reason"]
+    assert "gone" in caplog.text
+
+
+def test_append_only_change_data_counts_every_landed_row(settings):
+    """The datalake keeps the before-images of such a table too."""
+    spec = with_check(catalog.load_object(settings, D, "payment_in_transit"), datalake={"history": "append"})
+    cdc_loaded(settings, spec)
+    assert checked(settings, spec)["word"] == "same"
+
+
+def test_an_empty_full_file_is_a_difference(settings, engine):
+    spec = terms(load_mode="full_file")
+    put(settings, engine, spec, "terms_1.csv", {1: 10, 2: 20}, 0)
+    assert put(settings, engine, spec, "terms_2.csv", {}, 1).status == "stopped_empty_file"
+    result = checked(settings, spec)
+    assert result["word"] == "different" and "terms_2.csv" in result["reason"]
+
+
+def test_an_empty_file_of_changes_has_nothing_to_compare(settings, engine):
+    spec = terms()
+    put(settings, engine, spec, "terms_1.csv", {1: 10, 2: 20}, 0)
+    put(settings, engine, spec, "terms_2.csv", {}, 1)
+    assert checked(settings, spec)["word"] == "same"
+    put(settings, engine, spec, "terms_3.csv", {}, 2, day=NEXT)
+    result = checked(settings, spec, NEXT)
+    assert result["word"] == "not_checked" and "no rows" in result["reason"]
+
+
+def test_a_source_table_that_was_emptied_is_a_difference(settings, sample):
+    spec = with_check(txn(settings))
+    catalog.run_object(settings, spec, business_date=DAY)
+    sql(sample, "DELETE FROM onetimetransaction")
+    assert catalog.run_object(settings, spec, business_date=NEXT)[0]["status"] == "stopped_empty_file"
+    result = checked(settings, spec, NEXT)
+    assert result["word"] == "different" and "did not load" in result["reason"]
+    assert (lines(result, "rows")[None]["source"], lines(result, "rows")[None]["target"]) == ("0", "40")
+
+
+def test_rows_with_a_blank_flag_are_current(settings, engine):
+    """A table that was append-only for a time has rows with no flag. The loads see them as current."""
+    kept, now = terms(datalake={"history": "append"}), terms(load_mode="full_file")
+    put(settings, engine, now, "terms_0.csv", {9: 1}, 0, day=DAY - timedelta(days=2))
+    put(settings, engine, kept, "terms_1.csv", {1: 10, 2: 20}, 1, day=DAY - timedelta(days=1))
+    put(settings, engine, now, "terms_2.csv", {1: 10, 2: 20, 3: 30}, 2)
+    result = checked(settings, now)
+    assert result["word"] == "same" and lines(result, "rows")[None]["target"] == str(engine.count_current(now)) == "3"
+
+
+def test_a_table_that_was_append_only_until_now_can_be_checked(settings, engine):
+    put(settings, engine, terms(datalake={"history": "append"}), "terms_1.csv", {1: 10, 2: 20}, 1)
+    assert checked(settings, terms())["word"] == "same"
+
+
+@pytest.mark.parametrize("action, shown", [("mask", ["rows", "amount"]), ("hide", ["rows"])])
+def test_the_amounts_of_a_sensitive_column_are_not_split(settings, sample, action, shown):
+    data = with_check(txn(settings), day_check={"totals": ["amount"], "by": "transaction_id"}).model_dump(mode="json")
+    label = next(k for k, v in sensitive_data.load_scheme(settings).labels.items() if v == action)
+    next(c for c in data["columns"] if c["name"] == "amount")["classification"] = label
+    spec = ObjectSpec.model_validate(data)
+    catalog.run_object(settings, spec, business_date=DAY)
+    result = checked(settings, spec)
+    assert [ln["line"] for ln in result["lines"]] == shown and "sensitive" in result["reason"]
+
+
+def test_a_table_deleted_during_the_check_keeps_no_result(loaded, monkeypatch):
+    real = day_check.check_object
+
+    def deletes(settings, spec, *a):
+        out = real(settings, spec, *a)
+        monkeypatch.setattr(catalog, "load_object", lambda *a, **k: (_ for _ in ()).throw(catalog.NotFound("gone")))
+        return out
+
+    monkeypatch.setattr(day_check, "check_object", deletes)
+    day_check.check(loaded, D, DAY, only=[TXN])
+    assert RunControl(loaded.warehouse).day_checks(D) == []
 
 
 # Keys ----------------------------------------------------------------------------------------------------------------
