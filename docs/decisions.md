@@ -1424,8 +1424,20 @@ Revisit if: people need to add tables and joins from Visual, or a SQL model must
 Why: a request can replace the columns of a table, and the checks of the build before it then stop every run. PRISM cannot know if the check is old or if the column was lost by mistake, so it names both and does not remove anything by itself.
 Revisit if: the agent can rewrite an old check for the new columns.
 
+## D202. The agent rewrites checks whose columns are gone, and a person picks the rewrites to use
+- In the Verify step, **Ask the agent to rewrite them** sends the checks of D201 to the agent: rules that use columns the table does not have, and worked examples whose expected or input columns are gone. `prism/core/check_rewrite.py`, `POST /api/domains/{domain}/models/rewrite-checks`.
+- A check that runs and fails is never sent. It can be right, and the table wrong. A rewrite that runs and fails is shown as failing and does not go back to the agent, so the agent cannot bend a check until it passes.
+- For a worked example, the agent only says which column takes the place of which. PRISM puts the names in. No input value and no expected value comes from the agent. A changed example must be read by a person again (D162).
+- The agent also sees the kept, published or older SQL that had the most of the missing columns (D129, D147, D197), so it knows how they were made. Sample rows are masked (D154). A value that is hidden from the AI is never written into a check.
+- PRISM checks each answer: names, a word on every missing column, one condition that is not always true, and a run on the test data. Wrong ones go back with the reason, two times at most. A rewrite that repeats a check the model has becomes a removal.
+- PRISM lists itself what a rewrite loses: columns with no match, and values that are left out or added. That sets how sure it is (D153). A rewrite with a lost part, one that fails, and a removal are not ticked at the start.
+- Nothing is saved by the call. The person ticks rewrites, they go into the draft, and Undo covers them until the draft is saved. A rule keeps its name and its "Warn only" or "Stop the run".
+Why: removing old checks loses what they protected, and writing them again by hand needs a person who knows both sets of columns. A rewrite that quietly checks less is worse than none, so PRISM names each loss and a person decides.
+Revisit if: the same is needed inside a request (Fix with agent), or people use low rewrites without reading them.
+
 ## Open
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
+- Old checks (D202): a first live eval run of the rewrites
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
 - Key for base: null-safe key chosen (D18); confirm on the first realistic sample

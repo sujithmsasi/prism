@@ -157,6 +157,8 @@ Core (`prism/core/`):
   Web: `AiEvals.tsx` (AI test runs on the AI use page).
 - AI review (D153): `ai_review` (confidence level and reasons for AI drafts, assistant proposals and Fix with
   agent options; the check list a person ticks before accepting, enforced by the callers). Web: `AiReview.tsx`.
+- Old checks (D201, D202): `grounding.missing_columns` finds them, `check_rewrite` lets the agent rewrite them and judges each
+  answer. Web: `OutOfDateChecks.tsx`, and the Undo helpers in `modelEdit.ts`.
 - Sensitive data (D154): `sensitive_data` (labels from the scheme in config, masks or hides values before any AI
   call; `llm` runs its last line on every call and the AI action log records what it masked, never a value).
 - Access (D169): `access` (roles, what each may do on a request, the mock directory, the groups proposed to IS,
