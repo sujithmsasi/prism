@@ -361,8 +361,8 @@ def test_a_rebuild_shows_the_agent_the_earlier_draft_and_records_what_it_did_wit
     from prism.core.model_spec import model_sql
     sql = model_sql(earlier)
     assert "Your earlier draft" in build_prompt and sql.splitlines()[1] in build_prompt
-    assert req["build"]["changes"] == [{"change": "cast created_at as timestamp_ntz", "done": "already",
-                                        "how": "CAST AS TIMESTAMP has no time zone; Spark runs it as TIMESTAMP_NTZ."}]
+    assert req["build"]["changes"] == [{"id": None, "problem": None, "change": "cast created_at as timestamp_ntz",
+                                        "done": "already", "how": "CAST AS TIMESTAMP has no time zone; Spark runs it as TIMESTAMP_NTZ."}]
     assert "Already in place" in req["current"]["build"] and "TIMESTAMP_NTZ" in req["current"]["build"]
 
 

@@ -238,7 +238,8 @@ SPEC_NOT_FOR_BUILD = ("Risks and rollback", "Not in this spec", "Standards appli
 
 
 def _prompt(req: dict[str, Any], current: ModelSpec | None, note: str | None,
-            earlier: ModelSpec | None = None) -> str:
+            earlier: ModelSpec | None = None, numbered: bool = False) -> str:
+    """`numbered`: the note has points with a number (F2, A3), and the agent answers each one by it (D208)."""
     answers = "\n".join(f"- {q['text']} {q['answer']}" for q in req.get("questions", []) if q.get("answer"))
     # The parts of intent and spec that shape the SQL; the rest (dates, open questions, rollback) is left out (D151).
     intent = context_budget.sections(req["current"].get("intent") or "", INTENT_NOT_FOR_BUILD)
@@ -253,10 +254,9 @@ def _prompt(req: dict[str, Any], current: ModelSpec | None, note: str | None,
         parts += ["", "Your earlier draft of this model. Its SQL (keep what the changes below do not touch):",
                   model_sql(earlier)]
     if note:
-        numbered = any(p["id"] for p in asked_changes.split(note))
         parts += ["", "Changes to make. Fix this in the new draft, and say in \"changes\" what you did with each "
                       + ("one. Give every numbered change its own entry, and start its \"change\" with that number "
-                         f"(such as F2 or A3):\n{asked_changes.lines(note)}" if numbered else f"one: {note}"),
+                         f"(such as F2 or A3):\n{note}" if numbered else f"one: {note}"),
                   "Keep the checks (business rules) the model already has. Do not add new checks unless a change "
                   "asks for one: each new check is one more point the reviewer must decide."]
     return "\n".join(parts)
@@ -377,9 +377,12 @@ def _keep_examples(settings: Settings, domain: str, name: str, spec: dict[str, A
 
 
 def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any], note: str | None = None,
-                checks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                checks: list[dict[str, Any]] | None = None, asked: list[dict[str, Any]] | None = None
+                ) -> dict[str, Any]:
     """Draft the model with the modelling agent and save it as a model draft. The plan's checks go into the model
-    as tests and rules (see request_rules). Returns the build record."""
+    as tests and rules (see request_rules). `asked` are the changes in the note, one point each (asked_changes);
+    without it the note is one change. Returns the build record."""
+    asked = asked or ([asked_changes.own_words(note)] if note else [])
     domain, layer = req["domain"], req.get("layer") or "base"
     current: ModelSpec | None = None
     if req.get("model"):
@@ -402,7 +405,8 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
     earlier = _earlier_draft(settings, domain, name) if current is None and req.get("built_model") else None
     try:
         out = model_agent.draft_model(settings, llm, domain, name, layer, inputs, skill,
-                                      _prompt(req, current, note, earlier if note else None))
+                                      _prompt(req, current, note, earlier if note else None,
+                                              numbered=any(p["id"] for p in asked)))
     except Exception as exc:  # noqa: BLE001 - a build problem is reported on the request, never a server error
         return {"ok": False, "model": name, "drafter": None, "notice": None, "time": _now(),
                 "error": f"The agent could not draft the model: {exc}"}
@@ -414,11 +418,7 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
     if note and out["drafter"] != "ai":
         kept_sql = current is not None or earlier is not None
         changes = [{**p, "done": "no", "how": asked_changes.NOT_USED + (asked_changes.SQL_KEPT if kept_sql else "")}
-                   for p in asked_changes.split(note)]
-    elif note and not changes:
-        changes = [{**p, "done": "unknown", "how": asked_changes.NOT_SAID} for p in asked_changes.split(note)]
-    elif note:
-        changes = asked_changes.with_answers(note, changes)
+                   for p in asked]
     if earlier is not None and out["drafter"] != "ai" and note:
         # A rebuild with a note needs the AI agent. The rules can only write a fresh model from the inputs, which
         # would quietly drop the note and earlier work, so keep the draft and say the change was not made.
@@ -449,13 +449,17 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
                 "error": f"The draft could not be saved: {exc}"}
     preview = out["preview"]
     drafted = spec.get("build") == out["spec"].get("build")  # else the earlier SQL was kept, and the preview is not of it
-    if changes:
+    if changes and out["drafter"] == "ai":
+        # The agent's own words are checked, before they go to the points: a fix such as "rename `x` to `y`" names a
+        # column that is rightly gone.
         sql, skip = change_scope(modelling.load_model(settings, domain, name)[0])
         changes = check_changes(changes, sql, [c["name"] for c in preview.get("columns") or []], skip)
+    if out["drafter"] == "ai":
+        changes = asked_changes.with_answers(asked, changes)
     notice = " ".join(x for x in (notice, _rule_names_notice(req, spec, preview),
                                   _old_checks_notice(req, spec, preview) if drafted else None) if x) or None
     return {"ok": bool(preview.get("ok")), "model": name, "drafter": out["drafter"], "notice": notice, "ai_down": ai_down,
-            "ai_answered": llm_mod.answered(ai_down),
+            "ai_answered": llm_mod.answered(ai_down), "by_point": True,
             "changes": changes, "sql_kept": sql_kept,
             "time": _now(), "error": None if preview.get("ok") else (preview.get("error") or "the draft does not build"),
             "yaml": modelling.dump_model(modelling.load_model(settings, domain, name)[0])}

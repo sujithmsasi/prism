@@ -1574,7 +1574,7 @@ function BuildChanges({ changes, edited }: { changes?: BuildChange[]; edited?: b
         {changes.map((c, i) => (
           <li key={i} aria-label={c.id ? `Change ${c.id}` : undefined} className="grid gap-x-3 gap-y-1 p-3 sm:grid-cols-[2.5rem_minmax(0,1fr)_8rem]">
             <span className="font-medium">{c.id}</span>
-            <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+            <div className="min-w-0 space-y-1 whitespace-pre-wrap [overflow-wrap:anywhere]">
               {c.problem && <p className="text-muted-foreground">{inline(c.problem)}</p>}
               <p>
                 {c.id && <span className="font-medium">Fix asked for: </span>}

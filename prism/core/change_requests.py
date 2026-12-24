@@ -140,7 +140,7 @@ def _read_file(settings: Settings, req: dict[str, Any], name: str, version: int 
     if meta is None:
         raise catalog.NotFound(f"{name}.md version {version} not found")
     text = (_dir(settings, req["domain"], req["id"]) / f"{name}.v{meta['version']}.md").read_text(encoding="utf-8")
-    return asked_changes.build_file(text) if name == "build" else text
+    return asked_changes.old_file(text) if name == "build" else text
 
 
 def _write_file(settings: Settings, req: dict[str, Any], name: str, content: str, actor: str, kind: str,
@@ -582,7 +582,8 @@ def _apply_fixes(settings: Settings, req: dict[str, Any], model: str, flags: lis
 
 
 def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None,
-                fixes: list[dict[str, Any]] | None = None, who: str = "agent") -> None:
+                fixes: list[dict[str, Any]] | None = None, who: str = "agent",
+                asked: list[dict[str, Any]] | None = None) -> None:
     _with_current(settings, req)
     said = _accepted_intent_edit(settings, req) + _catalog_turn(settings, req)
     if not req.get("model") and req.get("built_model") and req["built_model"] != req.get("model_name") \
@@ -594,15 +595,15 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
     last = req.get("build") or {}
     persons = bool((_saved_model(settings, req) or {}).get("edited")) or (not last and before is not None)
     with _ai_scope(req):
-        build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
+        build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks, asked=asked)
         undone = [c for c in build.get("changes") or [] if c.get("done") == "no"]
         missed = [c["change"] for c in undone]
         if build["ok"] and note and missed and build.get("drafter") == "ai":
             # The agent checks its own work once: a change it did not make gets one more try, then it says so (D168).
-            still = "\n".join(asked_changes.point(c["id"], None, c["change"]) if c.get("id") else c["change"]
-                              for c in undone)
+            still = asked_changes.note([{"id": None, **c, "problem": None} for c in undone])
             again = request_delivery.build_model(settings, _llm(settings, llm), req,
-                                                 f"{note}\n{asked_changes.STILL_MISSING}\n{still}", checks)
+                                                 f"{note}\n{asked_changes.STILL_MISSING}\n{still}", checks,
+                                                 asked=asked)
             if again["ok"] and again.get("drafter") == "ai":
                 build = {**again, "retried": missed}
             else:  # the second try did not build, or the AI gave no answer: keep the first one, with its own results
@@ -939,11 +940,11 @@ def _read_old_build(req: dict[str, Any]) -> None:
     if build.get("ai_down"):
         build.setdefault("sql_kept", asked_changes.kept_sql(build.get("notice") or ""))
         build.setdefault("ai_answered", llm_mod.answered(build["ai_down"]))
-    if build.get("changes"):
-        build["changes"] = asked_changes.rows(build["changes"], bool(build.get("sql_kept")))
+    if build.get("changes") and not build.get("by_point"):
+        build["changes"] = asked_changes.old_rows(build["changes"], bool(build.get("sql_kept")))
     for m in req["messages"]:
-        if m.get("kind") == "review_note":
-            m["text"] = asked_changes.lines(m["text"])
+        if m.get("kind") == "review_note" and not m.get("by_point"):
+            m["text"] = asked_changes.old_note(m["text"])
 
 
 AUTHOR_WAITS = ("You wrote this request or built it, so another person reviews and approves it. Review is "
@@ -2124,8 +2125,8 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
             raise RequestError(why)
         stage = req["stage"]
         queued, direct = _queued(req, stage)
-        changes = "\n".join(asked_changes.point(f["id"], f["text"], f["change"]) for f in queued if f not in direct)
-        if direct and not changes and not (note or "").strip() and stage in FIX_STAGES:
+        asked = [asked_changes.point(f["id"], f["text"], f["change"]) for f in queued if f not in direct]
+        if direct and not asked and not (note or "").strip() and stage in FIX_STAGES:
             _use(settings, req, direct, who)  # only setting changes: PRISM makes them, nothing is rebuilt (D168)
             _save(settings, req)
             return get_request(settings, domain, req_id)
@@ -2136,20 +2137,16 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
                 "changes": [f"{f['id']}: {f['change']}" for f in queued] + ([own[:500]] if own else []),
                 "flags": [dict(f) for f in _stage_flags(req, "review")]})
         fixes = (req.pop("queued_fixes", None) or {}) if stage == "verify" else {}
-        if fixes:
-            changes = "\n".join([changes] + [asked_changes.point(line, None, q["note"])
-                                             for line, q in sorted(fixes.items())]).strip()
-        if not changes and not (note or "").strip():
+        asked += [asked_changes.point(line, None, q["note"]) for line, q in sorted(fixes.items())]
+        if not asked and not (note or "").strip():
             raise RequestError("There is nothing to send. No change waits in the queue and the note is empty. If you "
                                "just sent the queued changes, they are already done: the page now shows the latest "
                                "state. To ask for something else, write a note.")
-        if (note or "").strip() or not changes:
-            note = _clean_text(note, 4000, "The note")
-            note = f"{note}\n{changes}" if changes else note
-        else:
-            note = changes
+        if (note or "").strip():
+            asked.insert(0, asked_changes.own_words(_clean_text(note, 4000, "The note")))
+        note = asked_changes.note(asked)
         req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
-                                "text": note, "kind": "review_note"})
+                                "text": note, "kind": "review_note", "by_point": True})
         _ai_outcome(settings, req, stage, "sent back", who)
         if stage == "intent_review":
             _event(req, who, "person", "sent_back", note)
@@ -2173,7 +2170,7 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
             if stage == "review" and not _assignee(req, "build"):
                 _engineer_back(settings, req, who)
             _carry_confirmations(settings, req)
-            _build_turn(settings, req, llm, note, fixes=direct, who=who)
+            _build_turn(settings, req, llm, note, fixes=direct, who=who, asked=asked)
         _save(settings, req)
     return get_request(settings, domain, req_id)
 
