@@ -224,12 +224,24 @@ def test_an_older_file_leaves_base_alone_also_without_dedupe(loads):
     assert loads.same(spec) == {1: "initiated"}
 
 
-def test_a_base_with_history_keeps_a_deleted_key_and_no_older_values(loads):
-    """Closing a deleted key in such a base is not built. The delete row must not become its current version."""
+def test_a_base_with_history_closes_a_deleted_key(loads):
+    """D214: the delete gives the latest version its end. The delete row itself is no version, and an old file brings
+    nothing back."""
     spec = loads.with_base(history="scd2")
     a, b = _two_files(loads)
     for f in (a, b, a):
         loads.load(f, spec)
     lake, base = loads.rows(spec, "datalake"), loads.rows(spec, "base")
-    assert {k: r["transit_status"] for k, r in base.items()} == {1: "settled", 2: "initiated", 3: "in_transit"}
-    assert base[2]["header__change_oper"] == "I" and {k: base[k] for k in lake} == lake
+    assert {k: r["transit_status"] for k, r in base.items()} == {1: "settled", 3: "in_transit"} and base == lake
+    closed = [r for r in loads.engine.read_table(spec, "base") if r["payment_id"] == 2]
+    assert [(r["transit_status"], r["latest_row_indicator"], r["header__change_oper"]) for r in closed] == [("initiated", "N", "I")]
+    assert closed[0]["record_effective_date"] < closed[0]["record_expiration_date"] < datetime(9999, 1, 1, tzinfo=timezone.utc)
+
+
+def test_a_key_made_again_after_a_delete_gets_a_new_version_in_base(loads):
+    spec = loads.with_base(history="scd2")
+    for name, change in (("a", (1, "I", 5, "initiated")), ("b", (1, "D", 10, "initiated")), ("c", (1, "I", 12, "again"))):
+        loads.load(loads.file(name, change), spec)
+    found = sorted((r for r in loads.engine.read_table(spec, "base")), key=lambda r: r["record_effective_date"])
+    assert [(r["transit_status"], r["latest_row_indicator"]) for r in found] == [("initiated", "N"), ("again", "Y")]
+    assert found[0]["record_expiration_date"] <= found[1]["record_effective_date"]
