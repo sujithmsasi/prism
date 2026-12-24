@@ -1,12 +1,13 @@
 # End of day check
 
-Decision: D204. Code: `prism/core/day_check.py`, `prism/connectors/jdbc/extract.py`, `web/src/pages/DayCheckPage.tsx`,
-`web/src/components/DayCheck.tsx`.
+Decisions: D204, D208. Code: `prism/core/day_check.py`, `prism/core/day_check_models.py`,
+`prism/connectors/jdbc/extract.py`, `web/src/pages/DayCheckPage.tsx`, `web/src/components/DayCheck.tsx`,
+`web/src/pages/ModelDayCheck.tsx`.
 
-Once a day, a person sees for each table whether the datalake has the same numbers as the source. Today the check covers
-the step from the source to the datalake. Base, master and mart come next.
+Once a day, a person sees for each table whether its numbers agree with what it is made from. The datalake is compared with
+the source. Each base, master and mart table is compared with its inputs.
 
-## What it compares
+## The datalake: what it compares
 
 | Source | One side | Other side |
 |---|---|---|
@@ -32,6 +33,38 @@ day_check:
 - The total of a sensitive column is not split, and it is left out when the column is set to `hide`.
 - A source total is rounded to the decimals of its column. Some databases add decimals as floating point numbers.
 
+## Models: what they compare
+A model has no numbers to compare until a person names them. On the model page, under **Review and publish > End of day
+check**, each line has two pieces of SQL that must give the same number:
+
+```yaml
+day_check:
+  lines:
+  - name: total_signed_amount
+    input: txn
+    input_value: SUM(CASE WHEN txn.transaction_type = 'refund' THEN -txn.amount ELSE txn.amount END)
+    table_value: SUM(total_signed_amount)
+    input_where: txn.status = 'settled'                    # optional: the rows that the model keeps on purpose
+    by: {input: currency_code, table: currency}            # optional: one result for each value
+    tolerance: 0.05                                        # optional: up to this far apart is still the same
+```
+
+- The input is read as the model reads it: the current rows, the filter of the input, and the parameters of the last run.
+- **Propose lines** reads the SQL of the model. It proposes a row count when the model has one row for each input row, and a
+  total for each amount that comes from one input. Nothing is set before a person adds it.
+- A line that copies a mistake of the model hides it. So PRISM looks at the data for each text value in the SQL, such as `'R'`.
+  When the column does not have it, the page says so and names the values that are there. When only one of them can be meant,
+  such as `refund`, the proposed line has that one.
+- PRISM also says when the SQL leaves rows out, and why a column gets no line. An average, for example, cannot be added up.
+- A model that adds rows on each run is compared by the rows of its last run.
+- A line with a column that is set to `hide` is left out. A line with a labelled column is not split.
+
+**Behind** means that an input has rows that changed after the last run of the model. A load that found nothing new does not
+count. If the numbers already differed at the last run, the word is **Different**, because a new run does not correct that.
+
+A model table shows its numbers of now. So it is checked for the day its inputs were last loaded for. The check reads the
+saved draft if there is one, because a run builds the draft too. A draft that never ran is not on the page.
+
 ## The words
 
 | Word | Meaning | What to do |
@@ -40,7 +73,7 @@ day_check:
 | **Different** | They do not agree, or the last file or extract of the day did not load | Open the table, and look at the numbers and keys |
 | **Source moved** | Rows changed in the source after the last load, and they are the only difference | Load again, then check |
 | **Not checked** | The reason is next to the table | See the reason |
-| **Behind** | An input has newer data than the table. This comes with the models | Run the model, then check |
+| **Behind** | An input of the model has newer data than its last run | Run the model, then check |
 
 "Source moved" needs an incremental extract, because PRISM finds the changed rows by the watermark column. For a full
 extract PRISM cannot know, so the word is Different, with the advice to load again.
@@ -61,9 +94,11 @@ sensitive key column is masked or hidden, as set in `sensitive_data`.
 ## How to run it
 
 - The page **End of day check** under Run and check: **Check now** for all tables, **Check** for one.
-- `python -m prism day-check <domain> [--date 2026-12-23] [--table <object>] [--format text|csv|json] [--out <file>]`.
+- `python -m prism day-check <domain> [--date 2026-12-23] [--table <name>] [--format text|csv|json] [--out <file>]`.
   It ends with 1 when a table is Different, and with 2 when it could not start. Without a date it uses today (UTC).
+  A name can have its layer: `--table master.merchant_activity`.
 - `POST /api/domains/{domain}/day-check` with `business_date` and `tables`, and `GET` of the same path with `date`.
+- `POST /api/domains/{domain}/models/day-check-lines` with a model spec gives the proposed lines. It saves nothing.
 - Export: `GET /api/domains/{domain}/day-check/export?format=csv|json`, contract `prism-day-check/v1`.
 
 ## Limits
@@ -71,6 +106,8 @@ sensitive key column is masked or hidden, as set in `sensitive_data`.
 - A check asks the source for a count and the named totals. On a big table this can read the whole table. Leave out a busy
   source with `day_check.skip_sources` in `config.yaml`.
 - Landed files with more than 10 lakh rows in total are not read again. Keys are compared one by one up to the same number.
+- The SQL of a line runs in PRISM with DuckDB, also for tables that Spark wrote. A line that does not run is named, and the
+  table is then never Same.
 - LUMEN does not run the check yet. A spec with `day_check` can be published, with a note: an older LUMEN release can
   refuse a field it does not know.
 - `python -m prism` checks the local tables. The check of tables in AWS is a later step.

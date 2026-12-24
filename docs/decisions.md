@@ -1505,6 +1505,19 @@ Why: open points from an older build kept "Mark build ready" off, even when the 
 Extends: D168 (the review of the changed lines), D172 (what the page says while it works), D197 (the earlier copy).
 Revisit if: people often undo a point that PRISM closed, or one earlier copy is not enough.
 
+## D208. The end of day check covers models: a person names the numbers, and PRISM proposes them
+- A model spec has `day_check: {lines: [...]}`. One line has SQL over one input and SQL over the model's own table, and both must give the same number. `input_where`, `by` and `tolerance` are optional. Nothing is written in the YAML when it is not set, so older specs and digests stay the same.
+- PRISM proposes the lines from the lineage (D193), where each traced column can now also give its whole formula over the input columns. It proposes a row count when the key of the model is the key of an input, and a total for each amount that is a plain SUM over one input. What gets no line is named, with the reason.
+- The proposal never copies the logic without a look. Each text value in the formula is searched in the data. One that is not there is named, with the values that are. When exactly one value can be meant, the line gets that one, and the page says so.
+- Both sides run in DuckDB, a few columns at a time, for tables of both engines. The input is read as a run reads it.
+- Behind: an input has a save with changed rows after the start of the last run. Then the numbers are also compared as of that run. If they differed already, the word is Different.
+- The business date of a model table is the last one that any object behind it was loaded for, not the day it ran.
+- `merchant_activity` counted refunds as sales: its SQL looked for `R`, and the source writes `refund`. The check showed 418,204.02 against 290,911.84. The model is corrected.
+- Models in the repo have no lines, because an older LUMEN release can refuse a field it does not know. Publish shows the note of D204 for models too.
+Why: every rule on a model looks at one row of its result, so a wrong value in the SQL gives rows that pass all checks. Only a total against the input shows it. The person decides the lines, because a line made from the same SQL has the same mistake.
+Extends: D204 (the check), D193 (lineage), D154 (sensitive values).
+Revisit if: people accept proposed lines without reading them, or a line needs two inputs.
+
 ## Open
 - End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
