@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Table register and the speed fields (D183).
+// Table register and the latency fields (D183, D206).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -39,11 +39,11 @@ function table(over: Partial<RegisterTable>): RegisterTable {
   };
 }
 
-const UNUSED = "The speed is Intraday, but no published master or mart uses this table.";
+const UNUSED = "The latency is Intraday, but no published master or mart uses this table.";
 const TABLES = [
   table({ name: "transit", speed: "intraday", every: "30 minutes", flags: [{ code: "fast_unused", kind: "speed", message: UNUSED }] }),
   table({ name: "customer_address", kind: "child_table", parent: "customer", owner: "Customer team", owner_from: "domain" }),
-  table({ name: "sales_mart", kind: "model", layer: "mart", system: null, speed: null, every: null, every_from: null, allowed_delay: null, allowed_delay_from: null, flags: [{ code: "no_speed", kind: "details", message: "No speed is set." }] }),
+  table({ name: "sales_mart", kind: "model", layer: "mart", system: null, speed: null, every: null, every_from: null, allowed_delay: null, allowed_delay_from: null, flags: [{ code: "no_speed", kind: "details", message: "No latency is set." }] }),
   table({ name: "txn", used_by: [{ model: "txn_base", layer: "base" }], feeds: [{ model: "sales_mart", layer: "mart" }] }),
 ];
 const REGISTER: Register = {
@@ -59,7 +59,7 @@ describe("table register", () => {
     expect(within(row).getByText("1 day")).toBeTruthy();
     expect(within(row).getByText("sales_mart").closest("a")?.getAttribute("href")).toBe(href.model("fin", "sales_mart"));
     expect(within(row).getByText("txn_base")).toBeTruthy();
-    expect(screen.getAllByRole("row")).toHaveLength(5);
+    expect(screen.getAllByRole("rowgroup")).toHaveLength(5); // the headings and 4 tables
     expect(screen.getByText(/Not listed, because it is not published yet: half_done/)).toBeTruthy();
     expect(screen.getByText("This domain has no named owner")).toBeTruthy();
     expect(screen.getByRole("link", { name: /Export CSV/ }).getAttribute("href")).toBe("/api/domains/fin/register/export?format=csv");
@@ -69,13 +69,37 @@ describe("table register", () => {
   it("filters to the speeds to check and says why (A4)", async () => {
     wrap(<RegisterPage domain="fin" />, ROUTES);
     fireEvent.change(await screen.findByRole("combobox", { name: "What to check" }), { target: { value: "speed" } });
-    expect(screen.getAllByRole("row")).toHaveLength(2);
-    expect(screen.getByText(UNUSED)).toBeTruthy();
+    expect(screen.getAllByRole("rowgroup")).toHaveLength(2);
+    expect(within(screen.getByRole("list", { name: "To check: transit" })).getByText(UNUSED)).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox", { name: "Search tables" }), { target: { value: "nothing" } });
     expect(screen.getByText("No tables match")).toBeTruthy();
   });
 
-  it("filters by layer, speed and text", () => {
+  it("says Latency, never Speed, and what it means (D206)", async () => {
+    const { container } = wrap(<RegisterPage domain="fin" />, ROUTES);
+    expect(await screen.findByRole("columnheader", { name: "Latency" })).toBeTruthy();
+    expect(screen.getByText(/Latency means how soon new data reaches the table/)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/speed/i);
+  });
+
+  it("puts what to check below the table's own row, across every column (D206)", async () => {
+    wrap(<RegisterPage domain="fin" />, ROUTES);
+    const flag = (await screen.findByText(UNUSED)).closest("td") as HTMLTableCellElement;
+    expect(flag.colSpan).toBe(screen.getAllByRole("columnheader").length);
+    expect(within(flag.closest("tbody") as HTMLElement).getByRole("link", { name: "transit" })).toBeTruthy();
+  });
+
+  it("marks only a time the table sets itself, and says where a child table comes from (D206)", async () => {
+    const own = table({ name: "rates", every: "20 minutes", every_from: "spec" });
+    wrap(<RegisterPage domain="fin" />, { "/api/domains/fin/register": { ...REGISTER, tables: [own, ...TABLES] } });
+    const cell = (await screen.findByText("20 minutes")).closest("td") as HTMLElement;
+    expect(within(cell).getByText("Own value")).toBeTruthy();
+    expect(screen.getAllByText("Own value")).toHaveLength(2); // the cell and the note below the table
+    expect(screen.queryByText("Standard")).toBeNull();
+    expect(screen.getByText("Child table of customer")).toBeTruthy();
+  });
+
+  it("filters by layer, latency and text", () => {
     const names = (f: object) => filterTables(TABLES, { ...NO_FILTERS, ...f }).map((t) => t.name);
     expect(names({})).toHaveLength(4);
     expect(names({ layer: "mart" })).toEqual(["sales_mart"]);
@@ -132,7 +156,7 @@ describe("speed fields", () => {
   it("clears the old refresh when the speed changes, and offers months for end of day", async () => {
     const seen = vi.fn();
     wrap(<Fields start={{ freshness_tier: "intraday", refresh: { every: "20 minutes", allowed_delay: null } }} seen={seen} />);
-    fireEvent.change(screen.getByRole("combobox", { name: "Speed" }), { target: { value: "end_of_day" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Latency" }), { target: { value: "end_of_day" } });
     expect(seen).toHaveBeenLastCalledWith({ freshness_tier: "end_of_day", refresh: null });
     const units = within(screen.getByRole("combobox", { name: "Refresh every, unit" })).getAllByRole("option").map((o) => o.textContent);
     expect(units).toEqual(["days", "weeks", "months"]);
@@ -141,7 +165,7 @@ describe("speed fields", () => {
 
   it("lets a model have no speed yet, and shows no refresh then", () => {
     wrap(<Fields allowUnset start={{ freshness_tier: null }} seen={vi.fn()} />);
-    expect((screen.getByRole("combobox", { name: "Speed" }) as HTMLSelectElement).selectedOptions[0].textContent).toBe("Not set");
+    expect((screen.getByRole("combobox", { name: "Latency" }) as HTMLSelectElement).selectedOptions[0].textContent).toBe("Not set");
     expect(screen.queryByRole("spinbutton")).toBeNull();
   });
 

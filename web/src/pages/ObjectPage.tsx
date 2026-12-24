@@ -158,7 +158,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         meta={
           <>
             <Meta icon={<Plug />} label="Source">{summary.system} · {summary.connector}</Meta>
-            <Meta icon={<Timer />} label="Speed">
+            <Meta icon={<Timer />} label="Latency">
               {speedLabel(summary.freshness_tier)}{summary.refresh?.every && `, every ${summary.refresh.every}`}
             </Meta>
             <Meta icon={<Layers />} label="Load">{humanize(summary.load_mode)}</Meta>

@@ -177,7 +177,7 @@ describe("models pages", () => {
     wrap(<ModelDesigner domain="d" model="new" />);
     const next = () => screen.getByRole("button", { name: /^Next/ });
     fireEvent.change(screen.getByLabelText("Model name"), { target: { value: "m1" } });
-    fireEvent.change(screen.getByLabelText("Speed"), { target: { value: "intraday" } });
+    fireEvent.change(screen.getByLabelText("Latency"), { target: { value: "intraday" } });
     fireEvent.change(screen.getByLabelText("Refresh every, unit"), { target: { value: "hour" } });
     fireEvent.change(screen.getByLabelText("Refresh every"), { target: { value: "24" } });
     fireEvent.click(next());

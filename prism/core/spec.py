@@ -807,7 +807,7 @@ def checked_refresh(refresh: Refresh | None, data: dict[str, Any]) -> Refresh | 
     if "freshness_tier" in data:  # missing when the speed itself is wrong, which is reported on its own
         check_every(data["freshness_tier"], refresh.every)
         if data["freshness_tier"] is None:
-            raise ValueError("choose a speed before you set the allowed delay")
+            raise ValueError("choose a latency before you set the allowed delay")
     return refresh
 
 
@@ -822,7 +822,7 @@ class ObjectSpec(_Model):
     tags: list[str] = Field(default_factory=list)
     freshness_tier: Tier = "end_of_day"
     refresh: Refresh | None = Field(default=None, description="How often this table is refreshed; blank: the standard "
-                                                              "of its speed (D183)")
+                                                              "of its latency (D183)")
     load_mode: Literal["incremental_file", "full_file"] = "incremental_file"
     columns: list[Column] = Field(min_length=1)
     key: list[str] = Field(min_length=1)

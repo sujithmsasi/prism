@@ -495,7 +495,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(func=cmd_runs)
 
-    s = sub.add_parser("register", help="print every table of a domain with its owner, speed, refresh and users")
+    s = sub.add_parser("register", help="print every table of a domain with its owner, latency, refresh and users")
     s.add_argument("domain")
     s.add_argument("--format", choices=["csv", "json"], default="csv")
     s.add_argument("--out", help="write to this file instead of the screen")
