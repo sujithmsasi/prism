@@ -13,7 +13,7 @@
 - API and CLI: no new route. The test results of a preview gain `missing_columns` on rules.
 - UI. In the Verify step of a model, a box lists these checks with the columns they need, and removes them in one click.
   Undo stays until the draft is saved. Each rule or worked example that does not pass also has its own remove button.
-- Engines: no change.
+- Engines: the tests of a model run the same way on both engines, so a rule on Spark gives the same message.
 
 ## Acceptance
 | # | Kind | Given | When | Then |
@@ -25,7 +25,7 @@
 | A5 | test, ui | checks that were just removed | the draft is saved | the saved draft does not have them |
 | A6 | test, ui | a rule or a worked example that does not pass | the person presses its own remove button | only that check goes |
 | A7 | test | a model with older checks | a request rebuilds it without their columns | the checks stay, and the build's note names them |
-| A8 | test | a rule that fails for another reason, or has a query inside | the tests run | it is not listed as out of date |
+| A8 | test | a rule that fails for another reason, or one with a query or a name in double quotes | the tests run | it is not listed as out of date |
 
 ## Tests to write first
 - A1, A8: `tests/test_modelling.py`

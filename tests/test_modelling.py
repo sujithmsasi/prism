@@ -1,7 +1,10 @@
 """Model specs, the DuckDB model engine, the rule-based suggestion and the modelling agent (D50 to D52)."""
 
+import contextlib
 import json
+from types import SimpleNamespace
 
+import duckdb
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -446,6 +449,28 @@ def test_missing_columns_leaves_alone_what_it_cannot_judge():
     assert grounding.missing_columns("list_sum(list_transform([amount], x -> x + 1)) > gone", columns) == ["gone"]
     assert grounding.missing_columns("id IN (SELECT other_id FROM other)", columns) == []
     assert grounding.missing_columns("id >", columns) == []
+    assert grounding.missing_columns("len([x for x in [amount] if x > 0]) = 1", columns) == []
+    assert grounding.missing_columns("rowid >= 0 AND user <> ''", columns) == []
+    assert grounding.missing_columns("status = \"SETTLED\"", columns) == []
+
+
+def test_a_rule_that_cannot_run_on_spark_is_a_result_and_not_a_crash(settings, monkeypatch):
+    """Spark answers the tests through its own small class, which has fewer calls than DuckDB (D201)."""
+    con = duckdb.connect()
+    con.execute("CREATE VIEW __out AS SELECT 1 AS transaction_id")
+
+    def answer(sql):
+        try:
+            return con.sql(sql).to_arrow_table()
+        except duckdb.Error as exc:
+            raise modelling.ModelError(str(exc)) from exc
+
+    monkeypatch.setattr(modelling, "_spark_errors", contextlib.nullcontext)  # it needs PySpark; `answer` stands in
+    engine = SimpleNamespace(spark=SimpleNamespace(sql=answer), to_arrow=lambda table: table)
+    data = modelling.load_model(settings, D, "card_transaction")[0].model_dump(exclude_none=True)
+    data["tests"] = {"generated": [], "business": [{"name": "old", "rule": "net_amount > 0", "status": "active"}]}
+    [result] = modelling._tests(modelling._SparkQueries(engine), ModelSpec.model_validate(data), 1, [])
+    assert result["status"] == "error" and result["missing_columns"] == ["net_amount"]
 
 
 def test_a_model_can_read_a_child_table_of_a_json_object(settings):

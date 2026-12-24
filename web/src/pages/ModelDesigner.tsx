@@ -505,13 +505,13 @@ function OutOfDateChecks({ checks, requestHref, onRemove }: { checks: ModelTestR
     <Callout tone="warn" icon={<AlertTriangle />} title={`${checks.length} ${one ? "check uses" : "checks use"} columns that this table does not have`} action={
       <Button size="sm" variant="outline" onClick={() => onRemove(checks)}><Trash2 /> {one ? "Remove this check" : `Remove these ${checks.length} checks`}</Button>
     }>
-      <p>They were most likely written for an earlier build. A run stops until they are removed or the columns are back.</p>
+      <p>Most likely an earlier build had these columns. Or a name has a typing mistake. A run stops until this is fixed.</p>
       <ul className="my-1.5 max-h-60 list-disc space-y-0.5 overflow-auto pl-4">
         {checks.map((t) => (
           <li key={`${t.kind} ${t.name}`}><Mono className="text-xs">{t.name}</Mono> needs <Mono className="text-xs">{t.missing_columns!.slice(0, 6).join(", ")}</Mono>{t.missing_columns!.length > 6 && ` and ${t.missing_columns!.length - 6} more`}</li>
         ))}
       </ul>
-      <p>Do you still need these columns? Then keep the checks and {requestHref ? <a href={requestHref} className="underline">start a request</a> : "add them in Build"}{requestHref && ", so that the agent adds the columns to your SQL"}.</p>
+      <p>Do you still need these columns? Then keep {one ? "the check" : "the checks"} and {requestHref ? <><a href={requestHref} className="underline">start a request</a>, so that the agent adds the columns to your SQL</> : "add the columns in Build"}.</p>
     </Callout>
   );
 }
@@ -819,6 +819,13 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
     setSpec(less.spec);
   };
   const removedCount = removed.business.length + removed.examples.length;
+  const undoBox = removedCount > 0 && (
+    <Callout tone="info" icon={<Trash2 />} title={`${removedCount} ${removedCount === 1 ? "check" : "checks"} removed`} action={
+      <Button size="sm" variant="outline" onClick={() => { setSpec(putBackChecks(spec, removed)); setRemoved(NONE_REMOVED); }}><Undo2 /> Undo</Button>
+    }>
+      Press Save draft to keep this change.
+    </Callout>
+  );
   const failing = tests.filter((t) => t.status === "failed" || t.status === "error").length;
   const warned = tests.filter((t) => t.status === "warned").length;
   const targets = (dirty ? preview?.target_columns : undefined) ?? (spec.columns?.length ? spec.columns : undefined)
@@ -951,6 +958,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               <Button size="sm" variant="outline" onClick={() => {
                 const back = bringBack(spec, earlier);
                 replaceBuild(back, "back");
+                setRemoved(NONE_REMOVED); // the earlier model comes with its own checks
                 setTab(TAB_OF[back.build.mode]);
               }}>
                 <Undo2 /> Bring it back
@@ -1043,6 +1051,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               <div className="mt-1"><RulesEditor spec={spec} setSpec={setSpec} /></div>
             </div>
           </div>
+          {!preview?.ok && undoBox}
           <ErrorState error={runPreview.error} />
           {runPreview.isPending && !preview && <p className="text-sm text-muted-foreground">Running the model on the test data…</p>}
           {preview && !preview.ok && <PreviewError preview={preview} />}
@@ -1073,13 +1082,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               {oldChecks.length > 0 && (
                 <OutOfDateChecks checks={oldChecks} requestHref={isNew ? null : href.requests(domain, { model: spec.model })} onRemove={remove} />
               )}
-              {removedCount > 0 && (
-                <Callout tone="info" icon={<Trash2 />} title={`${removedCount} ${removedCount === 1 ? "check" : "checks"} removed`} action={
-                  <Button size="sm" variant="outline" onClick={() => { setSpec(putBackChecks(spec, removed)); setRemoved(NONE_REMOVED); }}><Undo2 /> Undo</Button>
-                }>
-                  Press Save draft to keep this change.
-                </Callout>
-              )}
+              {undoBox}
               <TestsList tests={tests} onRemove={remove} />
             </div>
           )}

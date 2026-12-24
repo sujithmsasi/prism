@@ -1420,7 +1420,7 @@ Revisit if: people need to add tables and joins from Visual, or a SQL model must
 - When a rule cannot run because the table lost a column, its result names the columns (`missing_columns`), as worked examples do. The engine error is shown only for other reasons.
 - The Verify step of a model lists these rules and examples in one box, with one button to remove them. Undo works until the draft is saved. A rule or example that does not pass also has its own remove button.
 - A rebuild by a request still keeps the older checks. The build's note names those that use columns the new build does not have.
-- A rule with a query inside is not judged, because its columns can come from another table.
+- A rule with a query inside is not judged, because its columns can come from another table. A name in double quotes is not judged, because it is often meant as a text value.
 Why: a request can replace the columns of a table, and the checks of the build before it then stop every run. PRISM cannot know if the check is old or if the column was lost by mistake, so it names both and does not remove anything by itself.
 Revisit if: the agent can rewrite an old check for the new columns.
 

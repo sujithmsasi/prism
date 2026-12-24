@@ -1630,7 +1630,7 @@ def _rows(table: pa.Table) -> list[dict[str, Any]]:
 
 
 def _out_columns(con) -> list[str]:
-    return [d[0] for d in con.execute("SELECT * FROM __out LIMIT 0").description]
+    return _as_table(con.sql("SELECT * FROM __out LIMIT 0").to_arrow_table()).schema.names
 
 
 def _tests(con, spec: ModelSpec, rows_out: int, inputs: list[dict[str, Any]],

@@ -427,6 +427,14 @@ def test_a_rebuild_says_which_older_checks_use_columns_it_no_longer_has(settings
     assert "older checks" not in (req["build"]["notice"] or "")
 
 
+def test_a_rule_with_a_missing_column_is_not_offered_the_fixes_of_a_worked_example():
+    line = {"id": "A1", "check": "old_net", "how": "sql", "expected": "x", "line": "x"}
+    result = {"name": "old_net", "status": "error", "message": "the table has no column net_total",
+              "missing_columns": ["net_total"], "samples": []}
+    assert "missing_columns" not in request_delivery._from_test(line, {**result, "kind": "business"})
+    assert request_delivery._from_test(line, {**result, "kind": "example"})["missing_columns"] == ["net_total"]
+
+
 def test_a_rebuild_of_a_new_model_keeps_the_owner_and_speed_set_on_the_draft(settings, monkeypatch):
     from prism.core import llm, modelling
     from prism.core.model_spec import model_sql

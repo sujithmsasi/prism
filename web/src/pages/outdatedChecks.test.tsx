@@ -67,6 +67,10 @@ describe("checks that no longer fit the table", () => {
     // between the two, one rule was taken off by hand and one was added
     const edited = { ...less, tests: { ...less.tests, business: [rule("id"), rule("added")] } };
     expect(names(putBackChecks(edited, removed))).toEqual([["id", "added", "old_net"], ["good_example", "old_example"]]);
+    // names stay unique, and no check is lost, when a name was used again
+    const again = { ...less, tests: { ...less.tests, business: [{ ...rule("old_net"), rule: "id > 5" }] } };
+    const twice = { business: [...removed.business, { ...rule("old_net"), rule: "id > 7" }], examples: [] };
+    expect(putBackChecks(again, twice).tests.business.map((r) => [r.name, r.rule])).toEqual([["old_net", "id > 5"], ["old_net_2", "old_net > 0"], ["old_net_3", "id > 7"]]);
     // a rule and an example can have the same name
     const twins = { ...SPEC, tests: { ...SPEC.tests, examples: [{ name: "id" }] } };
     expect(names(removeChecks(twins, [{ kind: "example", name: "id" }]).spec)).toEqual([["old_net", "id", "low_warn"], []]);

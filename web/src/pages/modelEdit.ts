@@ -329,12 +329,21 @@ export function removeChecks(spec: ModelSpec, checks: CheckOf[]): { spec: ModelS
   };
 }
 
-/** Put removed checks back at the end of their lists. What was changed in between stays. */
+/** Add checks at the end of a list. Names must stay unique, so one whose name is taken by now gets a new name. */
+function addBack<T extends { name: string }>(now: T[], old: T[]): T[] {
+  return old.reduce((list, check) => {
+    if (list.some((c) => JSON.stringify(c) === JSON.stringify(check))) return list;
+    let name = check.name;
+    for (let n = 2; list.some((c) => c.name === name); n++) name = `${check.name}_${n}`;
+    return [...list, { ...check, name }];
+  }, now);
+}
+
+/** Put removed checks back. What was changed in between stays. */
 export function putBackChecks(spec: ModelSpec, removed: RemovedChecks): ModelSpec {
-  const add = <T extends { name: string }>(now: T[], old: T[]) => [...now, ...old.filter((o) => !now.some((n) => n.name === o.name))];
   const { business, examples } = spec.tests;
   return {
     ...spec,
-    tests: { ...spec.tests, business: add(business, removed.business), ...(removed.examples.length > 0 && { examples: add(examples ?? [], removed.examples) }) },
+    tests: { ...spec.tests, business: addBack(business, removed.business), ...(removed.examples.length > 0 && { examples: addBack(examples ?? [], removed.examples) }) },
   };
 }
