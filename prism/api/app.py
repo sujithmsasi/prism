@@ -47,7 +47,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import change_list, changed_check, freshness, glossary, glossary_agent, glossary_sheet, lineage, register, table_format, work_items
+from prism.core import change_list, changed_check, day_check, freshness, glossary, glossary_agent, glossary_sheet, lineage, register, table_format, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -63,6 +63,12 @@ class RunRequest(BaseModel):
     business_date: date | None = None  # etl_business_date of the run; default today (UTC), earlier = backfill
     engine: str | None = None  # local (default) or spark (D64)
     log_id: str | None = None  # the client's id for this run's live log, polled at /api/run-logs/{log_id} (D65)
+
+
+class DayCheckRequest(BaseModel):
+    business_date: date | None = None  # default today (UTC)
+    tables: list[str] | None = None  # only these; default every table of the domain
+    engine: str | None = None  # local or spark; default the engine of each table's last load
 
 
 class RenameRequest(BaseModel):
@@ -802,6 +808,31 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise _not_found(exc) from exc
         return Response(text, media_type="text/csv" if format == "csv" else "application/json",
                         headers={"Content-Disposition": f'attachment; filename="{domain}-register.{format}"'})
+
+    @app.get("/api/domains/{domain}/day-check")
+    def day_check_view(domain: str, date: date | None = None) -> dict[str, Any]:
+        try:
+            return day_check.view(settings, domain, date)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    @app.post("/api/domains/{domain}/day-check")
+    def day_check_run(domain: str, body: DayCheckRequest) -> dict[str, Any]:
+        try:
+            return day_check.check(settings, domain, body.business_date, body.tables, body.engine)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/domains/{domain}/day-check/export")
+    def day_check_export(domain: str, format: Literal["csv", "json"] = "csv", date: date | None = None) -> Response:
+        try:
+            text = day_check.export(settings, domain, format, date)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        return Response(text, media_type="text/csv" if format == "csv" else "application/json",
+                        headers={"Content-Disposition": f'attachment; filename="{domain}-day-check.{format}"'})
 
     def _lineage(call: Any, *args: Any) -> Any:
         try:

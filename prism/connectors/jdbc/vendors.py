@@ -24,6 +24,7 @@ from __future__ import annotations
 import importlib.util
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
@@ -340,6 +341,15 @@ class OracleDriver(_CatalogDriver):
         cur = conn.cursor()
         cur.arraysize = 5000  # rows per round trip; oracledb streams the rest
         return cur
+
+    def exact_cursor(self, conn: Any) -> Any:
+        """oracledb returns a number with decimals as a float, which keeps about 15 digits of a total."""
+        oracledb = _import("oracledb", "oracledb")
+        cur = conn.cursor()
+        cur.outputtypehandler = lambda c, meta: (c.var(Decimal, arraysize=c.arraysize)
+                                                 if meta.type_code is oracledb.DB_TYPE_NUMBER else None)
+        return cur
+
     _system = ("SYS", "SYSTEM", "XDB", "MDSYS", "CTXSYS", "OUTLN", "DBSNMP", "APPQOSSYS", "AUDSYS", "GSMADMIN_INTERNAL",
                "LBACSYS", "OJVMSYS", "ORDSYS", "ORDDATA", "WMSYS", "DVSYS", "OLAPSYS")
     tables_sql = ("SELECT owner, table_name, 'TABLE' FROM all_tables WHERE owner NOT IN ({0}) "

@@ -24,6 +24,7 @@ import {
   Moon,
   Network,
   Plus,
+  Scale,
   ScrollText,
   Search,
   Settings,
@@ -190,6 +191,7 @@ export const NAV_TIPS = {
   importJob: "Turn an existing PySpark or SQL job into a draft multi-step model",
   runGroups: "Objects that load together in one job",
   workflows: "Order, waits and branches between jobs",
+  dayCheck: "Whether each datalake table has the same numbers as its source",
   register: "Every table with its owner, how often it should be refreshed, and who uses it",
   query: "Read-only SQL over your local test tables",
   lineage: "Where every column comes from, and what uses it",
@@ -501,6 +503,9 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
             tip={NAV_TIPS.workflows}
           >
             Workflows
+          </NavItem>
+          <NavItem icon={<Scale />} href={forDomain(href.dayCheck)} active={route.page === "day-check"} disabled={!domain} tip={NAV_TIPS.dayCheck}>
+            End of day check
           </NavItem>
           <NavItem icon={<BookOpenCheck />} href={forDomain(href.register)} active={route.page === "register"} disabled={!domain} tip={NAV_TIPS.register}>
             Table register

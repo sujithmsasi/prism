@@ -1462,7 +1462,18 @@ Why: an expected row has a few columns and an output row has all of them, so the
 Reverses: D173 (only how a failing example is shown).
 Revisit if: the rows under a failed rule need the same (only the columns the rule uses).
 
+## D204. An end of day check compares each datalake table with its source, and says so in one of five words
+- `prism/core/day_check.py` compares the row count of every object, and a total for each column named in the spec field `day_check` (`totals`, and `by` for one total for each value, such as the currency). The field is left out of the YAML when nothing is named.
+- A database is asked now and compared with the current rows. For files and change files the landed files are read again, because staging keeps only the last batch on the local engine. The last row of each key is compared with the same key in the datalake.
+- The words are Same, Different, Behind, Source moved and Not checked. "Source moved" needs proof: without the rows that changed after the last load, both sides agree. "Not checked" always has its reason, and a table is never Same without a look at both sides.
+- A file that landed but did not load makes the table Different, even when the counts agree.
+- Results go into the table `day_check` of the run control database, one for each table and business date. Up to 20 keys that only one side has are kept, never other values. A key column with a sensitivity label is masked (D154).
+- The check only reads. It does not stop a load, and it uses the engine of each table's last load.
+Why: the load's own checks compare a batch with itself. A delete that an incremental extract cannot see, a file that stopped, or a wrong amount passes all of them. A difference that the source explains by itself must not raise an alarm, or people stop reading the page.
+Revisit if: the first run on a real source takes too long, or a landed file is too large to read again (the limit is 10 lakh rows).
+
 ## Open
+- End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
