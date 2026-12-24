@@ -2,7 +2,7 @@
 // Requests (D134): routes, starting a request, the request page's stages, questions, flags and acceptance, and
 // Settings > Jira and Confluence.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { crumbsFor } from "../App";
@@ -381,7 +381,7 @@ describe("RequestPage", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/requests/REQ-1/examples"))).toBe(true));
   });
 
-  it("in Verify, a failing example shows only the columns that differ, in a small table (D173)", async () => {
+  it("in Verify, a failing example shows only the tested columns, with the wrong value marked (D173, D203)", async () => {
     const v = later("verify", {
       verify: {
         ok: true, error: null, row_count: 3, columns: ["psp_reference"], time: "2026-12-21T07:06:00Z", model: "payment_gateway_base",
@@ -397,11 +397,8 @@ describe("RequestPage", () => {
     mockFetch({ "GET /api/domains/fin/requests/REQ-1": v });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     const diff = await screen.findByLabelText("What differs for A2");
-    expect(diff.textContent).toContain("The expected row beside the closest row the model gave: 1 column matches, 1 differs.");
-    expect(diff.textContent).toContain("arp_company_account");
-    expect(diff.textContent).toContain("CoA");
-    expect(diff.textContent).toContain("blank");
-    expect(diff.textContent).not.toContain("psp_reference");
+    expect(within(diff).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Row", "psp_reference", "arp_company_account"]);
+    expect(within(diff).getAllByRole("row").slice(1).map((r) => r.textContent)).toEqual(["ExpectedP1CoA", "Model gaveP1blank (wrong)"]);
     expect(screen.getByText("Full rows (2)")).toBeTruthy();
   });
 

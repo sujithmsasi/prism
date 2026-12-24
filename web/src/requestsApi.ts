@@ -1,5 +1,5 @@
 // Requests (D134): building or changing a model from a requirement, stage by stage, with the request agent.
-import { request, type AiConfidence, type AiTotals, type ReviewItem } from "@/api";
+import { request, type AiConfidence, type AiTotals, type ExampleCompare, type ReviewItem } from "@/api";
 
 export type RequestStage = "capture" | "intent_review" | "spec" | "plan" | "build" | "verify" | "review" | "live";
 export type ActorKind = "agent" | "person";
@@ -194,8 +194,12 @@ export interface CheckResult {
   personal_open?: Record<string, number>;
   /** A worked example expects these columns and the output has none of them. */
   missing_columns?: string[];
-  /** A failing worked example: each expected row beside the output row most like it, and the columns that differ (D173). */
+  /** A failing worked example: its wrong, missing and extra rows (D173, D203). */
   compare?: ExampleCompare[];
+  /** The columns the worked example tests (D203). */
+  tested_columns?: string[];
+  /** How many rows are wrong, missing or extra. `compare` holds the first ones. */
+  compare_rows?: number;
   /** It passes, but only on example rows the agent wrote and no person has read yet (D162). */
   agent_only?: string[];
   /** The rows of those examples, so a person can read them in place. */
@@ -273,14 +277,6 @@ export interface CheckSuggestion {
   new?: string;
   published?: string | null;
   time: string;
-}
-
-export interface ExampleCompare {
-  expected: Record<string, unknown>;
-  /** The output row most like the expected row; null when the model gave no rows. */
-  closest: Record<string, unknown> | null;
-  differs: { column: string; expected: unknown; actual: unknown }[];
-  same: number;
 }
 
 export interface BuildTest {
