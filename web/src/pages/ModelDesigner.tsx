@@ -17,6 +17,7 @@ import {
 import { RunMessage } from "@/components/RunMessage";
 import { requestsApi } from "@/requestsApi";
 import { DataTable } from "@/components/DataTable";
+import { ExampleDiff } from "@/components/ExampleDiff";
 import { LiveRunLog, LogLines } from "@/components/RunLog";
 import { ConnectorIcon } from "@/components/health";
 import { TableFormatField } from "@/components/TableFormat";
@@ -488,7 +489,7 @@ function TestsList({ tests, onRemove }: { tests: ModelTestResult[]; onRemove: (t
               )}
             </div>
             <div className="mt-0.5 text-xs text-muted-foreground">{t.message}</div>
-            {t.samples.length > 0 && t.status !== "passed" && (
+            {t.compare && t.compare.length > 0 ? <div className="mt-1.5"><ExampleDiff name={t.name} compare={t.compare} tested={t.tested_columns} total={t.compare_rows} /></div> : t.samples.length > 0 && t.status !== "passed" && (
               <pre className="mt-1 max-h-32 overflow-auto rounded bg-card p-2 font-mono text-[11px]">{t.samples.map((s) => JSON.stringify(s)).join("\n")}</pre>
             )}
           </li>
