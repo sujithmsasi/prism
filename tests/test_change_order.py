@@ -1,11 +1,14 @@
 """Changes that come late or again (D61, D205): what is current in the datalake and in base, on both engines."""
 
+import csv
 import random
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
+from data.synthetic import qlik_cdc
 from prism.core import catalog
+from prism.core.pipeline import run_file
 from prism.engine.spark_iceberg import spark_status
 
 D = "finance_accounting"
@@ -113,3 +116,119 @@ def test_with_every_row_kept_base_takes_the_last_change_of_each_file(engine, set
     spec = spec.model_copy(update={"datalake": spec.datalake.model_copy(update={"history": "append"})})
     _, base = _load(engine, spec, ["I05a | U10b D11b", "I05a | D10a | I12b", "I05a U07b"])
     assert base == [None, "b", "b"]
+
+
+# Whole files, with the real record hash -------------------------------------------------------------------------------
+
+class Loads:
+    """Load Qlik files one after another. A file is a list of (payment, operation, sequence, status)."""
+
+    def __init__(self, engine, settings, tmp_path):
+        self.engine, self.settings, self.folder, self.n = engine, settings, tmp_path, 0
+        self.spec = catalog.load_object(settings, D, "payment_in_transit")
+
+    def with_base(self, spec=None, **changes):
+        spec = spec or self.spec
+        return spec.model_copy(update={"base": spec.base.model_copy(update=changes)})
+
+    def other_layout(self):
+        """The next spec version: value_date stays in staging only, so the record hash is made of other columns."""
+        columns = [c.model_copy(update={"staging_only": c.name == "value_date"}) for c in self.spec.columns]
+        return self.spec.model_copy(update={"spec_version": 2, "columns": columns})
+
+    def file(self, name, *changes):
+        row, path = qlik_cdc.feeds()["initial"][0], self.folder / f"payment_in_transit__ct_{name}.csv"
+        words = {"I": "INSERT", "U": "UPDATE", "D": "DELETE"}
+        with path.open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(fh, fieldnames=list(row))
+            writer.writeheader()
+            writer.writerows({**row, "payment_id": key, "payment_reference": f"P{key}", "header__change_seq": f"{seq:035d}",
+                              "header__change_oper": op, "header__operation": words[op], "transit_status": status,
+                              "header__timestamp": f"2026-12-01 10:{seq:02d}:00.000000"} for key, op, seq, status in changes)
+        return path
+
+    def load(self, path, spec=None, base_fails=False):
+        self.n += 1
+        merge = self.engine.merge_base
+        if base_fails:
+            def merge_base(*_):
+                raise RuntimeError("base is not there")
+            self.engine.merge_base = merge_base
+        got = run_file(self.settings, spec or self.spec, path, self.engine, now=T0 + timedelta(hours=self.n), force=True)
+        self.engine.merge_base = merge
+        assert got.status == ("failed" if base_fails else "succeeded"), got.message
+
+    def rows(self, spec, layer):
+        """The current rows, without the columns that only one of the two tables has."""
+        own = {"created_ts", "updated_ts", "record_effective_date", "record_expiration_date", "latest_row_indicator", "load_date"}
+        return {r["payment_id"]: {k: v for k, v in r.items() if k not in own} for r in self.engine.read_table(spec, layer)
+                if r.get("latest_row_indicator", "Y") == "Y"}
+
+    def same(self, spec=None):
+        """The status of each payment, after a look that base has exactly the current rows of the datalake."""
+        lake, base = (self.rows(spec or self.spec, layer) for layer in ("datalake", "base"))
+        assert base == lake
+        return {k: r["transit_status"] for k, r in base.items()}
+
+
+@pytest.fixture
+def loads(engine, settings, tmp_path):
+    return Loads(engine, settings, tmp_path)
+
+
+def _two_files(loads):
+    return (loads.file("a", (1, "I", 5, "initiated"), (2, "I", 5, "initiated")),
+            loads.file("b", (1, "U", 10, "settled"), (2, "D", 10, "initiated"), (3, "I", 10, "in_transit")))
+
+
+def test_a_file_that_failed_at_base_loads_again_under_another_layout(loads):
+    a, b = _two_files(loads)
+    loads.load(a)
+    loads.load(b, base_fails=True)
+    loads.load(b, loads.other_layout())
+    assert loads.same(loads.other_layout()) == {1: "settled", 3: "in_transit"}
+
+
+def test_a_file_that_failed_at_base_loads_again_after_a_newer_one(loads):
+    a, b = _two_files(loads)
+    loads.load(a)
+    loads.load(b, base_fails=True)
+    loads.load(loads.file("c", (3, "U", 20, "settled")))
+    loads.load(b)
+    assert loads.same() == {1: "settled", 3: "settled"}
+
+
+def test_base_turned_on_later_gets_the_current_rows(loads):
+    off, new = loads.with_base(enabled=False), loads.other_layout()
+    files = _two_files(loads)
+    for f in files:
+        loads.load(f, off)
+    for f in files:
+        loads.load(f, new)
+    assert loads.same(new) == {1: "settled", 3: "in_transit"}
+
+
+def test_a_corrected_file_with_the_same_sequences_leaves_both_tables_alike(loads):
+    loads.load(loads.file("a", (1, "I", 5, "initiated")))
+    loads.load(loads.file("b", (1, "U", 10, "returned"), (3, "I", 10, "returned")), base_fails=True)
+    loads.load(loads.file("c", (1, "U", 10, "settled"), (3, "I", 10, "settled")))
+    assert loads.same() == {1: "returned", 3: "returned"}
+
+
+def test_an_older_file_leaves_base_alone_also_without_dedupe(loads):
+    spec = loads.with_base(dedupe="none")
+    first = loads.file("a", (1, "I", 5, "initiated"))
+    for f in (first, loads.file("b", (1, "U", 10, "settled")), loads.file("c", (1, "U", 15, "initiated")), first):
+        loads.load(f, spec)
+    assert loads.same(spec) == {1: "initiated"}
+
+
+def test_a_base_with_history_keeps_a_deleted_key_and_no_older_values(loads):
+    """Closing a deleted key in such a base is not built. The delete row must not become its current version."""
+    spec = loads.with_base(history="scd2")
+    a, b = _two_files(loads)
+    for f in (a, b, a):
+        loads.load(f, spec)
+    lake, base = loads.rows(spec, "datalake"), loads.rows(spec, "base")
+    assert {k: r["transit_status"] for k, r in base.items()} == {1: "settled", 2: "initiated", 3: "in_transit"}
+    assert base[2]["op_type"] == "I" and {k: base[k] for k in lake} == lake
