@@ -356,14 +356,26 @@ def test_a_type_that_old_versions_fit_is_changed(world):
     world.in_order()
 
 
-def test_an_old_version_is_never_rounded(world):
-    exact, short = (SQL.replace("s.limit_amount", f"CAST({v} AS DECIMAL(18,{n})) AS limit_amount") for v, n in (("5.1234", 4), ("5", 2)))
+@pytest.mark.parametrize("was, now, kept", [
+    ("CAST(5.1234 AS DECIMAL(18,4))", "CAST(5 AS DECIMAL(18,2))", "5.1234"), ("CAST(5.129 AS DOUBLE)", "CAST(5 AS DECIMAL(18,2))", "5.129"),
+    ("TIMESTAMP '2026-01-05 05:00:00'", "DATE '2026-01-05'", "2026-01-05 05:00:00"), ("'5.1234'", "CAST(5 AS DECIMAL(18,2))", "5.1234")])
+def test_an_old_version_is_never_rounded_or_cut(world, was, now, kept):
+    exact, short = (SQL.replace("s.limit_amount", f"{v} AS limit_amount") for v in (was, now))
     world.put((1, "IN"))
     world.run(card(exact))
     world.put((1, "US"))
     world.run()
     assert "does not fit" in world.run(card(short), ok=False)["message"]
-    assert {str(v[1]) for v in world.versions("limit_amount")} == {"5.1234"}
+    assert {str(v[1])[:19] for v in world.versions("limit_amount")} == {kept}
+
+
+def test_a_text_that_is_a_number_fits(world):
+    world.put((1, "IN"))
+    world.run(card(SQL.replace("s.limit_amount", "'5' AS limit_amount")))
+    world.put((1, "US"))
+    world.run()
+    world.run(card(SQL.replace("s.limit_amount", "CAST(5 AS INTEGER) AS limit_amount")))
+    assert [str(v[1]) for v in world.versions("limit_amount")] == ["5", "5"]
 
 
 # A table that exists already --------------------------------------------------------------------------------------
@@ -500,6 +512,15 @@ def test_a_live_mart_and_the_day_check_use_the_latest_rows(world, monkeypatch):
     assert modelling.save_model(world.settings, D, live)["build_error"] is None
 
 
+def test_the_day_check_still_compares_a_model_that_uses_the_clock(local, monkeypatch):
+    monkeypatch.setattr(day_check_models, "_loaded_for", lambda *a, **k: date.today().isoformat())
+    local.put((1, "IN", 5, date(2026, 1, 1)), (2, "IN", 7, date(2026, 1, 1)))
+    line = {"name": "limit", "input": "s", "input_value": "SUM(limit_amount)", "table_value": "SUM(limit_amount)"}
+    local.run(card(SQL + " WHERE s.changed_on <= CURRENT_DATE", load={"delete_missing": False}, day_check={"lines": [line]}))
+    spec = modelling.load_model(local.settings, D, CARD)[0]
+    assert day_check_models.check_model(local.settings, spec, date.today())["word"] == "same"
+
+
 def test_the_data_page_shows_latest_rows_and_the_versions_of_one_key(world):
     two_versions(world)
     data = modelling.model_data(world.settings, D, CARD, engine=world.engine)
@@ -609,7 +630,9 @@ def test_prism_proposes_the_columns_that_start_no_version(settings):
     data = card("SELECT s.card_id, CAST(:business_date AS DATE) AS etl_business_date, s.country, "
                 "CASE WHEN s.changed_on < :business_date THEN 1 ELSE 0 END AS is_old FROM s")
     World(settings)
-    assert model_history.proposed(settings, D, data)["not_for"] == ["etl_business_date", "is_old"]
+    # The first has another value each day. The second can also change because the source did, so a person decides
+    assert model_history.proposed(settings, D, data) == {"not_for": ["etl_business_date"], "maybe": ["is_old"]}
+    assert model_history.answered(settings, D, data, "Transaction master: every old version")["versions"] == {"not_for": ["etl_business_date"]}
     steps = modelling.load_model(settings, D, "merchant_activity")[0].model_dump(mode="json")
     assert model_history.proposed(settings, D, steps)["not_for"] == ["etl_business_date"]
     assert model_history.proposed(settings, D, card())["not_for"] == []
@@ -620,13 +643,13 @@ def test_prism_proposes_a_daily_column_that_comes_through_another_model(settings
     daily = source_model("daily") | {"build": {"mode": "sql", "sql": "SELECT p.pan_id AS card_id, p.issuer_country AS country, "
                                                "CAST(:business_date AS DATE) AS etl_business_date FROM p"}}
     modelling.save_model(settings, D, daily)
-    data = card("SELECT s.card_id, s.country, s.etl_business_date AS loaded_for FROM s", inputs=[{"ref": "daily", "alias": "s", "kind": "model"}])
-    assert model_history.proposed(settings, D, data)["not_for"] == ["loaded_for"]
+    data = card("SELECT s.card_id, s.country, s.etl_business_date AS loaded_for, s.etl_business_date > s.country AS late FROM s", inputs=[{"ref": "daily", "alias": "s", "kind": "model"}])
+    assert model_history.proposed(settings, D, data) == {"not_for": ["loaded_for"], "maybe": ["late"]}
     itself = {**data, "model": "daily", "layer": "base", "master_type": None}
     assert model_history.proposed(settings, D, itself)["not_for"] == []  # a circle ends
 
 
-@pytest.mark.parametrize("clock", ["CURRENT_DATE", "now()", "CURRENT_TIMESTAMP", "today()"])
+@pytest.mark.parametrize("clock", ["CURRENT_DATE", "now()", "CURRENT_TIMESTAMP", "today()", "(DATE '2026-01-01' + age(DATE '2020-01-01'))"])
 def test_prism_proposes_a_column_made_from_the_clock(settings, clock):
     World(settings)
     data = card(f"SELECT s.card_id, s.country, CAST({clock} AS DATE) AS seen_on FROM s")

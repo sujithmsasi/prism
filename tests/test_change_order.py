@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from data.synthetic import qlik_cdc
-from prism.core import catalog
+from prism.core import catalog, query
 from prism.core.pipeline import run_file
 from prism.engine.spark_iceberg import spark_status
 
@@ -252,10 +252,10 @@ def test_a_base_with_history_closes_a_key_that_a_full_file_no_longer_has(engine,
     spec = catalog.load_object(settings, D, "eft_batch_summary")
     spec = spec.model_copy(update={"base": spec.base.model_copy(update={"history": "scd2"})})
 
-    def load(n, *refs, keys_seen=None, **kw):
+    def load(n, *refs, spec=spec):
         path = tmp_path / f"batch_summary_{n}.csv"
         path.write_text("Batch Reference,Currency,Total Amount,Instruction Count\n" + "".join(f"{r},USD,5.00,1\n" for r in refs))
-        got = run_file(settings, spec, path, engine, now=T0 + timedelta(hours=n), **kw)
+        got = run_file(settings, spec, path, engine, now=T0 + timedelta(hours=n))
         assert got.status == "succeeded", got.message
 
     def flags(layer):
@@ -269,3 +269,33 @@ def test_a_base_with_history_closes_a_key_that_a_full_file_no_longer_has(engine,
     assert flags("base") == flags("datalake") == [("A", "Y"), ("B", "N"), ("C", "N")]
     load(4, "A", "B")
     assert flags("base") == [("A", "Y"), ("B", "N"), ("B", "Y"), ("C", "N")]
+    found = {t["name"]: t.get("latest_only") for t in query.list_tables(settings, D, "spark" if "spark" in engine.name else "local")["tables"]}
+    assert found[f"base.{spec.table_name}"] == "latest_row_indicator IS DISTINCT FROM 'N'"
+
+
+def test_a_key_that_base_did_not_close_is_closed_by_the_next_file(engine, settings, tmp_path, monkeypatch):
+    """The run stopped before base, or base kept no history then."""
+    old = catalog.load_object(settings, D, "eft_batch_summary")
+    spec = old.model_copy(update={"base": old.base.model_copy(update={"history": "scd2"})})
+
+    def load(n, *refs, spec=spec):
+        path = tmp_path / f"batch_summary_{n}.csv"
+        path.write_text("Batch Reference,Currency,Total Amount,Instruction Count\n" + "".join(f"{r},USD,5.00,1\n" for r in refs))
+        return run_file(settings, spec, path, engine, now=T0 + timedelta(hours=n), force=True).status
+
+    def base():
+        return {r["batch_ref"]: r["latest_row_indicator"] for r in engine.read_table(spec, "base") if r["latest_row_indicator"]}
+
+    assert load(1, "A", "B", "C", spec=old) == load(2, "A", "C", "D", spec=old) == "succeeded"  # scd1: B stays in base
+    assert load(3, "A", "C", "D", "E") == "succeeded"
+    closed = [r for r in engine.read_table(spec, "base") if r["batch_ref"] == "B"]
+    assert [r["latest_row_indicator"] for r in closed] == ["N"] and closed[0]["record_effective_date"] is not None
+
+    def broken(*_):
+        raise RuntimeError("base is not there")
+
+    with monkeypatch.context() as m:
+        m.setattr(engine, "merge_base", broken)
+        assert load(4, "A", "C", "D") == "failed"
+    assert load(4, "A", "C", "D") == "succeeded"
+    assert base()["E"] == "N"
