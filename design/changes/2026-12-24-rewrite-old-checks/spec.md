@@ -39,13 +39,17 @@
 | A10 | test, ui | a rewrite that changes more than the names | it is shown | it says so, names each new column, and is not ticked at the start |
 | A11 | test | a rule or an engine message with a personal value | it goes to the agent | the value is hidden, and is not written into a check |
 | A12 | test | a rewrite that repeats another check | it is shown | it is a removal that lists the lost parts. A "Warn only" check never takes the place of a "Stop the run" one |
+| A13 | test, ui | the agent is working | the person looks at the page | every button and field that changes the model is off, and a line says why. They come back when the agent answers or fails |
+| A14 | test, ui | suggestions on the page | another step is opened and Verify again | the suggestions and ticks are still there |
+| A15 | test, ui | a failed worked example | Verify opens | the table says what the example tests, what its words mean, and what to do |
 | A7 | test, ui | picked rewrites | the person uses them | the draft has the new checks, the tests run again, and Undo brings the old ones back |
 | A8 | test, ui | no AI connection | the person asks the agent | a plain message says why, and the checks stay as they are |
 | A9 | test, ui | a worked example whose input column is gone | Verify opens | it is in the box with the other old checks |
 
 ## Tests to write first
 - A1 to A6, A8 to A12: `tests/test_check_rewrite.py`
-- A1, A6 to A10: `web/src/pages/rewriteChecks.test.tsx`
+- A1, A6 to A10, A13, A14: `web/src/pages/rewriteChecks.test.tsx`
+- A15: `web/src/components/exampleDiff.test.tsx`
 
 ## Standards check
 - thin-front-ends: core picks the checks, asks the agent and judges the answers. The page only shows and picks.

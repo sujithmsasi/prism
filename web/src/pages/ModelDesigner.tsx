@@ -38,7 +38,7 @@ import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
 import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, type CheckChange, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, sameBuild, toSql, undoChecks, undoTitle, warningTitle, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
-import { OutOfDateChecks } from "./OutOfDateChecks";
+import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
 import { ModelFlow, SqlVisual } from "./SqlVisual";
 
@@ -473,7 +473,7 @@ function AgentPanel({ domain, spec, onApply }: { domain: string; spec: ModelSpec
 
 const TEST_TONE: Record<string, "good" | "bad" | "warn" | "muted"> = { passed: "good", failed: "bad", warned: "warn", error: "bad" };
 
-function TestsList({ tests, onRemove }: { tests: ModelTestResult[]; onRemove: (tests: ModelTestResult[]) => void }) {
+function TestsList({ tests, onRemove, busy }: { tests: ModelTestResult[]; onRemove: (tests: ModelTestResult[]) => void; busy: boolean }) {
   return (
     <ul className="divide-y rounded-lg border">
       {tests.map((t) => {
@@ -485,11 +485,11 @@ function TestsList({ tests, onRemove }: { tests: ModelTestResult[]; onRemove: (t
               <Mono>{t.name}</Mono>
               {t.rule && <Mono className="truncate text-xs text-muted-foreground">{t.rule}</Mono>}
               {t.kind !== "generated" && t.status !== "passed" && (
-                <Button size="icon" variant="ghost" className="ml-auto shrink-0" onClick={() => onRemove([t])} aria-label={`Remove check ${t.name}`} title="Remove this check"><Trash2 /></Button>
+                <Button size="icon" variant="ghost" className="ml-auto shrink-0" disabled={busy} onClick={() => onRemove([t])} aria-label={`Remove check ${t.name}`} title="Remove this check"><Trash2 /></Button>
               )}
             </div>
             <div className="mt-0.5 text-xs text-muted-foreground">{t.message}</div>
-            {t.compare && t.compare.length > 0 ? <div className="mt-1.5"><ExampleDiff name={t.name} compare={t.compare} tested={t.tested_columns} total={t.compare_rows} /></div> : t.samples.length > 0 && t.status !== "passed" && (
+            {t.compare && t.compare.length > 0 ? <div className="mt-1.5"><ExampleDiff name={t.name} compare={t.compare} tested={t.tested_columns} total={t.compare_rows} about={t.description} /></div> : t.samples.length > 0 && t.status !== "passed" && (
               <pre className="mt-1 max-h-32 overflow-auto rounded bg-card p-2 font-mono text-[11px]">{t.samples.map((s) => JSON.stringify(s)).join("\n")}</pre>
             )}
           </li>
@@ -666,6 +666,8 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const [earlier, setEarlier] = useState<ModelSpec | null>(null); // what a suggestion, the agent or a switch replaced (D197)
   const [modal, setModal] = useState<"data" | "sql" | "table" | null>(null);
   const [undo, setUndo] = useState<CheckChange[]>([]); // removed and rewritten checks, until the next save
+  const rewrites = useCheckRewrites(domain);
+  const busy = rewrites.ask.isPending; // the agent rewrites checks: nothing may change the model until it is done
   const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const [testValues, setTestValues] = useState<Record<string, string>>({});
 
@@ -807,7 +809,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const undoable = undoTitle(undo);
   const undoBox = undoable && (
     <Callout tone="info" icon={<History />} title={undoable} action={
-      <Button size="sm" variant="outline" onClick={() => { setSpec(undoChecks(spec, undo)); setUndo([]); }}><Undo2 /> Undo</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => { setSpec(undoChecks(spec, undo)); setUndo([]); }}><Undo2 /> Undo</Button>
     }>
       Press Save draft to keep this change.
     </Callout>
@@ -860,7 +862,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 </a>
               </Button>
             )}
-            <Button variant="outline" onClick={saveNow} disabled={save.isPending || !validName || !spec.inputs.length}>
+            <Button variant="outline" onClick={saveNow} disabled={busy || save.isPending || !validName || !spec.inputs.length}>
               <Save /> {save.isPending ? "Saving…" : "Save draft"}
             </Button>
           </>
@@ -868,7 +870,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       />
       {!isNew && <AssetLock domain={domain} kind="model" name={model} />}
       {!isNew && <OpenRequestBanner domain={domain} model={spec.model} />}
-      <Stepper current={step} reachable={reachable} onGo={setStep} />
+      <Stepper current={step} reachable={(i) => !busy && reachable(i)} onGo={setStep} />
       {isNew && startPrompt && step < 2 && (
         <Callout tone="info" icon={<Sparkles />} title="The agent will draft this model from your words">
           <span className="italic">“{startPrompt}”</span> Name the model and pick its inputs; in Build the agent drafts the requirements,
@@ -1010,17 +1012,17 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
           }
           actions={
             <div className="flex items-center gap-2">
-              <EngineSelect engines={engineList} value={chosenEngine} onChange={setEngine} disabled={runPreview.isPending} />
+              <EngineSelect engines={engineList} value={chosenEngine} onChange={setEngine} disabled={busy || runPreview.isPending} />
               {liveLog && !liveLog.open && (
                 <Button size="sm" variant="ghost" onClick={() => setLiveLog({ ...liveLog, open: true })}><FileText /> Log</Button>
               )}
-              <Button size="sm" onClick={() => runPreview.mutate(spec)} disabled={runPreview.isPending || !spec.inputs.length}>
+              <Button size="sm" onClick={() => runPreview.mutate(spec)} disabled={busy || runPreview.isPending || !spec.inputs.length}>
                 <FlaskConical /> {runPreview.isPending ? (spark ? "Running on Spark…" : "Running…") : "Run tests again"}
               </Button>
             </div>
           }
         >
-          <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+          <fieldset disabled={busy} className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
             <div>
               <Label>Key (columns that identify a row)</Label>
               <Input
@@ -1036,7 +1038,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               <Label>Business rules: checks every output row must pass. Warn only lets the run go on.</Label>
               <div className="mt-1"><RulesEditor spec={spec} setSpec={setSpec} /></div>
             </div>
-          </div>
+          </fieldset>
           {!preview?.ok && undoBox}
           <ErrorState error={runPreview.error} />
           {runPreview.isPending && !preview && <p className="text-sm text-muted-foreground">Running the model on the test data…</p>}
@@ -1065,9 +1067,9 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                   {w.message}
                 </Callout>
               ))}
-              <OutOfDateChecks domain={domain} spec={spec} checks={oldChecks} params={testValues} requestHref={isNew ? null : href.requests(domain, { model: spec.model })} onRemove={remove} onChange={change} />
+              <OutOfDateChecks rewrites={rewrites} spec={spec} checks={oldChecks} params={testValues} requestHref={isNew ? null : href.requests(domain, { model: spec.model })} onRemove={remove} onChange={change} />
               {undoBox}
-              <TestsList tests={tests} onRemove={remove} />
+              <TestsList tests={tests} onRemove={remove} busy={busy} />
             </div>
           )}
         </Step>
@@ -1103,7 +1105,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             </Callout>
           )}
           <div className="flex flex-wrap items-center gap-2 border-t pt-4">
-            <Button variant="outline" onClick={saveNow} disabled={save.isPending || !validName || !spec.inputs.length}>
+            <Button variant="outline" onClick={saveNow} disabled={busy || save.isPending || !validName || !spec.inputs.length}>
               <Save /> Save draft
             </Button>
             <Button variant="outline" onClick={() => publish.mutate()} disabled={isNew || dirty || status !== "draft" || publish.isPending || !!detail.data?.publish_blocked} title={detail.data?.publish_blocked ?? undefined}>
@@ -1159,11 +1161,11 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       )}
 
       <div className="flex items-center justify-between">
-        <Button variant="outline" onClick={() => setStep(step - 1)} disabled={step === 0}>
+        <Button variant="outline" onClick={() => setStep(step - 1)} disabled={busy || step === 0}>
           <ArrowLeft /> Back
         </Button>
         {step < WIZARD_STEPS.length - 1 && (
-          <Button onClick={() => setStep(step + 1)} disabled={!ready[step]}>
+          <Button onClick={() => setStep(step + 1)} disabled={busy || !ready[step]}>
             Next: {WIZARD_STEPS[step + 1].title} <ArrowRight />
           </Button>
         )}

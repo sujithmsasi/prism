@@ -19,15 +19,21 @@ const RESULT: Record<string, { tone: "good" | "warn" | "bad"; said: string }> = 
 };
 const id = (i: { kind: string; name: string }) => `${i.kind} ${i.name}`;
 
-export function OutOfDateChecks({ domain, spec, checks, params, requestHref, onRemove, onChange }: {
-  domain: string; spec: ModelSpec; checks: ModelTestResult[]; params: Record<string, string>; requestHref: string | null;
-  onRemove: (tests: ModelTestResult[]) => void; onChange: (spec: ModelSpec, change: CheckChange) => void;
-}) {
+/** The question to the agent and its answer. The model page holds it, so that the answer stays when another step opens, and
+ *  so that the page can lock what changes the model while the agent works. */
+export function useCheckRewrites(domain: string) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const ask = useMutation({
-    mutationFn: () => api.rewriteChecks(domain, spec, params),
+    mutationFn: ({ spec, params }: { spec: ModelSpec; params: Record<string, string> }) => api.rewriteChecks(domain, spec, params),
     onSuccess: (r) => setPicked(new Set(r.items.filter((i) => i.pick).map(id))),
   });
+  return { ask, picked, setPicked };
+}
+
+export function OutOfDateChecks({ rewrites: { ask, picked, setPicked }, spec, checks, params, requestHref, onRemove, onChange }: {
+  rewrites: ReturnType<typeof useCheckRewrites>; spec: ModelSpec; checks: ModelTestResult[]; params: Record<string, string>; requestHref: string | null;
+  onRemove: (tests: ModelTestResult[]) => void; onChange: (spec: ModelSpec, change: CheckChange) => void;
+}) {
   // A check that was used, removed or changed by hand since the agent read it is no longer on offer.
   const items = stillOld(spec, ask.data?.items ?? []);
   const chosen = items.filter((i) => picked.has(id(i)));
@@ -46,11 +52,12 @@ export function OutOfDateChecks({ domain, spec, checks, params, requestHref, onR
           </ul>
           <p>Do you still need these columns? Then keep {one ? "the check" : "the checks"} and {requestHref ? <><a href={requestHref} className="underline">start a request</a>, so that the agent adds the columns to your SQL</> : "add the columns in Build"}.</p>
           <div className="mt-2 flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => ask.mutate()} disabled={ask.isPending}>
+            <Button size="sm" onClick={() => ask.mutate({ spec, params })} disabled={ask.isPending}>
               <Sparkles /> {ask.isPending ? "The agent is working. This can take a minute…" : one ? "Ask the agent to rewrite it" : "Ask the agent to rewrite them"}
             </Button>
-            <Button size="sm" variant="outline" onClick={() => onRemove(checks)}><Trash2 /> {one ? "Remove this check" : `Remove these ${checks.length} checks`}</Button>
+            <Button size="sm" variant="outline" onClick={() => onRemove(checks)} disabled={ask.isPending}><Trash2 /> {one ? "Remove this check" : `Remove these ${checks.length} checks`}</Button>
           </div>
+          {ask.isPending && <p className="mt-2" role="status">You cannot change this model until the agent is done.</p>}
         </Callout>
       )}
       <ErrorState error={ask.error} />

@@ -1913,6 +1913,8 @@ export interface ModelTestResult {
   failed_rows: number;
   message: string;
   rule?: string;
+  /** What a worked example tests, in words. */
+  description?: string | null;
   samples: Record<string, unknown>[];
   /** Columns the check uses and the table does not have (D201). */
   missing_columns?: string[];

@@ -118,7 +118,7 @@ describe("old checks the agent rewrites", () => {
     let answer!: (a: CheckRewrites) => void;
     let fail!: (e: Error) => void;
     await openVerify(new Promise((ok, no) => { answer = ok; fail = no; }));
-    const names = ["Remove these 4 checks", "Remove check net", "Save draft", "Run tests again", "Business rule", /^Back/, /^Next/, /^1Target|^.?Target/];
+    const names = ["Remove these 4 checks", "Remove check net", "Save draft", "Run tests again", "Business rule", /^Back/, /^Next/, /^Target/];
     const off = () => names.map((name) => (screen.getByRole("button", { name }).closest("fieldset:disabled, button:disabled") !== null));
     await screen.findByText("You cannot change this model until the agent is done.");
     expect(off()).toEqual(names.map(() => true));
