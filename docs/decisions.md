@@ -1462,6 +1462,14 @@ Why: an expected row has a few columns and an output row has all of them, so the
 Reverses: D173 (only how a failing example is shown).
 Revisit if: the rows under a failed rule need the same (only the columns the rule uses).
 
+## D205. A change file from before a delete does not bring the key back
+- A deleted key has no current version, so an older insert or update looked like a new key. Now the sequence of the delete is used, as the sequence of the current version is (D61): a change at or below it is skipped. Both engines do this.
+- The 1:1 base table keeps no deleted rows. So base leaves out every change that is older than the last one the datalake knows for that key. An older file loaded again also no longer puts old values back in base.
+- A key that is made again after its delete has a higher sequence, so it loads as before.
+- Rows with no sequence (an AWS DMS full load) still load like a file, as before (D98).
+Why: loading one older change file again, or a late change, brought back rows that the source had deleted, and no check of the load could see it.
+Revisit if: a change tool starts its sequence again from a low number. Then every change after that is skipped, and the table needs a new full load.
+
 ## Open
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE

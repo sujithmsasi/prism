@@ -424,9 +424,10 @@ class LocalIcebergEngine(TableSchemas):
         versions and the version they replace is closed (record_expiration_date = the new version's
         record_effective_date, latest_row_indicator N); a row equal to the current version is skipped, so
         reprocessing adds nothing. A delete (op_type D) closes the current version and is kept as a closed
-        version itself (the tombstone). CDC changes apply in sequence order and a change at or below the current
-        version's sequence is skipped; before-images are skipped. A full-file object closes the current version
-        of every key missing from the file. Append: every row is written."""
+        version itself (the tombstone). CDC changes apply in sequence order and a change at or below the sequence of
+        the current version, or of the delete when the key has none, is skipped; before-images are skipped. A
+        full-file object closes the current version of every key missing from the file. Append: every row is
+        written."""
         if spec.datalake.history == "append":
             self.append_datalake(spec, rows)
             return MergeResult(inserted=len(rows), updated=0, skipped=0)
@@ -445,6 +446,8 @@ class LocalIcebergEngine(TableSchemas):
         elif changes:
             found = tbl.scan(row_filter=And(In("key_hash", list(changes)), self._current_filter())).to_arrow()
             current = {e["key_hash"]: e for e in found.to_pylist()}
+
+        gone = self._last_sequences(spec, [k for k in changes if k not in current], deletes=True) if seq else {}
 
         inserted = updated = deleted = 0
         closed: list[dict[str, Any]] = []
@@ -465,8 +468,8 @@ class LocalIcebergEngine(TableSchemas):
                 if r.get(op) == OP_BEFORE_IMAGE:
                     skipped += 1
                     continue
-                if seq and state is not None and state.get(seq) is not None and r.get(seq) is not None \
-                        and r[seq] <= state[seq]:
+                known = (state.get(seq) if state is not None else gone.get(k)) if seq else None
+                if known is not None and r.get(seq) is not None and r[seq] <= known:
                     skipped += 1  # already applied (reprocess) or out of order
                     continue
                 eff = self.effective_time(spec, r, now)
@@ -599,12 +602,30 @@ class LocalIcebergEngine(TableSchemas):
             incoming[k] = {**r, "key_hash": k}
         return incoming, skipped
 
+    def _last_sequences(self, spec: ObjectSpec, keys: list[str], deletes: bool = False) -> dict[str, Any]:
+        """The highest change sequence the datalake has for each of these keys, or that of its deletes only (D205)."""
+        if not keys:
+            return {}
+        seq, wanted = spec.source.sequence_column, In("key_hash", keys)
+        if deletes:
+            wanted = And(wanted, EqualTo(self.settings.col("op_type"), OP_DELETE))
+        found = self.table(spec, "datalake").scan(row_filter=wanted, selected_fields=("key_hash", seq)).to_arrow()
+        last: dict[str, Any] = {}
+        for k, value in zip(found["key_hash"].to_pylist(), found[seq].to_pylist()):
+            if value is not None and (last.get(k) is None or value > last[k]):
+                last[k] = value
+        return last
+
     def _base_rows(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """CDC rows in sequence order without before-images, so the last change per key wins in base."""
+        """CDC rows in sequence order without before-images, so the last change per key wins in base. A change older
+        than the last one the datalake knows is left out: base keeps no trace of a deleted key (D205)."""
         if spec.source.connector != "cdc":
             return rows
         seq, op = spec.source.sequence_column, self.settings.col("op_type")
         kept = [r for r in rows if r.get(op) != OP_BEFORE_IMAGE]
+        keys = [key_hash(spec, r) for r in kept]
+        last = self._last_sequences(spec, sorted(set(keys)))
+        kept = [r for k, r in zip(keys, kept) if r.get(seq) is None or last.get(k) is None or r[seq] >= last[k]]
         return sorted(kept, key=lambda r: (r.get(seq) is None, r.get(seq)))
 
     @staticmethod

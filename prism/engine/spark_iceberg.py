@@ -1162,10 +1162,11 @@ class SparkIcebergEngine(TableSchemas):
         """One snapshot into the SCD2 datalake with a single MERGE INTO.
 
         Per key, changes are ordered (CDC: by sequence; files: by row). Before-images and CDC changes at or below
-        the current version's sequence are skipped. A change equal to the state before it (same record hash, or
-        a delete when there is nothing to delete) is skipped. Every remaining change is a version, valid until
-        the next one's effective date (lead); the last is current unless it is a delete (tombstone, effective =
-        expiration). The current version of every touched key is closed at the first change's effective date.
+        the sequence of the current version, or of the delete when the key has none, are skipped. A change equal to
+        the state before it (same record hash, or a delete when there is nothing to delete) is skipped. Every
+        remaining change is a version, valid until the next one's effective date (lead); the last is current unless
+        it is a delete (tombstone, effective = expiration). The current version of every touched key is closed at the
+        first change's effective date.
         A full snapshot also closes keys it no longer has."""
         from pyspark.sql import Window
         from pyspark.sql import functions as F
@@ -1205,9 +1206,9 @@ class SparkIcebergEngine(TableSchemas):
         state = current.select(*state_cols)
         j = src.join(state, "key_hash", "left").withColumn("_has_cur", F.coalesce(F.col("_has_cur"), F.lit(False)))
         if seq:
-            stale = F.col("_has_cur") & F.col("_cur_seq").isNotNull() & F.col(seq).isNotNull() & \
-                (F.col(seq) <= F.col("_cur_seq"))
-            j = j.where(~F.coalesce(stale, F.lit(False)))
+            j = j.join(self._last_sequences(spec, all_keys, deletes=True), "key_hash", "left")
+            known = F.when(F.col("_has_cur"), F.col("_cur_seq")).otherwise(F.col("_last_seq"))
+            j = j.where(~F.coalesce(F.col(seq) <= known, F.lit(False))).drop("_last_seq")
 
         eff = self._effective(spec, now)
         j = j.withColumn("_eff", eff)
@@ -1316,16 +1317,31 @@ class SparkIcebergEngine(TableSchemas):
         return self.spark.table(self.ident(spec, "staging")).where(F.col(bid) == batch_id) \
             .withColumn("key_hash", self._key_hash(spec))
 
+    def _last_sequences(self, spec: ObjectSpec, keys, deletes: bool = False):
+        """key_hash and _last_seq: the highest change sequence the datalake has for each of these keys, or that of its
+        deletes only (D205)."""
+        from pyspark.sql import functions as F
+
+        rows = self.spark.table(self.ident(spec, "datalake"))
+        if deletes:
+            rows = rows.where(F.col(self.settings.col("op_type")) == OP_DELETE)
+        return (rows.select("key_hash", spec.source.sequence_column).join(keys, "key_hash", "left_semi")
+                .groupBy("key_hash").agg(F.max(spec.source.sequence_column).alias("_last_seq")))
+
     def _incoming(self, spec: ObjectSpec, src):
         """Last change per key (CDC: by sequence, before-images out; files: by row), and the rows skipped as
-        exact repeats of a key in the batch."""
+        exact repeats of a key in the batch. A CDC change older than the last one the datalake knows is left out: base
+        keeps no trace of a deleted key (D205)."""
         from pyspark.sql import Window
         from pyspark.sql import functions as F
 
         rh, op = self.settings.col("record_hash"), self.settings.col("op_type")
         cdc = spec.source.connector == "cdc"
         if cdc:
-            src = src.where(F.coalesce(F.col(op), F.lit("")) != OP_BEFORE_IMAGE)
+            src = src.where(F.coalesce(F.col(op), F.lit("")) != OP_BEFORE_IMAGE) \
+                .join(self._last_sequences(spec, src.select("key_hash").distinct()), "key_hash", "left")
+            older = F.col(spec.source.sequence_column) < F.col("_last_seq")
+            src = src.where(~F.coalesce(older, F.lit(False))).drop("_last_seq")
         order = F.col(spec.source.sequence_column) if cdc else F.col(ROW_NUMBER)
         w = Window.partitionBy("key_hash").orderBy(order)
         dups = 0
