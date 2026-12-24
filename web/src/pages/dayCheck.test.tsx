@@ -40,11 +40,12 @@ function page(tables: DayCheckTable[]): DayCheck {
   };
 }
 
-function open(after: DayCheckTable[] = TABLES) {
+function open(after: DayCheckTable[] = TABLES, wait: Promise<void> = Promise.resolve()) {
   const calls: { url: string; body: unknown }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const post = init?.method === "POST";
     calls.push({ url: String(input), body: post ? JSON.parse(String(init?.body)) : null });
+    if (post) await wait;
     return new Response(JSON.stringify(page(post ? after : TABLES)), { status: 200 });
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -85,12 +86,17 @@ describe("end of day check page", () => {
   });
 
   it("checks all tables, or one, for the day on the page (A8)", async () => {
-    const calls = open([table({ name: "refund" }), ...TABLES.slice(1)]);
+    let done = () => {};
+    const calls = open([table({ name: "refund" }), ...TABLES.slice(1)], new Promise<void>((r) => (done = r)));
     fireEvent.click(await screen.findByRole("button", { name: "Check refund" }));
+    const posted = () => calls.filter((c) => c.body).at(-1);
+    const day = () => screen.getByLabelText("Business date") as HTMLInputElement;
+    await waitFor(() => expect(day().disabled).toBe(true)); // the answer is for this day
+    done();
     await waitFor(() => expect(within(screen.getByRole("link", { name: "refund" }).closest("tr") as HTMLElement).getByText("Same")).toBeTruthy());
-    expect(calls.at(-1)).toEqual({ url: "/api/domains/fin/day-check", body: { business_date: "2026-12-23", tables: ["refund"] } });
+    expect(posted()).toEqual({ url: "/api/domains/fin/day-check", body: { business_date: "2026-12-23", tables: ["refund"] } });
     fireEvent.click(screen.getByRole("button", { name: "Check now" }));
-    await waitFor(() => expect(calls.at(-1)?.body).toEqual({ business_date: "2026-12-23", tables: null }));
+    await waitFor(() => expect(posted()?.body).toEqual({ business_date: "2026-12-23", tables: null }));
   });
 
   it("has its own address", () => {

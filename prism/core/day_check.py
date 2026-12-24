@@ -14,6 +14,7 @@ import csv
 import io
 import json
 import logging
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -33,6 +34,7 @@ from prism.core.types import ParseError, parse_type, parse_value
 
 CONTRACT = "prism-day-check/v1"
 SAME, DIFFERENT, BEHIND, SOURCE_MOVED, NOT_CHECKED = "same", "different", "behind", "source_moved", "not_checked"
+_log = logging.getLogger("prism")
 WORDS = {SAME: "Same", DIFFERENT: "Different", BEHIND: "Behind", SOURCE_MOVED: "Source moved", NOT_CHECKED: "Not checked"}
 MAX_GROUPS = 200  # one total for each value of a column, up to this many values
 MAX_ROWS = 1_000_000  # landed rows read again, or keys compared one by one
@@ -69,55 +71,89 @@ class _Plan:
     totals: list[str]
     by: str | None
     notes: list[str] = field(default_factory=list)
+    names: dict[str, str] = field(default_factory=dict)  # how each value of `by` is written, for both sides
+
+    def note(self, text: str) -> None:
+        if text not in self.notes:
+            self.notes.append(text)
 
 
 # One object -------------------------------------------------------------------------------------------------------
 
-def check_object(settings: Settings, spec: ObjectSpec, day: date, engine: str | None = None,
-                 runs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def check_object(settings: Settings, spec: ObjectSpec, day: date, engine: str | None = None) -> dict[str, Any]:
     """Check one datalake table for a business date. Without an engine, the one of its last load is used."""
-    runs = sorted(catalog.runs_for(settings, spec, runs), key=lambda r: r.get("started", ""))
-    loads = [r for r in runs if "datalake" in (r.get("rows") or {})]
-    if engine is None and loads:
-        engine = next((k for k, v in catalog.ENGINE_NAMES.items() if v == loads[-1].get("engine")), None)
-    engine = catalog.resolve_engine(settings, engine)
-    here = (catalog.ENGINE_NAMES[engine], "", None)  # a database with no changed rows records no engine
-    runs = [r for r in runs if r.get("engine") in here]
     out = {"kind": "object", "layer": "datalake", "name": spec.object, "table": spec.table_name,
-           "system": spec.source.system, "business_date": day.isoformat(), "engine": engine, "word": NOT_CHECKED,
+           "system": spec.source.system, "business_date": day.isoformat(), "engine": None, "word": NOT_CHECKED,
            "reason": "", "moved": 0, "keys": None, "lines": []}
     try:
-        found = _checked(settings, spec, day, engine, runs)
+        now = _now(settings, spec, engine)
+        out["engine"] = now.lake.engine
+        found = _checked(settings, spec, day, now)
     except CannotCheck as exc:
         found = {"reason": str(exc)}
-    except Exception as exc:  # noqa: BLE001 - one table must not stop the check of the others
-        logging.getLogger("prism").exception("day check of %s.%s", spec.domain, spec.object)
-        found = {"reason": f"PRISM could not finish this check: {_safe(exc)}"}
+    except Exception:  # noqa: BLE001 - one table must not stop the check of the others
+        # The message can hold a value of a row, or the name of a server, so it stays in the log.
+        _log.exception("day check of %s.%s", spec.domain, spec.object)
+        found = {"reason": "PRISM could not finish this check. See App logs for the error."}
     return {**out, **found}
 
 
-def _checked(settings: Settings, spec: ObjectSpec, day: date, engine: str, runs: list[dict[str, Any]]) -> dict[str, Any]:
+@dataclass
+class _Now:
+    """The runs, the table and the place an extract reached, all of one moment."""
+
+    runs: list[dict[str, Any]]
+    lake: "_Lake"
+    watermark: Any
+
+
+def _now(settings: Settings, spec: ObjectSpec, engine: str | None) -> _Now:
+    """Wait for a load that is running, then note what is there. The check reads that state of the table, so it needs no
+    lock while it reads, and a load that starts later changes nothing."""
+    with catalog._run_lock:  # noqa: SLF001 - a load holds it from its first step to the record of its run
+        runs = sorted(catalog.runs_for(settings, spec), key=lambda r: r.get("started", ""))
+        loads = [r for r in runs if _loaded(r)]
+        if engine is None and loads:
+            engine = next((k for k, v in catalog.ENGINE_NAMES.items() if v == loads[-1].get("engine")), None)
+        engine = catalog.resolve_engine(settings, engine)
+        here = (catalog.ENGINE_NAMES[engine], "", None)  # a database with no changed rows records no engine
+        since = jdbc_source.watermark(settings, spec) if spec.source.connector == "jdbc" else None
+        return _Now([r for r in runs if r.get("engine") in here], _Lake(settings, spec, engine), since)
+
+
+def _loaded(run: dict[str, Any]) -> bool:
+    """The rows of this run are in the datalake, also when a later step of it failed."""
+    return "datalake" in (run.get("rows") or {})
+
+
+def _checked(settings: Settings, spec: ObjectSpec, day: date, now: _Now) -> dict[str, Any]:
     connector, system = spec.source.connector, spec.source.system
     if connector not in ("jdbc", "file_csv", "cdc"):
         raise CannotCheck("PRISM cannot compare this kind of source with the datalake yet.")
     if system in ((settings.day_check or {}).get("skip_sources") or []):
         raise CannotCheck(f"Checks on {system} are turned off in the config (day_check.skip_sources).")
-    lake = _Lake(settings, spec, engine)
-    if not lake.exists():
+    if now.lake.table is None:
         raise CannotCheck("This table has no load yet. Run it, then check.")
-    plan = _plan(settings, spec)
     side = _database if connector == "jdbc" else _files
-    return side(settings, spec, day, runs, lake, plan)
+    return side(settings, spec, day, now, _plan(settings, spec))
 
 
 def _plan(settings: Settings, spec: ObjectSpec) -> _Plan:
     if spec.day_check is None:
         return _Plan([], None)
-    by, notes = spec.day_check.by, []
-    if by and _action(settings, spec, by) != "keep":
-        notes.append(f"{by} holds sensitive values, so there is one total for all rows.")
-        by = None
-    return _Plan(list(spec.day_check.totals), by, notes)
+    plan = _Plan(list(spec.day_check.totals), spec.day_check.by)
+    for column in spec.day_check.totals:
+        action = _action(settings, spec, column)
+        if action == "hide":
+            plan.totals.remove(column)
+            plan.note(f"{column} holds sensitive values, so its total is not shown.")
+        elif action == "mask" and plan.by:  # a group can be a single row, and its total is then the value itself
+            plan.by = None
+            plan.note(f"{column} holds sensitive values, so there is one total for all rows.")
+    if plan.by and _action(settings, spec, plan.by) != "keep":
+        plan.note(f"{plan.by} holds sensitive values, so there is one total for all rows.")
+        plan.by = None
+    return plan
 
 
 def _action(settings: Settings, spec: ObjectSpec, column: str) -> str:
@@ -127,18 +163,13 @@ def _action(settings: Settings, spec: ObjectSpec, column: str) -> str:
     return "keep" if label is None else scheme.action(label)
 
 
-def _safe(exc: Exception) -> str:
-    text = (str(exc).strip() or type(exc).__name__).splitlines()[0]
-    return sensitive_data.redact_text(text)[0]
-
-
 # Comparing --------------------------------------------------------------------------------------------------------
 
 def _compared(source: Numbers, target: Numbers, plan: _Plan) -> tuple[Numbers, Numbers]:
     """Both sides with the same split. Too many values on one side give one total on both."""
     split = [side for side in (source, target) for g in side.sums.values() if None not in g]
     if plan.by and (len(split) < 2 * len(plan.totals) or any(len(g) > MAX_GROUPS for s in split for g in s.sums.values())):
-        plan.notes.append(f"{plan.by} has more than {MAX_GROUPS:,} value{'s' if MAX_GROUPS > 1 else ''}, so there is one "
+        plan.note(f"{plan.by} has more than {MAX_GROUPS:,} value{'s' if MAX_GROUPS > 1 else ''}, so there is one "
                           "total for all rows.")
         plan.by = None
         return source.one_total(), target.one_total()
@@ -168,8 +199,10 @@ def _all_same(lines: list[dict[str, Any]]) -> bool:
     return all(ln["word"] == SAME for ln in lines)
 
 
-def _group(spec: ObjectSpec, by: str | None, value: Any) -> str | None:
-    """The text of a group, the same for a database value and a datalake value."""
+def _group(spec: ObjectSpec, plan: _Plan, value: Any) -> str | None:
+    """The text of a group, the same for a database value and a datalake value. Many databases see eur, EUR and accents
+    as one value, so these are one group on both sides."""
+    by = plan.by
     if by is None:
         return None
     from prism.connectors.jdbc.extract import to_text
@@ -178,7 +211,10 @@ def _group(spec: ObjectSpec, by: str | None, value: Any) -> str | None:
         value = parse_value(to_text(value), spec.column(by).type)
     except ParseError:
         value = str(value)
-    return BLANK if value is None else str(value)
+    if value is None:
+        return BLANK
+    plain = "".join(c for c in unicodedata.normalize("NFKD", str(value).casefold()) if not unicodedata.combining(c))
+    return plan.names.setdefault(plain, str(value))
 
 
 def _keys(settings: Settings, spec: ObjectSpec, only_source: list[tuple], only_target: list[tuple], more_source: int = 0,
@@ -224,36 +260,31 @@ class _Lake:
         # Spark and Python write a time or a yes/no value differently, so such a key is worked out here again.
         self.rehash = any(parse_type(spec.column(k).type)[0] in ("timestamp", "boolean") for k in spec.key)
 
-    def _reader(self):
         from prism.core.query import _Reader  # imports the engines, which the spec pages do not need
 
-        return _Reader(self.settings, self.engine)
-
-    def exists(self) -> bool:
-        with self._reader() as reader:
-            tbl = reader.table("datalake", self.spec.table_name)
-            return tbl is not None and tbl.current_snapshot() is not None
+        with _Reader(settings, engine) as reader:
+            tbl = reader.table("datalake", spec.table_name)
+        self.table = tbl if tbl is not None and tbl.current_snapshot() is not None else None  # it stays as it is now
 
     def batches(self, columns: list[str], *, current: bool = True, only: Any = None) -> Iterator[dict[str, Any]]:
-        """The columns, by today's names, as Arrow arrays. `only` is one more filter: (column, op, value)."""
-        from pyiceberg.expressions import AlwaysTrue, And, EqualTo, In
+        """The columns, by today's names, as Arrow arrays. `only` is one more filter: a column and its value or values."""
+        from pyiceberg.expressions import AlwaysTrue, And, EqualTo, In, IsNull, Or
 
-        with self._reader() as reader:
-            tbl = reader.table("datalake", self.spec.table_name)
-            stored = {new: old for old, new in
-                      standard_columns.arranged(self.settings, "datalake", [f.name for f in tbl.schema().fields])}
-            missing = [c for c in columns if c not in stored]
-            if missing:
-                raise CannotCheck(f"The datalake table does not have {', '.join(missing)} yet. Load again, then check.")
-            where = AlwaysTrue()
-            if current:
-                where = EqualTo(stored[self.current], self.settings.scd2_flags["current"])
-            if only is not None:
-                name, value = only
-                where = And(where, In(stored[name], value) if isinstance(value, list) else EqualTo(stored[name], value))
-            fields = tuple(dict.fromkeys(stored[c] for c in columns))
-            for batch in tbl.scan(row_filter=where, selected_fields=fields).to_arrow_batch_reader():
-                yield {c: batch.column(batch.schema.get_field_index(stored[c])) for c in columns}
+        stored = {new: old for old, new in
+                  standard_columns.arranged(self.settings, "datalake", [f.name for f in self.table.schema().fields])}
+        missing = [c for c in columns if c not in stored]
+        if missing:
+            raise CannotCheck(f"The datalake table does not have {', '.join(missing)} yet. Load again, then check.")
+        where = AlwaysTrue()
+        if current and self.current in stored:  # without the flag, or with a blank one, a row is current for the loads
+            flag = stored[self.current]
+            where = Or(EqualTo(flag, self.settings.scd2_flags["current"]), IsNull(flag))
+        if only is not None:
+            name, value = only
+            where = And(where, In(stored[name], value) if isinstance(value, list) else EqualTo(stored[name], value))
+        fields = tuple(dict.fromkeys(stored[c] for c in columns))
+        for batch in self.table.scan(row_filter=where, selected_fields=fields).to_arrow_batch_reader():
+            yield {c: batch.column(batch.schema.get_field_index(stored[c])) for c in columns}
 
     def _hashes(self, batch: dict[str, Any]) -> pa.Array:
         if not self.rehash:
@@ -297,7 +328,7 @@ class _Lake:
             table = table.append_column("_by", table[plan.by])
             for row in table.group_by("_by").aggregate([(c, "sum") for c in plan.totals]).to_pylist():
                 for c in plan.totals:
-                    out.add(c, _group(self.spec, plan.by, row["_by"]), row[f"{c}_sum"] or Decimal(0))
+                    out.add(c, _group(self.spec, plan, row["_by"]), row[f"{c}_sum"] or Decimal(0))
         return out
 
     def hashes(self, among: Iterable[str] | None = None) -> set[str]:
@@ -334,15 +365,13 @@ class _Lake:
 
 # A database -------------------------------------------------------------------------------------------------------
 
-def _database(settings: Settings, spec: ObjectSpec, day: date, runs: list[dict[str, Any]], lake: _Lake,
-              plan: _Plan) -> dict[str, Any]:
+def _database(settings: Settings, spec: ObjectSpec, day: date, now: _Now, plan: _Plan) -> dict[str, Any]:
     from prism.connectors.jdbc.drivers import DbConnectionError
     from prism.connectors.jdbc.extract import connect
 
     if spec.datalake.history != "scd2":
         raise CannotCheck("This table keeps every row it ever loaded, so its rows cannot be compared with the source.")
-    ran = [r for r in runs if "datalake" in (r.get("rows") or {}) or r.get("status") == pipeline.SKIPPED]
-    last = max((r["etl_business_date"] for r in ran if r.get("etl_business_date")), default=None)
+    last = max((r["etl_business_date"] for r in now.runs if r.get("etl_business_date")), default=None)
     if last and last > day.isoformat():
         raise CannotCheck(f"This table was loaded for {last} after that day, and a database shows only its numbers of now. "
                           f"Check {last}.")
@@ -354,14 +383,25 @@ def _database(settings: Settings, spec: ObjectSpec, day: date, runs: list[dict[s
         raise CannotCheck(f"{spec.source.system} has no connection here. Add one on its Connection tab.")
     try:
         with connect(url, settings.root) as conn:
-            return _asked(settings, spec, _Database(conn, spec), lake, plan)
-    except (CannotCheck, ParseError):
-        raise
+            found = _asked(settings, spec, _Database(conn, spec), now, plan)
     except DbConnectionError as exc:
-        raise CannotCheck(f"The source did not answer: {_safe(exc)}") from exc
+        raise _no_answer(spec, exc) from exc
+    end = [r for r in now.runs if r.get("etl_business_date") == last][-1]
+    if not _loaded(end) and end.get("status") != pipeline.SKIPPED:
+        found["word"] = DIFFERENT
+        found["reason"] = f"The last extract of this day did not load. See Runs for the reason. {found['reason']}".strip()
+    return found
 
 
-def _asked(settings: Settings, spec: ObjectSpec, db: "_Database", lake: _Lake, plan: _Plan) -> dict[str, Any]:
+def _no_answer(spec: ObjectSpec, exc: Exception) -> CannotCheck:
+    """The driver's message can name a server, a folder or a user, so it goes to the log only."""
+    _log.warning("day check of %s.%s: the source did not answer: %s", spec.domain, spec.object, exc)
+    return CannotCheck(f"The source did not answer. Test the connection of {spec.source.system}, or see App logs for the "
+                       "error.")
+
+
+def _asked(settings: Settings, spec: ObjectSpec, db: "_Database", now: _Now, plan: _Plan) -> dict[str, Any]:
+    lake = now.lake
     source = db.numbers(plan)
     if source is None:  # too many values to split by
         source = db.numbers(_Plan(plan.totals, None))
@@ -370,8 +410,15 @@ def _asked(settings: Settings, spec: ObjectSpec, db: "_Database", lake: _Lake, p
     if _all_same(lines):
         return _result(SAME, lines, plan.notes)
 
-    since = jdbc_source.watermark(settings, spec) if spec.source.extract == "incremental" else None
-    moved = db.changed_after(since) if since is not None else set()
+    since = now.watermark if spec.source.extract == "incremental" else None
+    moved: set[str] = set()
+    try:
+        moved = db.changed_after(since) if since is not None else moved
+    except CannotCheck:
+        raise
+    except Exception:  # noqa: BLE001 - the numbers differ, so a person must see it
+        _log.warning("day check of %s.%s: the changed rows were not read", spec.domain, spec.object, exc_info=True)
+        plan.note("PRISM could not read which rows changed after the last load. See App logs for the error.")
     if moved:
         # Leave the rows that changed after the load out on both sides: what differs then is a real difference.
         before = db.numbers(plan, upto=since)
@@ -380,17 +427,21 @@ def _asked(settings: Settings, spec: ObjectSpec, db: "_Database", lake: _Lake, p
                                                  "Load again, then check.", *plan.notes], moved=len(moved))
     keys, twice = None, 0
     if source.rows != target.rows or moved:
-        if max(source.rows, target.rows) <= MAX_ROWS:
-            keys, twice = _database_keys(settings, spec, db, lake, moved, since if moved else None)
+        if max(source.rows, target.rows) > MAX_ROWS:
+            plan.note(f"There are more than {_rows(MAX_ROWS)}, so the keys were not compared one by one.")
         else:
-            plan.notes.append(f"There are more than {_rows(MAX_ROWS)}, so the keys were not compared one by one.")
+            try:
+                keys, twice = _database_keys(settings, spec, db, lake, moved, since if moved else None)
+            except Exception:  # noqa: BLE001 - the difference is found already, so it is still reported
+                _log.warning("day check of %s.%s: the keys were not read", spec.domain, spec.object, exc_info=True)
+                plan.note("The keys could not be read. See App logs for the error.")
     reasons = _key_reasons(keys)
     if twice:
         reasons.append(f"{_rows(twice)} in the source {'has' if twice == 1 else 'have'} a key that another row has too.")
     if moved:
         reasons.append(f"{_rows(len(moved))} also changed in the source after the last load.")
     if not reasons:
-        reasons.append("A total is not the same.")
+        reasons.append("The number of rows is not the same." if source.rows != target.rows else "A total is not the same.")
     if since is None:
         reasons.append("The source can have changed after the load. Load again, then check.")
     return _result(DIFFERENT, lines, [*reasons, *plan.notes], keys, len(moved))
@@ -427,13 +478,12 @@ class _Database:
         try:
             return call(*self.table, *args, **kw)
         except Exception as exc:  # noqa: BLE001 - every driver has its own errors
-            raise CannotCheck(f"The source did not answer: {_safe(exc)}") from exc
+            raise _no_answer(self.spec, exc) from exc
 
     def numbers(self, plan: _Plan, upto: Any = None) -> Numbers | None:
         """Count and totals of the table. None when `by` has more values than PRISM lists."""
-        whole = [c for c in plan.totals if parse_type(self.spec.column(c).type)[0] in ("int", "bigint")]
-        source = {c: self.spec.column(c).source for c in plan.totals}
-        rows = self._ask(self.conn.numbers, list(source.values()), whole=[source[c] for c in whole],
+        columns = [self.spec.column(c) for c in plan.totals]
+        rows = self._ask(self.conn.numbers, {c.source: parse_type(c.type)[2] or 0 for c in columns},
                          by=self.spec.column(plan.by).source if plan.by else None,
                          upto=(self.watermark, upto) if upto is not None else None, limit=MAX_GROUPS + 1)
         if plan.by and len(rows) > MAX_GROUPS:
@@ -442,18 +492,21 @@ class _Database:
         for group, count, *sums in rows:
             out.rows += int(count)
             for c, value in zip(plan.totals, sums):
-                out.add(c, _group(self.spec, plan.by, group), Decimal(str(value)) if value is not None else Decimal(0))
+                out.add(c, _group(self.spec, plan, group), Decimal(str(value)) if value is not None else Decimal(0))
         return out
 
     def keys(self, after: Any = None, upto: Any = None) -> Iterator[tuple[str, tuple]]:
         from prism.connectors.jdbc.extract import to_text
 
         columns = [self.spec.column(k) for k in self.spec.key]
+        zones = [self.spec.column(c.time_zone_from).source if c.time_zone_from else None for c in columns]
+        asked = list(dict.fromkeys([*(c.source for c in columns), *(z for z in zones if z)]))
         where = {"after": (self.watermark, after)} if after is not None else {}
         if upto is not None:
             where["upto"] = (self.watermark, upto)
-        for row in self._ask(self.conn.keys, [c.source for c in columns], **where):
-            key = tuple(parse_value(to_text(v), c.type) for v, c in zip(row, columns))
+        for values in self.conn.keys(*self.table, asked, **where):
+            row = dict(zip(asked, map(to_text, values)))
+            key = tuple(_typed(row[c.source], c.type, (row[z].strip() or None) if z else None) for c, z in zip(columns, zones))
             yield key_hash(self.spec, dict(zip(self.spec.key, key))), key
 
     def changed_after(self, since: Any) -> set[str]:
@@ -466,21 +519,33 @@ class _Database:
         return out
 
 
+def _typed(text: str, type_name: str, zone: str | None) -> Any:
+    """A key value as the load types it. One that does not fit its type stays text: no datalake row has that key."""
+    try:
+        return parse_value(text, type_name, zone)
+    except ParseError:
+        return text
+
+
 # Files and change files ------------------------------------------------------------------------------------------
 
-def _files(settings: Settings, spec: ObjectSpec, day: date, runs: list[dict[str, Any]], lake: _Lake,
-           plan: _Plan) -> dict[str, Any]:
+def _files(settings: Settings, spec: ObjectSpec, day: date, now: _Now, plan: _Plan) -> dict[str, Any]:
     def file_of(run: dict[str, Any]) -> tuple[str, str]:
         return run["file"], run["batch_id"][-8:]  # the batch id ends with the start of the file's hash
 
-    today = day.isoformat()
-    loaded = [r for r in runs if "datalake" in (r.get("rows") or {})]
-    done = {file_of(r) for r in loaded}
-    stopped = list({file_of(r): r for r in runs if r.get("etl_business_date") == today and file_of(r) not in done
-                    and r.get("status") in (pipeline.SCHEMA_CHANGE, pipeline.TESTS_FAILED, pipeline.FAILED)}.values())
-    on_day = [r for r in loaded if r.get("etl_business_date") == today]
+    today, lake, runs = day.isoformat(), now.lake, now.runs
     full = spec.load_mode == "full_file"
+    loaded = [r for r in runs if _loaded(r)]
+    last_load = {r["file"]: r["started"] for r in loaded}  # a corrected file often comes with the same name
+    failed = {pipeline.SCHEMA_CHANGE, pipeline.TESTS_FAILED, pipeline.FAILED}
+    # An empty file of changes says that nothing changed. An empty full file says that the source has no rows.
+    failed |= {pipeline.EMPTY} if full else set()
+    stopped = list({r["file"]: r for r in runs if r.get("etl_business_date") == today and not _loaded(r)
+                    and r.get("status") in failed and last_load.get(r["file"], "") < r["started"]}.values())
+    on_day = [r for r in loaded if r.get("etl_business_date") == today]
     if not on_day and not stopped:
+        if any(r.get("etl_business_date") == today and r.get("status") == pipeline.EMPTY for r in runs):
+            raise CannotCheck(f"The files of {day} had no rows, so there is nothing to compare.")
         last = max((r["etl_business_date"] for r in loaded if r.get("etl_business_date")), default=None)
         raise CannotCheck(f"No new file was loaded for {day}." + (f" The last one was for {last}." if last else ""))
     if full and on_day and loaded[-1] is not on_day[-1]:
@@ -534,14 +599,13 @@ def _files(settings: Settings, spec: ObjectSpec, day: date, runs: list[dict[str,
 
 
 def _path(settings: Settings, spec: ObjectSpec, name: str, short_hash: str) -> Path:
+    """The landed file that a run loaded. A file with the same name can have replaced it, so its content must be the same."""
     from prism.connectors.file_csv import file_sha256
 
-    found = [p for p in catalog.landed_files(settings, spec) if p.name == name]
-    if len(found) > 1:  # the same name on two days
-        found = [p for p in found if file_sha256(p).startswith(short_hash)]
-    if not found:
-        raise CannotCheck(f"{name} is not in landing any more, so it cannot be read again.")
-    return found[-1]
+    for path in catalog.landed_files(settings, spec):
+        if path.name == name and file_sha256(path).startswith(short_hash):
+            return path
+    raise CannotCheck(f"The {name} that was loaded is not in landing any more, so it cannot be read again.")
 
 
 @dataclass
@@ -576,12 +640,12 @@ class _Landed:
         if self.order:
             rows = sorted(rows, key=lambda r: (r.get(self.order) is None, r.get(self.order)))
         for r in rows:
+            row = _Row(tuple(r.get(k) for k in self.spec.key), r.get(self.order) if self.order else None, r.get(op) == "D",
+                       _group(self.spec, self.plan, r.get(self.plan.by)) if self.plan.by else None,
+                       [Decimal(r[c]) if r.get(c) is not None else Decimal(0) for c in self.plan.totals], counts)
+            self._sum(self.all_rows, row)  # a table that keeps every row has the before-images too
             if r.get(op) == OP_BEFORE_IMAGE:
                 continue
-            row = _Row(tuple(r.get(k) for k in self.spec.key), r.get(self.order) if self.order else None, r.get(op) == "D",
-                       _group(self.spec, self.plan.by, r.get(self.plan.by)) if self.plan.by else None,
-                       [Decimal(r[c]) if r.get(c) is not None else Decimal(0) for c in self.plan.totals], counts)
-            self._sum(self.all_rows, row)
             h = key_hash(self.spec, r)
             old = self.last.get(h)
             if old is not None:
@@ -636,13 +700,25 @@ def check(settings: Settings, domain: str, business_date: date | None = None, on
     if unknown:
         raise catalog.NotFound(f"There is no table named {', '.join(unknown)} in {domain}.")
     day = business_date or datetime.now(timezone.utc).date()
-    runs, control = Ledger(settings.warehouse).runs(), RunControl(settings.warehouse)
+    engine = catalog.resolve_engine(settings, engine) if engine else None
+    control = RunControl(settings.warehouse)
     for spec in specs:
         if only and spec.object not in only:
             continue
-        result = check_object(settings, spec, day, engine, runs)
-        control.save_day_check(domain, {**result, "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        result = check_object(settings, spec, day, engine)
+        result["checked_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with catalog._run_lock:  # noqa: SLF001 - a rename or a delete takes it too
+            if _is_live(settings, spec):
+                control.save_day_check(domain, result)
     return view(settings, domain, day)
+
+
+def _is_live(settings: Settings, spec: ObjectSpec) -> bool:
+    """False when the object was renamed or deleted while its check ran."""
+    try:
+        return catalog.load_object(settings, spec.domain, spec.object).table_name == spec.table_name
+    except catalog.NotFound:
+        return False
 
 
 def suggested_date(settings: Settings, specs: list[ObjectSpec]) -> date:

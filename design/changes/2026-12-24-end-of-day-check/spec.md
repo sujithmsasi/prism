@@ -107,7 +107,7 @@ not load makes the table **Different**.
 - A count or a total on a big source table can read the whole table. So the check runs once a day, totals run only for the
   columns a person named, and a config setting (`day_check.skip_sources`) leaves out the source side of a system.
 - Keys can be sensitive. The list of keys follows the sensitive-data rules (D154): a column with a label is masked.
-- A line can be wrong itself. The page shows both SQL texts, so a person can see what was compared.
+- A line of a model can be wrong itself. In part 2 the page shows both SQL texts, so a person can see what was compared.
 - To undo: remove the block from a spec, or revert. No table is changed by the check.
 
 ## Not in this spec

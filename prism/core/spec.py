@@ -1004,6 +1004,8 @@ class ObjectSpec(_Model):
                 raise ValueError(f"day_check names an unknown column: {name}")
             if self.column(name).staging_only:
                 raise ValueError(f"column {name} must go to the datalake, because the end of day check reads it")
+        if by and parse_type(self.column(by).type)[0] == "timestamp":
+            raise ValueError(f"day_check.by cannot be a time: {by} has a new value on almost every row")
         for name in totals:
             if parse_type(self.column(name).type)[0] not in ("decimal", "int", "bigint"):
                 raise ValueError(f"day_check.totals: {name} must be a number column")

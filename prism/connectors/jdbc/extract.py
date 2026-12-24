@@ -17,8 +17,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterator
 
-from prism.connectors.jdbc.drivers import (ColumnInfo, DbConnectionError, Driver, TableInfo, limit_sql, split_url,
-                                          stream_cursor)
+from prism.connectors.jdbc.drivers import (ColumnInfo, DbConnectionError, Driver, TableInfo, exact_cursor, limit_sql,
+                                          split_url, stream_cursor)
 
 FETCH_BATCH = 5000
 
@@ -47,16 +47,17 @@ class Connection:
         except Exception:  # noqa: BLE001 - the count is informational; import goes on without it
             return None
 
-    def numbers(self, schema: str, table: str, totals: list[str], *, whole: list[str] | None = None,
+    def numbers(self, schema: str, table: str, totals: dict[str, int], *,
                 by: str | None = None, upto: tuple[str, Any] | None = None, limit: int = 1) -> list[tuple]:
-        """One row for each value of `by` (or one row): the value, the row count and the total of each column. `whole`
-        are integer columns, added as decimals because some databases overflow. `upto` (column, value) leaves out
-        the rows after that value. At most `limit` rows are read (D203)."""
+        """One row for each value of `by` (or one row): the value, the row count and the total of each column.
+        `totals` gives the decimals of each column: every value is made such a decimal before it is added, because
+        floating point columns add up to 250.0000003 and whole numbers can overflow. `upto` (column, value) leaves
+        out the rows after that value. At most `limit` rows are read (D203)."""
         q = self.driver.quote
-        sums = [f"SUM(CAST({q(c)} AS DECIMAL(38, 0)))" if c in (whole or []) else f"SUM({q(c)})" for c in totals]
+        sums = [f"SUM(CAST({q(c)} AS DECIMAL(38, {scale})))" for c, scale in totals.items()]
         sql = f"SELECT {', '.join([q(by) if by else 'NULL', 'COUNT(*)', *sums])} FROM {self.qualified(schema, table)}"
         where, params = self._where(None, upto)
-        cur = self.conn.cursor()
+        cur = exact_cursor(self.driver, self.conn)
         cur.execute(sql + where + (f" GROUP BY {q(by)}" if by else ""), *([params] if params else []))
         rows = [tuple(r) for r in cur.fetchmany(limit if by else 1)]
         try:

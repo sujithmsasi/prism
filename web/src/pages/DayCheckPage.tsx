@@ -103,7 +103,9 @@ export function DayCheckPage({ domain }: { domain: string }) {
   const run = useMutation({
     mutationFn: (tables?: string[]) => api.runDayCheck(domain, day, tables),
     onSuccess: (data) => {
-      client.setQueryData(["domain", domain, "day-check", date], data);
+      // The answer belongs to the day that was checked, not to the day the page shows when it arrives
+      client.setQueryData(["domain", domain, "day-check", data.business_date], data);
+      if (!date) setDate(data.business_date);
       void client.invalidateQueries({ queryKey: ["domain", domain, "register"] });
     },
   });
@@ -144,7 +146,7 @@ export function DayCheckPage({ domain }: { domain: string }) {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <Input type="date" aria-label="Business date" value={day} onChange={(e) => e.target.value && setDate(e.target.value)} className="h-8 w-40 text-xs" />
+        <Input type="date" aria-label="Business date" value={day} disabled={run.isPending} onChange={(e) => e.target.value && setDate(e.target.value)} className="h-8 w-40 text-xs" />
         <NativeSelect aria-label="Which tables" value={show} onChange={(e) => setShow(e.target.value)} className="h-8 w-52 text-xs">
           <option value="">All tables</option>
           <option value="look">Need a look ({look})</option>

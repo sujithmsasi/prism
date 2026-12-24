@@ -394,7 +394,7 @@ def test_capital_letters_do_not_split_a_total(settings, sample):
     """Some databases see eur and EUR as one value, and the datalake keeps both."""
     ddl = sql(sample, "SELECT sql FROM sqlite_master WHERE name = 'onetimetransaction'")[0][0]
     sql(sample, "ALTER TABLE onetimetransaction RENAME TO old")
-    sql(sample, re.sub(r"(currency_code\s+\w+)", r"\1 COLLATE NOCASE", ddl))
+    sql(sample, re.sub(r"(currency_code\s+\w+(\(\d+\))?)", r"\1 COLLATE NOCASE", ddl))
     sql(sample, "INSERT INTO onetimetransaction SELECT * FROM old")
     sql(sample, "UPDATE onetimetransaction SET currency_code = 'eur' WHERE transaction_id = "
                 "(SELECT MIN(transaction_id) FROM onetimetransaction WHERE currency_code = 'EUR')")

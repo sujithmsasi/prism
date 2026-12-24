@@ -78,6 +78,12 @@ def stream_cursor(driver: Any, conn: Any) -> Any:
     return make(conn) if make else conn.cursor()
 
 
+def exact_cursor(driver: Any, conn: Any) -> Any:
+    """A cursor that returns decimals as decimals, for a driver that would make them floating point numbers (D203)."""
+    make = getattr(driver, "exact_cursor", None)
+    return make(conn) if make else conn.cursor()
+
+
 class SqliteDriver:
     """SQLite from the standard library. SQLite has no schemas, so sibling files named <stem>.<schema>.db
     are attached as schemas: finance.db + finance.gl.db reads like a server with a gl schema."""

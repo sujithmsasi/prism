@@ -28,6 +28,8 @@ day_check:
 
 - A total needs a number column that goes to the datalake.
 - With more than 200 values in the `by` column, or a sensitive one, there is one total for all rows.
+- Capital letters and accents do not make a new value, because many databases see `eur` and `EUR` as one.
+- The total of a sensitive column is not split, and it is left out when the column is set to `hide`.
 - A source total is rounded to the decimals of its column. Some databases add decimals as floating point numbers.
 
 ## The words
@@ -35,7 +37,7 @@ day_check:
 | Word | Meaning | What to do |
 |---|---|---|
 | **Same** | Rows and totals agree | Nothing |
-| **Different** | They do not agree, or a landed file did not load | Open the table, and look at the numbers and keys |
+| **Different** | They do not agree, or the last file or extract of the day did not load | Open the table, and look at the numbers and keys |
 | **Source moved** | Rows changed in the source after the last load, and they are the only difference | Load again, then check |
 | **Not checked** | The reason is next to the table | See the reason |
 | **Behind** | An input has newer data than the table. This comes with the models | Run the model, then check |
@@ -45,6 +47,10 @@ extract PRISM cannot know, so the word is Different, with the advice to load aga
 
 A database shows only its numbers of now. So a database table is checked for the day of its last load, and not for an
 earlier day.
+
+A check waits for a load that is running in PRISM. It then reads the table as it was at that moment, so a later load does
+not disturb it. An empty file of changes says nothing. An empty full file says that the source has no rows, so it is
+Different.
 
 ## What it keeps
 
