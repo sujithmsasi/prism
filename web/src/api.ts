@@ -1589,7 +1589,7 @@ export interface ModelSpec {
   params?: ModelParam[];
   load?: ModelLoad | null;
   table?: { partition_by: string[]; options: Record<string, string> } | null;
-  tests: { generated: string[]; business: ModelRule[]; examples?: { name: string }[] };
+  tests: { generated: string[]; business: ModelRule[]; examples?: ModelExample[] };
   columns?: OutputColumn[];
   agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
 }
@@ -1904,6 +1904,30 @@ export interface ModelTestResult {
   samples: Record<string, unknown>[];
   /** Columns the check uses and the table does not have (D201). */
   missing_columns?: string[];
+  /** Columns a worked example gives and its inputs do not have, as alias.column (D202). */
+  missing_inputs?: string[];
+}
+
+export type ModelExample = { name: string; expect?: Record<string, unknown>[] };
+
+/** An old check and what the agent makes of it. `after` is null when it can only be removed (D202). */
+export type CheckRewrite = {
+  name: string;
+  /** What takes the place of each missing column. Empty: nothing does. */
+  columns: Record<string, string[]>;
+  how: string;
+  confidence: AiConfidence;
+  /** Ticked when the page first shows it. */
+  pick: boolean;
+  result?: { status: ModelTestResult["status"]; message: string };
+} & ({ kind: "business"; before: ModelRule; after: ModelRule | null } | { kind: "example"; before: ModelExample; after: ModelExample | null });
+
+export interface CheckRewrites {
+  items: CheckRewrite[];
+  /** Checks with no usable answer. */
+  left: { kind: "business" | "example"; name: string; why: string }[];
+  notice: string | null;
+  model: string | null;
 }
 
 export interface ModelFieldError {
@@ -2553,6 +2577,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ spec, engine: engine ?? null, log_id: logId ?? null, params: params ?? null }),
     }),
+  rewriteChecks: (domain: string, spec: ModelSpec, params?: Record<string, string>) =>
+    request<CheckRewrites>(`/api/domains/${domain}/models/rewrite-checks`, { method: "POST", body: JSON.stringify({ spec, params: params ?? null }) }),
   workflows: (domain: string) => request<WorkflowListItem[]>(`/api/domains/${domain}/workflows`),
   workflow: (domain: string, name: string) => request<WorkflowDetail>(`/api/domains/${domain}/workflows/${name}`),
   previewWorkflow: (domain: string, spec: WorkflowSpec) =>

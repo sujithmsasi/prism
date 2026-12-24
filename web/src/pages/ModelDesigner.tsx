@@ -34,8 +34,9 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { BUILD_NAME, addInput, type RemovedChecks, bringBack, compileMapping, emptySpec, hasBuild, leftColumns, outOfDate, ownSettings, parseKey, putBackChecks, removeChecks, removeInput, sameBuild, toSql, warningTitle, withSuggestion } from "./modelEdit";
+import { BUILD_NAME, NOTHING_TO_UNDO, addInput, addUndo, bringBack, compileMapping, emptySpec, hasBuild, type CheckUndo, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, sameBuild, toSql, undoChecks, undoTitle, warningTitle, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
+import { OutOfDateChecks } from "./OutOfDateChecks";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
 import { ModelFlow, SqlVisual } from "./SqlVisual";
 
@@ -496,26 +497,6 @@ function TestsList({ tests, onRemove }: { tests: ModelTestResult[]; onRemove: (t
   );
 }
 
-const NONE_REMOVED: RemovedChecks = { business: [], examples: [] };
-
-/** Checks written for an earlier build, whose columns the table no longer has (D201). The person decides. */
-function OutOfDateChecks({ checks, requestHref, onRemove }: { checks: ModelTestResult[]; requestHref: string | null; onRemove: (tests: ModelTestResult[]) => void }) {
-  const one = checks.length === 1;
-  return (
-    <Callout tone="warn" icon={<AlertTriangle />} title={`${checks.length} ${one ? "check uses" : "checks use"} columns that this table does not have`} action={
-      <Button size="sm" variant="outline" onClick={() => onRemove(checks)}><Trash2 /> {one ? "Remove this check" : `Remove these ${checks.length} checks`}</Button>
-    }>
-      <p>Most likely an earlier build had these columns. Or a name has a typing mistake. A run stops until this is fixed.</p>
-      <ul className="my-1.5 max-h-60 list-disc space-y-0.5 overflow-auto pl-4">
-        {checks.map((t) => (
-          <li key={`${t.kind} ${t.name}`}><Mono className="text-xs">{t.name}</Mono> needs <Mono className="text-xs">{t.missing_columns!.slice(0, 6).join(", ")}</Mono>{t.missing_columns!.length > 6 && ` and ${t.missing_columns!.length - 6} more`}</li>
-        ))}
-      </ul>
-      <p>Do you still need these columns? Then keep {one ? "the check" : "the checks"} and {requestHref ? <><a href={requestHref} className="underline">start a request</a>, so that the agent adds the columns to your SQL</> : "add the columns in Build"}.</p>
-    </Callout>
-  );
-}
-
 function RulesEditor({ spec, setSpec }: { spec: ModelSpec; setSpec: (s: ModelSpec) => void }) {
   const rules = spec.tests.business;
   const set = (next: ModelRule[]) => setSpec({ ...spec, tests: { ...spec.tests, business: next } });
@@ -682,7 +663,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const [notes, setNotes] = useState<string[]>([]);
   const [earlier, setEarlier] = useState<ModelSpec | null>(null); // what a suggestion, the agent or a switch replaced (D197)
   const [modal, setModal] = useState<"data" | "sql" | "table" | null>(null);
-  const [removed, setRemoved] = useState<RemovedChecks>(NONE_REMOVED); // for Undo, until the next save
+  const [undo, setUndo] = useState(NOTHING_TO_UNDO); // removed and rewritten checks, until the next save
   const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const [testValues, setTestValues] = useState<Record<string, string>>({});
 
@@ -764,7 +745,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       if (latest.current === sent) { // what was typed while it was saving stays, as an unsaved change
         setDirty(false);
         show(d.spec);
-        setRemoved(NONE_REMOVED);
+        setUndo(NOTHING_TO_UNDO);
       }
       if (earlier && !d.earlier) setMessage({ tone: "bad", text: "Draft saved. The earlier version is not complete, so it is kept only while this page is open." });
       else setMessage(d.build_error ? { tone: "bad", text: `Draft saved, but it does not build yet: ${d.build_error}` } : { tone: "good", text: "Draft saved." });
@@ -813,15 +794,18 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const tests = preview?.tests ?? [];
   const has = (t: ModelTestResult) => (t.kind === "example" ? (spec.tests.examples ?? []) : spec.tests.business).some((c) => c.name === t.name);
   const oldChecks = outOfDate(tests).filter(has);
+  const change = (next: ModelSpec, more: CheckUndo) => {
+    setUndo(addUndo(undo, more));
+    setSpec(next);
+  };
   const remove = (checks: ModelTestResult[]) => {
     const less = removeChecks(spec, checks);
-    setRemoved({ business: [...removed.business, ...less.removed.business], examples: [...removed.examples, ...less.removed.examples] });
-    setSpec(less.spec);
+    change(less.spec, { removed: less.removed, rewritten: [] });
   };
-  const removedCount = removed.business.length + removed.examples.length;
-  const undoBox = removedCount > 0 && (
-    <Callout tone="info" icon={<Trash2 />} title={`${removedCount} ${removedCount === 1 ? "check" : "checks"} removed`} action={
-      <Button size="sm" variant="outline" onClick={() => { setSpec(putBackChecks(spec, removed)); setRemoved(NONE_REMOVED); }}><Undo2 /> Undo</Button>
+  const undoable = undoTitle(undo);
+  const undoBox = undoable && (
+    <Callout tone="info" icon={<History />} title={undoable} action={
+      <Button size="sm" variant="outline" onClick={() => { setSpec(undoChecks(spec, undo)); setUndo(NOTHING_TO_UNDO); }}><Undo2 /> Undo</Button>
     }>
       Press Save draft to keep this change.
     </Callout>
@@ -958,7 +942,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               <Button size="sm" variant="outline" onClick={() => {
                 const back = bringBack(spec, earlier);
                 replaceBuild(back, "back");
-                setRemoved(NONE_REMOVED); // the earlier model comes with its own checks
+                setUndo(NOTHING_TO_UNDO); // the earlier model comes with its own checks
                 setTab(TAB_OF[back.build.mode]);
               }}>
                 <Undo2 /> Bring it back
@@ -1079,9 +1063,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                   {w.message}
                 </Callout>
               ))}
-              {oldChecks.length > 0 && (
-                <OutOfDateChecks checks={oldChecks} requestHref={isNew ? null : href.requests(domain, { model: spec.model })} onRemove={remove} />
-              )}
+              <OutOfDateChecks domain={domain} spec={spec} checks={oldChecks} params={testValues} requestHref={isNew ? null : href.requests(domain, { model: spec.model })} onRemove={remove} onChange={change} />
               {undoBox}
               <TestsList tests={tests} onRemove={remove} />
             </div>
