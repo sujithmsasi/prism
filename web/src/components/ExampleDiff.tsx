@@ -9,14 +9,22 @@ const MOST = 8;
 const said = (v: unknown) => (v === null || v === undefined ? "blank" : v === "" ? "empty text" : typeof v === "object" ? JSON.stringify(v) : String(v));
 const names = (rows: (Record<string, unknown> | null)[]) => [...new Set(rows.flatMap((r) => Object.keys(r ?? {})))];
 
-export function ExampleDiff({ name, compare, tested = names(compare.map((c) => c.expected)), total = compare.length }: { name: string; compare: ExampleCompare[]; tested?: string[]; total?: number }) {
+export function ExampleDiff({ name, compare, tested = names(compare.map((c) => c.expected)), total = compare.length, about }: { name: string; compare: ExampleCompare[]; tested?: string[]; total?: number; about?: string | null }) {
   const [all, setAll] = useState(false);
   const every = [...new Set([...tested, ...names(compare.map((c) => c.closest))])];
   const wrong = tested.filter((c) => compare.some((x) => x.differs.some((d) => d.column === c)));
   const few = tested.length <= MOST ? tested : [...wrong, ...tested.filter((c) => !wrong.includes(c))].slice(0, Math.max(MOST, wrong.length));
   const columns = all ? every : few;
+  const [missing, extra] = [compare.some((c) => !c.closest), compare.some((c) => !c.expected)];
   return (
     <div className="space-y-1.5 text-xs" aria-label={`What differs for ${name}`}>
+      <div className="space-y-0.5 text-foreground/80">
+        {about && <p><b className="font-medium">What it tests:</b> {about}</p>}
+        <p>This test runs your SQL on a few input rows written for the test, not on your data. Then it compares the rows that come out with the rows it expects.</p>
+        {missing && <p><b className="font-medium">Missing row:</b> the test expects it, and the SQL did not give it.</p>}
+        {extra && <p><b className="font-medium">Extra row:</b> the SQL gave it, and the test does not expect it.</p>}
+        <p>If the test is right, correct the SQL. If the SQL is right, the test is out of date.</p>
+      </div>
       <div className="max-h-96 overflow-auto rounded-md border bg-card">
         <table className="w-full">
           <thead className="sticky top-0 bg-table-head text-left">
@@ -27,8 +35,8 @@ export function ExampleDiff({ name, compare, tested = names(compare.map((c) => c
           </thead>
           {compare.map((c, i) => (
             <tbody key={i} className="border-t-2">
-              {c.expected && <Line label={c.closest ? "Expected" : "Missing row"} row={c.expected} columns={columns} bad={!c.closest} />}
-              {c.closest && <Line label={c.expected ? "Model gave" : "Extra row"} row={c.closest} columns={columns} bad={!c.expected} wrong={c.differs.map((d) => d.column)} />}
+              {c.expected && <Line label={c.closest ? "Test expects" : "Missing row"} row={c.expected} columns={columns} bad={!c.closest} />}
+              {c.closest && <Line label={c.expected ? "SQL gave" : "Extra row"} row={c.closest} columns={columns} bad={!c.expected} wrong={c.differs.map((d) => d.column)} />}
             </tbody>
           ))}
         </table>

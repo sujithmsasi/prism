@@ -398,7 +398,7 @@ describe("RequestPage", () => {
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     const diff = await screen.findByLabelText("What differs for A2");
     expect(within(diff).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Row", "psp_reference", "arp_company_account"]);
-    expect(within(diff).getAllByRole("row").slice(1).map((r) => r.textContent)).toEqual(["ExpectedP1CoA", "Model gaveP1blank (wrong)"]);
+    expect(within(diff).getAllByRole("row").slice(1).map((r) => r.textContent)).toEqual(["Test expectsP1CoA", "SQL gaveP1blank (wrong)"]);
     expect(screen.getByText("Full rows (2)")).toBeTruthy();
   });
 

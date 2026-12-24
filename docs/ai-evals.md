@@ -14,7 +14,7 @@ last run. A drop shows up as a number, not a feeling.
 
 Useful options (add after `python -m prism eval`, or in `make eval-live EVAL_ARGS="..."`):
 
-- `--feature object_draft|model_build|fix_with_agent|assistant|glossary|review_points`: one part of PRISM only.
+- `--feature object_draft|model_build|fix_with_agent|assistant|glossary|rewrite_checks|review_points`: one part of PRISM only.
 - `--case <id>`: one case (repeat the option for more).
 - `--repeat 3`: run each case three times and average. Live answers vary, so use this before you trust a drop.
 - `--against <run id>`: compare with that run, for example the last run of another model.
@@ -59,6 +59,7 @@ run, and are left out of the AI use totals, so the page still shows how people u
 | Fix with agent | `fix-*` | the same, plus the broken SQL and the failed line | as above, plus the failed line's check returns no rows, and the agent says what it changed |
 | Ask PRISM | `ask-*` | facts, tools and (for a change) the expected proposal | looked it up, facts in the answer, no wrong claims, the proposal changes only the asked column, plain English |
 | Glossary drafts | `glossary-*` | words of the SQL and the last word of a term, written in the case | every description, calculation and term, the calculation says what the SQL does, no draft refused, plain English |
+| Old checks | `rewrite-*` | the column that takes each place, and the checks that can only be removed, written in the case | the right columns, no made up check, the new checks pass, plain English |
 | Closing review points | `points-*` | the points a change to a reviewed model fixed, written in the case | open points stay open (counts most), fixed points are closed, plain English |
 
 Model answers are compared by running both SQLs on the same synthetic sample rows and comparing the rows. Scores come
@@ -70,7 +71,7 @@ One YAML file in `evals/golden/`, named after its `id`. Copy the closest case an
 
 ```yaml
 id: draft-demo-payouts          # same as the file name
-feature: object_draft           # object_draft | model_build | fix_with_agent | assistant | glossary | review_points
+feature: object_draft           # object_draft | model_build | fix_with_agent | assistant | glossary | rewrite_checks | review_points
 title: Draft the spec for the demo payouts file
 input: {...}                    # what a person gives; see the cases of the same feature
 expect: {...}                   # what a good answer must have

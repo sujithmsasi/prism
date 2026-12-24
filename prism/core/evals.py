@@ -9,7 +9,8 @@ screens call, so PRISM's own checks, retries and fallbacks are part of what is s
 - `model_build`: a request's model build (`model_agent.draft_model` with the request prompt the build sends);
 - `fix_with_agent`: a rebuild with the note Fix with agent queues for a failed acceptance line;
 - `assistant`: a question to Ask PRISM (`assistant.chat`), with its read-only tools;
-- `glossary`: the glossary drafts of one table (`glossary_agent.draft`, D195).
+- `glossary`: the glossary drafts of one table (`glossary_agent.draft`, D195);
+- `rewrite_checks`: old checks rewritten for the new columns of a model (`check_rewrite.rewrite`, D202).
 
 Scoring is by rules, never by another model: each case gives a list of checks with weights, each check scores 0 to
 1, and the case score is the weighted mean. A gate check (an AI answer was used at all) that fails makes the score
@@ -63,7 +64,7 @@ GOLDEN_DIR = REPO_ROOT / "evals" / "golden"
 RESULTS_FILE = "ai-evals.jsonl"
 DEFAULT_DOMAIN = "finance_accounting"
 FEATURES = {"object_draft": "Object drafts", "model_build": "Build the model", "fix_with_agent": "Fix with agent",
-            "assistant": "Ask PRISM", "glossary": "Glossary drafts",
+            "assistant": "Ask PRISM", "glossary": "Glossary drafts", "rewrite_checks": "Old checks",
             "review_points": "Closing review points"}
 STUB_PROVIDER = "stub"
 STUB_MODEL = "golden-answers"
@@ -669,6 +670,41 @@ def run_glossary(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
     return checks, info
 
 
+# Old checks ------------------------------------------------------------------------------------------------------
+
+def run_rewrite_checks(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
+                       script: Script | None) -> tuple[list[Check], dict[str, Any]]:
+    from prism.core import check_rewrite, modelling
+
+    domain, model = case.input.get("domain", DEFAULT_DOMAIN), case.input["model"]
+    now = modelling.load_model(ws, domain, model)[0].model_dump(exclude_none=True)
+    if case.input.get("earlier_sql"):
+        before = {**now, "build": {"mode": "sql", "sql": case.input["earlier_sql"]}}
+        modelling.save_model_from_client(ws, domain, now, earlier=before)
+    tests = {"business": case.input.get("rules") or [], "examples": case.input.get("examples") or []}
+    if script is not None:
+        script.replies = [json.dumps(r) for r in case.stub]
+    out = check_rewrite.rewrite(ws, domain, {**now, "tests": tests}, llm=llm)
+    items = {i["name"]: i for i in out["items"]}
+    info = {"tries": 1, "drafter": "ai" if items else "none", "notice": out["notice"]}
+    checks = [Check("AI answer used", 1.0 if items else 0.0, 0, out["notice"] or "the answers passed PRISM's checks", gate=True)]
+    want = case.expect.get("columns") or {}
+    places = [(name, old, new) for name, cols in want.items() for old, new in cols.items()]
+    wrong = [f"{name}: {old}" for name, old, new in places
+             if not (items.get(name, {}).get("after") and items[name]["columns"].get(old) == new)]
+    checks.append(Check("the right columns take their place", _fraction(len(places) - len(wrong), len(places)), 4,
+                        "other columns: " + _names(wrong) if wrong else f"all {len(places)} as expected"))
+    gone = case.expect.get("only_remove") or []
+    kept = [n for n in gone if n not in items or items[n]["after"]]
+    checks.append(Check("no check is made up", _fraction(len(gone) - len(kept), len(gone)), 2,
+                        "should only be removed: " + _names(kept) if kept else "as expected"))
+    failing = [n for n in want if (items.get(n, {}).get("result") or {}).get("status") != "passed"]
+    checks.append(Check("the new checks pass", _fraction(len(want) - len(failing), len(want)), 2,
+                        "not passing: " + _names(failing) if failing else f"all {len(want)} pass"))
+    checks.append(_plain_check([i["how"] for i in items.values()]))
+    return checks, info
+
+
 # Closing review points ----------------------------------------------------------------------------------------
 
 def run_review_points(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
@@ -702,7 +738,8 @@ def run_review_points(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
 
 RUNNERS: dict[str, Callable[..., tuple[list[Check], dict[str, Any]]]] = {
     "object_draft": run_object_draft, "model_build": run_model_build, "fix_with_agent": run_model_build,
-    "assistant": run_assistant, "glossary": run_glossary, "review_points": run_review_points,
+    "assistant": run_assistant, "glossary": run_glossary, "rewrite_checks": run_rewrite_checks,
+    "review_points": run_review_points,
 }
 
 
@@ -711,7 +748,7 @@ RUNNERS: dict[str, Callable[..., tuple[list[Check], dict[str, Any]]]] = {
 def prompt_fingerprints() -> dict[str, str]:
     """A short hash of each feature's fixed prompt (with the writing rules and skills), so a run says when a prompt
     changed since the run it is compared with."""
-    from prism.core import ai_draft, assistant, glossary_agent, model_agent, request_delivery
+    from prism.core import ai_draft, assistant, check_rewrite, glossary_agent, model_agent, request_delivery
     from prism.core.plain_language import WRITING_RULES
 
     skills = "".join(p.read_text(encoding="utf-8") for p in sorted(model_agent.SKILLS_DIR.glob("*.md")))
@@ -720,6 +757,7 @@ def prompt_fingerprints() -> dict[str, str]:
              "fix_with_agent": model_agent.SYSTEM_PROMPT + skills,
              "assistant": assistant.SYSTEM_PROMPT + json.dumps(assistant.TOOLS, sort_keys=True),
              "glossary": glossary_agent.SYSTEM_PROMPT,
+             "rewrite_checks": check_rewrite.SYSTEM_PROMPT,
              "review_points": "\n".join((request_delivery.REVIEW_SYSTEM, request_delivery.CHANGE_REVIEW,
                                          request_delivery.OPEN_POINTS))}
     return {k: hashlib.sha256((v + WRITING_RULES).encode()).hexdigest()[:10] for k, v in parts.items()}

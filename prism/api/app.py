@@ -25,6 +25,7 @@ from prism.core import (
     auth,
     aws_profiles,
     catalog,
+    check_rewrite,
     domain_publish,
     domain_repos,
     import_sources,
@@ -1705,6 +1706,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def model_sql_parts(domain: str, req: SqlPartsBody) -> dict[str, Any]:
         """The model's SQL as parts for the Visual tab, after one edit if there is one (D197)."""
         return model_call(modelling.sql_parts, settings, domain, req.spec, req.edit)
+
+    @app.post("/api/domains/{domain}/models/rewrite-checks")
+    def model_rewrite_checks(domain: str, req: ModelBody) -> dict[str, Any]:
+        """Ask the agent to rewrite the checks that use columns that do not exist (D202). Saves nothing."""
+        return model_call(check_rewrite.rewrite, settings, domain, req.spec, req.params)
 
     @app.post("/api/domains/{domain}/models/changed-rows")
     def model_changed_rows(domain: str, req: ModelBody) -> dict[str, Any]:
