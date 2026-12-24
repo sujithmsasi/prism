@@ -1,5 +1,6 @@
 """Qlik CDC apply, etl_business_date, effective-date mapping and configurable SCD2 columns (D58 to D61)."""
 
+import csv
 from datetime import date, datetime, timezone
 
 import pytest
@@ -106,6 +107,67 @@ def test_reprocessing_a_cdc_file_adds_nothing(settings):
     assert len(_datalake(settings, spec)) == before
 
 
+def _state(settings, spec):
+    """What a load must leave alone: the datalake versions, and the current rows of the datalake and base."""
+    with catalog.engine_session(settings) as engine:
+        lake, base = engine.read_table(spec, "datalake"), engine.read_table(spec, "base")
+    return (len(lake), sorted((r["payment_id"], r["transit_status"]) for r in lake if r["latest_row_indicator"] == "Y"),
+            sorted((r["payment_id"], r["transit_status"]) for r in base))
+
+
+def test_an_older_change_file_loaded_again_changes_nothing(settings):
+    """Payment 4 is deleted and payment 3 is settled by the second file. The first file knows neither."""
+    spec = catalog.load_object(settings, D, "payment_in_transit")
+    catalog.run_object(settings, spec, sample="qlik_initial")
+    catalog.run_object(settings, spec, sample="qlik_changes")
+    before = _state(settings, spec)
+    assert 4 not in dict(before[1]) and 4 not in dict(before[2]) and dict(before[2])[3] == "settled"
+    again = catalog.run_object(settings, spec, sample="qlik_initial", force=True)[0]
+    assert again["status"] == "succeeded", again["message"]
+    assert again["rows"]["datalake_inserted"] == again["rows"]["datalake_updated"] == 0 < again["rows"]["datalake_skipped"]
+    assert _state(settings, spec) == before
+
+
+def _feed(settings, spec, tmp_path, name, changes):
+    """Load a change file made of (operation, sequence, status) for payment 4, after the first Qlik file."""
+    from prism.core.pipeline import run_file
+
+    row = next(r for r in qlik_cdc.feeds()["initial"] if str(r["payment_id"]) == "4")
+    path = tmp_path / f"payment_in_transit__ct_{name}.csv"
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(row))
+        writer.writeheader()
+        writer.writerows({**row, "header__change_oper": o, "header__change_seq": seq + "9" * 19, "transit_status": status,
+                          "header__operation": {"I": "INSERT", "U": "UPDATE", "D": "DELETE"}[o],
+                          "header__timestamp": f"2026-12-01 {seq[8:10]}:{seq[10:12]}:00.000000"} for o, seq, status in changes)
+    with catalog.engine_session(settings) as engine:
+        result = run_file(settings, spec, path, engine)
+    assert result.status == "succeeded", result.message
+    return result.rows
+
+
+def test_a_late_change_from_before_the_delete_is_skipped(settings, tmp_path):
+    spec = catalog.load_object(settings, D, "payment_in_transit")
+    catalog.run_object(settings, spec, sample="qlik_initial")
+    _feed(settings, spec, tmp_path, "20261201T100000", [("D", "2026120110000000", "initiated")])
+    before = _state(settings, spec)
+    late = _feed(settings, spec, tmp_path, "20261201T110000", [("U", "2026120109000000", "in_transit")])
+    assert (late["datalake_inserted"], late["datalake_updated"], late["datalake_skipped"]) == (0, 0, 1)
+    assert _state(settings, spec) == before
+
+
+def test_a_key_made_again_after_its_delete_is_current(settings, tmp_path):
+    """Also when the same file still has a late change from before the delete."""
+    spec = catalog.load_object(settings, D, "payment_in_transit")
+    catalog.run_object(settings, spec, sample="qlik_initial")
+    _feed(settings, spec, tmp_path, "20261201T100000", [("D", "2026120110000000", "initiated")])
+    rows = _feed(settings, spec, tmp_path, "20261201T120000",
+                 [("U", "2026120109000000", "in_transit"), ("I", "2026120112000000", "settled")])
+    assert (rows["datalake_inserted"], rows["datalake_updated"], rows["datalake_skipped"]) == (1, 0, 1)
+    _, lake, base = _state(settings, spec)
+    assert dict(lake)[4] == dict(base)[4] == "settled"
+
+
 def test_update_that_changes_no_business_value_adds_no_version(settings, tmp_path):
     spec = catalog.load_object(settings, D, "payment_in_transit")
     catalog.run_object(settings, spec, sample="qlik_initial")
@@ -113,8 +175,6 @@ def test_update_that_changes_no_business_value_adds_no_version(settings, tmp_pat
     noop = {**rows[0], "header__change_seq": "2026113009000000" + "9" * 19, "header__change_oper": "U",
             "header__operation": "UPDATE", "header__timestamp": "2026-11-30 09:00:00.000000"}
     path = tmp_path / "payment_in_transit__ct_20261130T090000.csv"
-    import csv
-
     with path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=list(noop))
         writer.writeheader()

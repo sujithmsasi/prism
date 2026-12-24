@@ -151,7 +151,7 @@ Each case names the source types it applies to and what the expected datalake sh
 | Key deleted, then inserted again | CDC | A new current version after the tombstone |
 | Key missing from a full file | full-file objects, JDBC full extract | Current version closed (`datalake_deleted` in the run counts) |
 | File sent again | all | Skipped as already loaded; with Reprocess (D44), loaded again and adds nothing |
-| Change older than the current version (late arrival) | CDC | Skipped, the sequence is at or below the current one (D61); counted as skipped |
+| Change older than the current version, or than the delete of the key (late arrival) | CDC | Skipped, the sequence is at or below that one (D61, D205); counted as skipped |
 | Two rows with the same key and sequence | CDC | The second is skipped (idempotent by sequence) |
 | Same timestamp, no sequence | DMS without a change sequence | Ordered by file then row number, and flagged as a warning in the run (see DMS below) |
 | Effective date from a column, the file name or the business date | per `effective_date` | Versions dated from that source, not from arrival |

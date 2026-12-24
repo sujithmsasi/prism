@@ -424,9 +424,10 @@ class LocalIcebergEngine(TableSchemas):
         versions and the version they replace is closed (record_expiration_date = the new version's
         record_effective_date, latest_row_indicator N); a row equal to the current version is skipped, so
         reprocessing adds nothing. A delete (op_type D) closes the current version and is kept as a closed
-        version itself (the tombstone). CDC changes apply in sequence order and a change at or below the current
-        version's sequence is skipped; before-images are skipped. A full-file object closes the current version
-        of every key missing from the file. Append: every row is written."""
+        version itself (the tombstone). CDC changes apply in sequence order and a change at or below the sequence of
+        the current version, or of the delete when the key has none, is skipped; before-images are skipped. A
+        full-file object closes the current version of every key missing from the file. Append: every row is
+        written."""
         if spec.datalake.history == "append":
             self.append_datalake(spec, rows)
             return MergeResult(inserted=len(rows), updated=0, skipped=0)
@@ -445,6 +446,8 @@ class LocalIcebergEngine(TableSchemas):
         elif changes:
             found = tbl.scan(row_filter=And(In("key_hash", list(changes)), self._current_filter())).to_arrow()
             current = {e["key_hash"]: e for e in found.to_pylist()}
+
+        gone = self._last_deletes(spec, [k for k in changes if k not in current]) if seq else {}
 
         inserted = updated = deleted = 0
         closed: list[dict[str, Any]] = []
@@ -465,8 +468,8 @@ class LocalIcebergEngine(TableSchemas):
                 if r.get(op) == OP_BEFORE_IMAGE:
                     skipped += 1
                     continue
-                if seq and state is not None and state.get(seq) is not None and r.get(seq) is not None \
-                        and r[seq] <= state[seq]:
+                known = (state.get(seq) if state is not None else gone.get(k)) if seq else None
+                if known is not None and r.get(seq) is not None and r[seq] <= known:
                     skipped += 1  # already applied (reprocess) or out of order
                     continue
                 eff = self.effective_time(spec, r, now)
@@ -599,13 +602,35 @@ class LocalIcebergEngine(TableSchemas):
             incoming[k] = {**r, "key_hash": k}
         return incoming, skipped
 
-    def _base_rows(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """CDC rows in sequence order without before-images, so the last change per key wins in base."""
+    def _last_deletes(self, spec: ObjectSpec, keys: list[str]) -> dict[str, Any]:
+        """For each of these keys that the datalake has a delete of: the sequence of the delete loaded last (D205)."""
+        if not keys:
+            return {}
+        seq, ts = spec.source.sequence_column, self.settings.col("load_timestamp")
+        found = self.table(spec, "datalake").scan(
+            row_filter=And(In("key_hash", keys), EqualTo(self.settings.col("op_type"), OP_DELETE)),
+            selected_fields=("key_hash", ts, seq)).to_arrow().to_pylist()
+        found.sort(key=lambda r: (r[ts], r[seq] is not None, r[seq]))
+        return {r["key_hash"]: r[seq] for r in found}
+
+    def _base_incoming(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], int]:
+        """The row of each key that base takes, and the rows already counted as skipped. For change files base is a copy
+        of the datalake, which has this batch already (D205): for each key of the batch, the row that is current there,
+        or a delete when there is none."""
         if spec.source.connector != "cdc":
-            return rows
-        seq, op = spec.source.sequence_column, self.settings.col("op_type")
-        kept = [r for r in rows if r.get(op) != OP_BEFORE_IMAGE]
-        return sorted(kept, key=lambda r: (r.get(seq) is None, r.get(seq)))
+            return self._incoming(spec, rows)
+        op = self.settings.col("op_type")
+        changes = {k: [r for r in items if r.get(op) != OP_BEFORE_IMAGE]
+                   for k, items in self._changes(spec, rows)[0].items()}
+        if spec.datalake.history == "append":  # it has no current row: the last change of the file counts
+            incoming = {k: items[-1] for k, items in changes.items() if items}
+        else:
+            touched = And(In("key_hash", list(changes)), self._current_filter())
+            found = self.table(spec, "datalake").scan(row_filter=touched).to_arrow().to_pylist() if changes else []
+            incoming = {k: {"key_hash": k, op: OP_DELETE} for k in changes} | {r["key_hash"]: r for r in found}
+        if spec.base.history == "scd2":  # closing a deleted key is not built: it stays as it is
+            incoming = {k: r for k, r in incoming.items() if r.get(op) != OP_DELETE}
+        return incoming, 0
 
     @staticmethod
     def _superseded(spec: ObjectSpec, rows: list[dict[str, Any]], accounted: int) -> int:
@@ -622,7 +647,7 @@ class LocalIcebergEngine(TableSchemas):
             raise NotImplementedError(f"base history {spec.base.history!r} is not supported by the local engine")
         rh, op = self.settings.col("record_hash"), self.settings.col("op_type")
         tbl = self.table(spec, "base")
-        incoming, skipped = self._incoming(spec, self._base_rows(spec, rows))
+        incoming, skipped = self._base_incoming(spec, rows)
 
         existing: dict[str, dict[str, Any]] = {}
         if incoming:
@@ -667,7 +692,7 @@ class LocalIcebergEngine(TableSchemas):
         rh = self.settings.col("record_hash")
         s = self.settings.scd2
         tbl = self.table(spec, "base")
-        incoming, skipped = self._incoming(spec, self._base_rows(spec, rows))
+        incoming, skipped = self._base_incoming(spec, rows)
         current: dict[str, dict[str, Any]] = {}
         if incoming:
             found = tbl.scan(row_filter=In("key_hash", list(incoming))).to_arrow().to_pylist()
