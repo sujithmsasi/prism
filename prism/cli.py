@@ -521,12 +521,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", help="write to this file instead of the screen")
     s.set_defaults(func=cmd_register)
 
-    s = sub.add_parser("day-check", help="check that the source and the datalake have the same numbers; ends with 1 when "
-                                         "a table is different")
+    s = sub.add_parser("day-check", help="check that the numbers are the same from the source to the mart; ends with 1 "
+                                         "when a table is different")
     s.add_argument("domain")
     s.add_argument("--date", type=date.fromisoformat, help="the business date, such as 2026-12-23 (default: today, UTC)")
-    s.add_argument("--table", action="append", help="only this object (repeat for more)")
-    s.add_argument("--engine", choices=["local", "spark"], help="default: the engine of each table's last load")
+    s.add_argument("--table", action="append", help="only this object or model (repeat for more)")
+    s.add_argument("--engine", choices=["local", "spark"], help="default: the engine of each table's last load or run")
     s.add_argument("--format", choices=["text", "csv", "json"], default="text")
     s.add_argument("--out", help="write to this file instead of the screen")
     s.set_defaults(func=cmd_day_check)

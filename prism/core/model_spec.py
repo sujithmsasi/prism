@@ -480,6 +480,88 @@ class OutputColumn(_Model):
     description: str | None = None
 
 
+def _line_sql(text: str, what: str, total: bool) -> str:
+    """Check one piece of SQL of an end of day check line: a number for all rows (`total`), or a condition on one row."""
+    import sqlglot
+    from sqlglot import exp
+
+    text = text.strip()
+    try:
+        found = sqlglot.parse(f"SELECT {text}", read="duckdb")
+    except sqlglot.errors.SqlglotError as exc:
+        raise ValueError(f"PRISM cannot read {what}. Check its SQL") from exc
+    only = found[0] if len(found) == 1 else None
+    if not isinstance(only, exp.Select) or len(only.expressions) != 1 or any(v for k, v in only.args.items() if k != "expressions"):
+        raise ValueError(f"PRISM cannot read {what}. Write one expression, such as "
+                         + ("SUM(amount)" if total else "status = 'open'"))
+    node = only.expressions[0]
+    sums = list(node.find_all(exp.AggFunc))
+    alone = [c for c in node.find_all(exp.Column) if c.find_ancestor(exp.AggFunc, exp.Filter) is None]
+    if node.find(exp.Query, exp.Window) or (alone or not sums if total else sums):
+        raise ValueError(f"{what} must give one number for all rows, such as SUM(amount)" if total else
+                         f"{what} must be a condition on one row, such as status = 'open'")
+    return text
+
+
+class CheckSplit(_Model):
+    """One result for each value of a column, for example one for each currency."""
+
+    input: str = Field(description="Column of the input")
+    table: str = Field(description="Column of this model's table with the same values")
+
+    @field_validator("input", "table")
+    @classmethod
+    def _column(cls, v: str) -> str:
+        return _check_snake(v, "column")
+
+
+class CheckLine(_Quiet):
+    """Two numbers that must be the same: one of an input, one of this model's table (D208)."""
+
+    name: str
+    input: str = Field(description="alias of the input")
+    input_value: str = Field(description="SQL that gives one number from the input, for example SUM(amount)")
+    table_value: str = Field(description="SQL that gives the same number from this model's table")
+    input_where: str | None = Field(None, description="Only these rows of the input, when the model leaves some out on "
+                                                      "purpose")
+    by: CheckSplit | None = Field(None, description="One result for each value of a column")
+    tolerance: float = Field(0, ge=0, allow_inf_nan=False, description="A difference up to this amount is still the same")
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        return "input_where", "by", "tolerance"
+
+    @field_validator("name", "input")
+    @classmethod
+    def _names(cls, v: str) -> str:
+        return _check_snake(v, "name of a line")
+
+    @field_validator("input_value", "table_value")
+    @classmethod
+    def _value(cls, v: str, info: ValidationInfo) -> str:
+        return _line_sql(v, info.field_name or "", True)
+
+    @field_validator("input_where")
+    @classmethod
+    def _where(cls, v: str | None) -> str | None:
+        return _line_sql(v, "input_where", False) if v and v.strip() else None
+
+
+class ModelDayCheck(_Model):
+    """What the end of day check compares for this model (D208)."""
+
+    lines: list[CheckLine] = Field(default_factory=list)
+
+    @field_validator("lines")
+    @classmethod
+    def _lines(cls, v: list[CheckLine]) -> list[CheckLine]:
+        names = [ln.name for ln in v]
+        twice = next((n for n in names if names.count(n) > 1), None)
+        if twice:
+            raise ValueError(f"two lines have the name {twice}")
+        return v
+
+
 class ModelSpec(_Model):
     spec_version: int = 1
     domain: str
@@ -498,6 +580,7 @@ class ModelSpec(_Model):
     load: Load | None = None
     table: TableOptions | None = None
     tests: ModelTests = Field(default_factory=ModelTests)
+    day_check: ModelDayCheck | None = Field(None, description="Numbers the end of day check compares (D208)")
     columns: list[OutputColumn] = Field(default_factory=list, description="Target columns, filled from the build")
     agent: AgentNote | None = None
 
@@ -510,6 +593,11 @@ class ModelSpec(_Model):
     @classmethod
     def _refresh(cls, v: Refresh | None, info: ValidationInfo) -> Refresh | None:
         return checked_refresh(v, info.data)
+
+    @field_validator("day_check")
+    @classmethod
+    def _day_check(cls, v: ModelDayCheck | None) -> ModelDayCheck | None:
+        return v if v is not None and v.lines else None
 
     @field_validator("key")
     @classmethod
@@ -527,6 +615,9 @@ class ModelSpec(_Model):
             raise ValueError("input aliases must be unique")
         if any(i.kind == "model" and i.ref == self.model for i in self.inputs):
             raise ValueError("a model cannot read itself")
+        for ln in self.day_check.lines if self.day_check else []:
+            if ln.input not in aliases:
+                raise ValueError(f"day_check line {ln.name} names {ln.input}, which is not an input of this model")
         m = self.build.mapping if self.build.mode == "mapping" else None
         if m is not None:
             if m.primary not in aliases:

@@ -1153,8 +1153,11 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     return bundle
 
 
+MODEL_FIELDS = ("freshness_tier", "refresh", "day_check")  # model spec fields added by D183 and D208
+
+
 def speed_notes(spec: Any, new_fields: tuple[str, ...] = ("refresh", "day_check")) -> list[str]:
-    """The spec fields added by D183 and D204 that this spec uses. A LUMEN release that does not know them refuses the spec."""
+    """The newer spec fields (D183, D204, D208) that this spec uses. A LUMEN release that does not know them refuses the spec."""
     used = [f"`{name}`" for name in new_fields if getattr(spec, name) is not None]
     if not used:
         return []
@@ -1906,5 +1909,5 @@ def render_model(settings: Settings, spec: Any, spec_text: str, repo: DomainRepo
         bundle.files.append(BundleFile(infra_path, render_model_cloudformation(job, repo, job_path), "infra"))
     bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
     bundle.warnings.extend(model_notes(settings, bundle, repo))
-    bundle.warnings.extend(speed_notes(spec, ("freshness_tier", "refresh")))
+    bundle.warnings.extend(speed_notes(spec, MODEL_FIELDS))
     return bundle

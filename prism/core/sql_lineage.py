@@ -24,6 +24,7 @@ from sqlglot.errors import SqlglotError
 from sqlglot.optimizer.qualify import qualify
 
 VALUE_KINDS = ("copy", "cast", "transform", "aggregate")  # weakest first: a chain is as strong as its strongest part
+MAX_FORMULA = 2000  # characters
 ROW_KINDS = ("filter", "join_key", "group_by", "order")
 
 Leaf = tuple[str, str]  # input alias, column
@@ -41,6 +42,7 @@ class Traced:
     made_by: tuple[tuple[str, str], ...] = ()  # (step or WITH name, SQL), first to last
     unknown: str | None = None  # why it could not be followed all the way
     ranked: bool = False  # a rank such as ROW_NUMBER: a filter on it keeps, for example, the latest row
+    formula: str | None = None  # the whole value as one expression over input columns; None when it cannot be one (D208)
 
 
 @dataclass
@@ -52,9 +54,11 @@ class Relation:
     other: Traced | None = None  # what any other column is, when the columns are not all known
 
 
-def table(alias: str, columns: Iterable[str]) -> Relation:
-    """An input of the model, with the columns the catalog knows."""
-    return Relation({c: Traced({(alias, c): "copy"}) for c in columns})
+def table(alias: str, columns: Iterable[str], formulas: bool = False) -> Relation:
+    """An input of the model, with the columns the catalog knows. With `formulas`, each traced column also gets its
+    formula, which takes longer."""
+    return Relation({c: Traced({(alias, c): "copy"}, formula=exp.column(c, alias).sql("duckdb") if formulas else None)
+                     for c in columns})
 
 
 def not_known(reason: str) -> Relation:
@@ -280,7 +284,31 @@ class _Select:
             return used[0]
         got = _together(used, kind)
         return Traced(got.sources, tuple(dict.fromkeys([*got.made_by, (self.name, _text(node))])), got.unknown,
-                      _ranks(node))
+                      _ranks(node), self._formula(node))
+
+    def _formula(self, node: exp.Expression) -> str | None:
+        """The expression with each column written as its own formula. None when a query, a window or a second total
+        is inside, or when it gets too long to read."""
+        if _has(node, exp.Query, exp.Window, exp.TableColumn):
+            return None
+        holder = exp.Paren(this=node.copy())
+        columns = list(holder.find_all(exp.Column))
+        formulas = [None if isinstance(c.this, exp.Star) else self._column(c).formula for c in columns]
+        if None in formulas:
+            return None
+        for col, formula in zip(columns, formulas):
+            value = sqlglot.parse_one(formula, read="duckdb")
+            total = col.find_ancestor(exp.AggFunc)
+            if total is not None and value.find(exp.AggFunc):
+                # A total of a total is one total. Any other mix, such as an average of totals, is not.
+                if not isinstance(total, exp.Sum) or total.this is not col or not isinstance(value, exp.Sum) \
+                        or isinstance(total.parent, exp.Filter):
+                    return None
+                total.replace(value)
+            else:
+                col.replace(value if isinstance(value, (exp.Column, exp.Func)) else exp.Paren(this=value))
+        text = _text(holder.this)
+        return text if len(text) <= MAX_FORMULA else None
 
     # Rows ---------------------------------------------------------------------------------------------------------
     def _decides(self, node: exp.Expression | None, kind: str, text: str | None = None) -> None:

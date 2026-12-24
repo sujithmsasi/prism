@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -29,7 +30,7 @@ LINE = {"name": "signed_amount", "input": "txn", "input_value": SIGNED, "table_v
 def load_inputs(settings, day=DAY, engine=None):
     for name in (TXN, CARD):
         run = catalog.run_object(settings, catalog.load_object(settings, D, name), business_date=day, engine=engine)
-        assert run[0]["status"] == "succeeded"
+        assert run[0]["status"] in ("succeeded", "skipped_already_loaded")
 
 
 @pytest.fixture
@@ -83,8 +84,8 @@ def test_a_model_without_the_setting_stays_as_it_is(settings):
 
 def test_the_setting_is_written_short_and_read_back(settings):
     spec = ModelSpec.model_validate(model(settings, "merchant_activity", LINE))
-    text = modelling.dump_model(spec)
-    assert "day_check:" in text and "tolerance" not in text and "input_where" not in text and "by:" not in text
+    block = yaml.safe_load(modelling.dump_model(spec))["day_check"]
+    assert block == {"lines": [LINE]}  # what is not set is left out
     modelling.save_model(settings, D, spec.model_dump(mode="json"))
     assert modelling.load_model(settings, D, "merchant_activity")[0].day_check == spec.day_check
     assert ModelSpec.model_validate(model(settings, day_check={"lines": []})).day_check is None
@@ -153,7 +154,8 @@ def test_an_input_with_newer_data_is_behind(ready, sample):  # noqa: F811
 
 def test_a_load_without_new_rows_does_not_make_a_model_behind(ready):
     run(ready, small(day_check={"lines": [ROWS]}))
-    load_inputs(ready)
+    again = catalog.run_object(ready, catalog.load_object(ready, D, TXN), business_date=DAY, force=True)
+    assert again[-1]["status"] == "succeeded"
     assert checked(ready, "daily")["word"] == "same"
 
 
