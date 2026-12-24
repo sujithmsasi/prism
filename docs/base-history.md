@@ -131,10 +131,16 @@ JOIN master.payment_card c ON c.payment_card_sk_version = p.payment_card_sk_vers
 - **Two keys can get the same number**, though this is very rare. Each run looks for it. If it happens, nothing is written, and
   the message names both keys. Then choose the type **Text of 64 characters**. Choose text from the start for a table with
   more than 10 crore rows. Joins by text are slower.
-- **The types of a key** can be whole number, decimal with up to 6 places, text and date. Other types can be written in more
-  than one way, so PRISM refuses them.
+- **The types of a key** can be whole number, decimal with up to 6 places, text and date. A decimal needs a digit before its
+  places. Other types can be written in more than one way, so PRISM refuses them.
+- **A text that points to a number or a date** must be written plainly, such as `1001`, `1001.00` or `2026-01-05`. With spaces,
+  `1e3` or `1_000` it finds nothing.
 - **A table that has rows already:** the next run gives every row its number. With history no new version starts, and old versions
   get their numbers too. Without history the run counts every row as updated.
+- **When the other model changes:** if its surrogate key or its key columns get another type, its numbers change. Run it first, and
+  then the models that link to it. Some tables keep rows that a run does not build, such as old versions. There the run stops, and
+  asks for another name for the link.
+- A model that others link to cannot be deleted, and cannot lose its surrogate key. A draft of it changes no link.
 - **With "Only the changed rows"** a new version in the other table does not build old rows again. The next build of all rows does.
 - In AWS, publish waits for the same LUMEN release as history.
 
