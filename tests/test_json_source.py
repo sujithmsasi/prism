@@ -288,8 +288,23 @@ def test_a_base_turned_on_later_gets_the_records_of_earlier_files(engine, load):
     """D215. The second file has only one new record."""
     load(order_spec(), [order("A", 1), order("B", 2)])
     spec = order_spec(base={"enabled": True, "history": "scd1"})
-    load(spec, [order("C", 3)])
+    run = load(spec, [order("C", 3)])
     assert sorted(r["order_no"] for r in engine.read_table(spec, "base")) == ["A", "B", "C"]
+    assert run["rows"]["base_total"] == 3 and "2 rows that the datalake had already" in run["message"]
+
+
+@pytest.mark.parametrize("history", ["scd1", "scd2"])
+@pytest.mark.parametrize("base_was_on", [True, False])
+def test_a_deleted_record_leaves_a_base_table_too(engine, load, history, base_was_on):
+    """Its delete row is no version. The same when base was off at that time (D215)."""
+    spec = order_spec(base={"enabled": True, "history": history})
+    load(spec, [order("A", 1), order("B", 2)])
+    load(spec if base_was_on else order_spec(), [order("A", 1, state="void")])
+    load(spec, [order("C", 3)])
+    rows = [(r["order_no"], r["state"]) for r in engine.read_table(spec, "base") if engine.is_current(r)]
+    assert sorted(rows) == [("B", "open"), ("C", "open")]
+    if history == "scd2":
+        assert [r["state"] for r in engine.read_table(spec, "base") if r["order_no"] == "A"] == ["open"]
 
 
 def test_a_record_twice_in_a_file_loads_the_last_one(engine, load):

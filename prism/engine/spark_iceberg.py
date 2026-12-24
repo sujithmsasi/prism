@@ -1066,7 +1066,7 @@ class SparkIcebergEngine(TableSchemas):
         object_id = self.control.object_id(spec)
         ident = self.table(spec, "datalake")
         result = MergeResult(0, 0, len(rows))  # when an earlier try took the batch, and the load stopped after that (D212)
-        pending = self._pending(spec, object_id, batch_id)
+        pending, others = self._pending(spec, object_id, batch_id), False
         there = waiting.in_datalake(self.settings, self, spec, batch_id)
         log(f"Datalake: {len(pending)} new staging snapshot(s) after snapshot "
             f"{(self.control.load_state(object_id, HOP_STAGING_TO_DATALAKE, self.name) or {}).get('last_snapshot_id')}")
@@ -1089,6 +1089,9 @@ class SparkIcebergEngine(TableSchemas):
             if snap["snapshot_id"] == self._snapshots.get("staging") or batch_id in {
                     r[0] for r in src.select(self.settings.col("batch_id")).distinct().collect()}:
                 result = got
+            else:
+                others = True
+        result.others = others
         self._snapshots["datalake"] = self._current_snapshot(ident)
         return result
 
@@ -1497,20 +1500,17 @@ class SparkIcebergEngine(TableSchemas):
     def _followed(self, spec: ObjectSpec) -> str | None:
         return self._iceberg_table(self.table(spec, "base")).properties().get(FOLLOWED)
 
-    def match_base(self, spec: ObjectSpec, now: datetime, before: int | None = None, *, closes: bool = False,
-                   more: bool = False) -> int:
+    def match_base(self, spec: ObjectSpec, now: datetime, before: int | None = None, *, closes: bool = False) -> int:
         """The 1:1 base table follows the current rows of the datalake. A row that the datalake closed ends in a base with
         history (D214): change files have a delete row, but a full file or extract has none. A row that base does not have,
         because it was off then, is copied (D215). Same result as the
         local engine.
         `before` is the save of the datalake before this load. Base remembers the save that it last followed. When the two are
         the same, it has all rows, and the tables are not compared. `closes`: the load may have closed rows with no delete row.
-        `more`: other parts of the same load come after this one. Returns the number of rows that were copied."""
+        Returns the number of rows that were copied."""
         if not spec.base.enabled or spec.datalake.history != "scd2":
             return 0
         level = before is not None and self._followed(spec) == str(before)
-        if more and not level:
-            return 0
         copied = 0
         if not level or (closes and spec.base.history == "scd2"):
             copied = self._compare_base(spec, now, copy=not level)
@@ -1531,14 +1531,19 @@ class SparkIcebergEngine(TableSchemas):
         if not copy:
             return 0
         same = [lake["key_hash"] == base["key_hash"], F.coalesce(lake[rh], F.lit("")) == F.coalesce(base["_old_hash"], F.lit(""))]
-        behind = lake.join(base, same, "left_anti").cache()
+        behind = lake.join(base, same, "left_anti").dropDuplicates(["key_hash"]).cache()
         n, incoming = behind.count(), behind
-        if spec.source.connector == "cdc" and not scd2:  # deleted while base was off
-            incoming = behind.unionByName(gone.withColumn(self.settings.col("op_type"), F.lit(OP_DELETE)), allowMissingColumns=True)
+        if not scd2:  # deleted while base was off. The others closed because a full file did not have them
+            ts, op = self.settings.col("load_timestamp"), self.settings.col("op_type")
+            last = F.max(F.struct(F.col(ts), (F.col(op) == OP_DELETE).alias("deleted")))
+            deleted = (self.spark.table(self.table(spec, "datalake")).select("key_hash", ts, op).join(gone, "key_hash", "left_semi")
+                       .groupBy("key_hash").agg(last.getField("deleted").alias("deleted")).where("deleted")
+                       .select("key_hash", F.lit(OP_DELETE).alias(op)))
+            incoming = behind.unionByName(deleted, allowMissingColumns=True)
         incoming = incoming.cache()
-        if incoming.count():
+        if rows := incoming.count():
             self._write_base(spec, incoming, now)
-            log(f"Base: copied {n} rows that the datalake had already")
+            log(f"Base: rows that the datalake had already: {n} copied, {rows - n} removed")
         incoming.unpersist()
         behind.unpersist()
         return n
@@ -1648,8 +1653,7 @@ class SparkIcebergEngine(TableSchemas):
             "key_hash", F.col(rh).alias("_old_hash"), F.lit(True).alias("_exists"))
         j = incoming.join(current, "key_hash", "left").withColumn("_exists", F.coalesce(F.col("_exists"),
                                                                                          F.lit(False)))
-        gone = F.coalesce(F.col(self.settings.col("op_type")) == OP_DELETE, F.lit(False)) if spec.source.connector == "cdc" \
-            else F.lit(False)
+        gone = F.coalesce(F.col(self.settings.col("op_type")) == OP_DELETE, F.lit(False))
         j = j.withColumn("_gone", gone).where(F.when(F.col("_gone"), F.col("_exists")).otherwise(
             ~(F.col("_exists") & (F.col("_old_hash") == F.col(rh))))).cache()
         n = j.agg(F.sum(F.when(F.col("_exists"), 1).otherwise(0)).alias("changed"),

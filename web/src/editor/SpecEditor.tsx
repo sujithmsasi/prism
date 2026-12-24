@@ -881,7 +881,7 @@ export function SpecEditor({ domain, object, event }: Props) {
 
             <Section
               title="1:1 base table"
-              description="Onboarding ends at the datalake. Base tables are normally built on the Models page. Tick this only if you also want a base table that copies the datalake one to one. The first load after that also copies the rows that the datalake has already."
+              description="Onboarding ends at the datalake. Base tables are normally built on the Models page. Tick this only if you also want a base table that copies the datalake one to one. The next load of the object also copies the rows that the datalake has already."
             >
               <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
                 <Checkbox

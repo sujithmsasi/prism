@@ -1636,12 +1636,13 @@ Extends: D56 and D58 (SCD2 columns), D94 (master models), D187 (change list), D1
 Revisit if: old versions have to be removed after some years, or a tool outside PRISM reads these tables and cannot filter the latest rows.
 
 ## D215. The 1:1 base table takes the rows that it missed
-- The 1:1 base table remembers the save of the datalake that it last followed (table property `prism.datalake-save`). When that is not the save before this load, base missed something. Then PRISM compares the latest rows of the two tables, and copies each row that base does not have or has with other values. So a base table that is turned on later gets all rows with the next load, and not only the rows of that file. It is the same after the base table was off for some time.
-- A key that was deleted while base was off also goes: with change files the row is removed, and in a base with history its latest version gets its end. With `scd1` a full file still removes nothing from base (D214).
-- The run says how many rows it copied. They do not count as rows of the file, so the row checks of the run stay the same.
+- The 1:1 base table remembers the save of the datalake that it last followed (table property `prism.datalake-save`). When a load starts and that is not the latest save, base missed something. Then PRISM first compares the latest rows of the two tables, and copies each row that base does not have or has with other values. So a base table that is turned on later gets all rows with the next load, and not only the rows of that file. It is the same after the base table was off for some time.
+- A key that the source deleted while base was off also goes: with `scd1` the row is removed, and in a base with history its latest version gets its end. With `scd1` a full file still removes nothing from base (D214).
+- A delete row of any source ends the version in a base with history. Before, this was so only for change files, and the delete row of a JSON file or a REST API became the latest version.
+- The run says how many rows it copied, also when the file itself was loaded before and is skipped. They do not count as rows of the file, so the row checks of the run stay the same. A run that brings no file, because nothing changed at the source, copies nothing.
 - In a base with history such a row starts at the time of this load. The versions before that are only in the datalake.
 - This needs a datalake with history, which is the standard. With `append` the datalake has no mark for the latest rows, so base gets only the rows of later files there, as before.
-- A load after a load that base followed compares nothing. For 1 crore rows on Spark one comparison took 25 to 30 seconds, which is too much for each small load. A tool that rewrites the files of the datalake also makes a new save, so the next load compares once.
+- When base followed the load before, nothing is compared. For 1 crore rows on Spark one comparison took 25 to 30 seconds, which is too much for each small load. A tool that rewrites the files of the datalake also makes a new save, so the next load compares once.
 Why: a run said "loaded and reconciled" when base had one row and the datalake had forty.
 Alternatives: compare in each load. See the time above. Do it only when the base table is empty. It would not find rows that changed while base was off. A button on the page. A person would have to know that rows are missing.
 Extends: D71 (1:1 base table), D205 and D214.

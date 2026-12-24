@@ -149,16 +149,20 @@ class Loads:
                               "header__timestamp": f"2026-12-01 10:{seq:02d}:00.000000"} for key, op, seq, status in changes)
         return path
 
-    def load(self, path, spec=None, base_fails=False):
+    def load(self, path, spec=None, base_fails=False, datalake_fails=False):
         self.n += 1
-        merge = self.engine.merge_base
+        merge, lake = self.engine.merge_base, self.engine.merge_datalake
+
+        def broken(*_):
+            raise RuntimeError("the table is not there")
+
         if base_fails:
-            def merge_base(*_):
-                raise RuntimeError("base is not there")
-            self.engine.merge_base = merge_base
+            self.engine.merge_base = broken
+        if datalake_fails:
+            self.engine.merge_datalake = broken
         got = run_file(self.settings, spec or self.spec, path, self.engine, now=T0 + timedelta(hours=self.n), force=True)
-        self.engine.merge_base = merge
-        assert got.status == ("failed" if base_fails else "succeeded"), got.message
+        self.engine.merge_base, self.engine.merge_datalake = merge, lake
+        assert got.status == ("failed" if base_fails or datalake_fails else "succeeded"), got.message
 
     def rows(self, spec, layer):
         """The current rows: the columns of the spec, and the load they came from."""
@@ -347,6 +351,17 @@ def test_a_base_that_was_always_on_has_nothing_to_catch_up(loads, history):
         assert "base_caught_up" not in run["rows"] and run["message"] == "loaded and reconciled"
     assert len(compared) == 1
     assert loads.engine.match_base(spec, T0 + timedelta(days=1)) == 0 and len(compared) == 2
+
+
+def test_a_file_that_failed_at_the_datalake_reaches_base_with_the_datalake(loads):
+    """Spark takes the waiting rows of the failed file to the datalake together with the next file."""
+    a, b = _two_files(loads)
+    loads.load(a)
+    loads.load(b, datalake_fails=True)
+    loads.load(loads.file("c", (4, "I", 20, "initiated")))
+    assert 4 in loads.same()
+    loads.load(b)
+    assert loads.same() == {1: "settled", 3: "in_transit", 4: "initiated"}
 
 
 def test_a_base_turned_on_later_gets_the_rows_of_earlier_files(engine, settings, tmp_path):

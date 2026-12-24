@@ -162,6 +162,19 @@ def test_a_deleted_record_closes_its_items(api):
     assert loaded(api, spec) == slots(demo_api().records)
 
 
+@pytest.mark.parametrize("history", ["scd1", "scd2"])
+def test_a_base_turned_on_later_gets_the_records_of_earlier_pulls(api, history):
+    """D215. The second pull brings only the changed records."""
+    spec = onboard(api)
+    off, on = (spec.model_copy(update={"base": spec.base.model_copy(update={"enabled": b, "history": history})}) for b in (False, True))
+    run(api, off)
+    out = run(api, on, "demo_changes")
+    engine = LocalIcebergEngine(api)
+    base = {r["id"]: r["record_hash"] for r in engine.read_table(on, "base") if engine.is_current(r)}
+    assert base == {r["id"]: r["record_hash"] for r in current(api, on)} and len(base) > out[-1]["rows"]["file"]
+    assert "rows that the datalake had already" in out[-1]["message"]
+
+
 def test_a_full_compare_closes_the_items_of_records_the_api_no_longer_returns(api):
     spec = full(api)
     run(api, spec)

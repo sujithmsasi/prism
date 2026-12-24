@@ -607,19 +607,16 @@ class LocalIcebergEngine(TableSchemas):
     def _followed(self, spec: ObjectSpec) -> str | None:
         return self.table(spec, "base").properties.get(FOLLOWED)
 
-    def match_base(self, spec: ObjectSpec, now: datetime, before: int | None = None, *, closes: bool = False,
-                   more: bool = False) -> int:
+    def match_base(self, spec: ObjectSpec, now: datetime, before: int | None = None, *, closes: bool = False) -> int:
         """The 1:1 base table follows the current rows of the datalake. A row that the datalake closed ends in a base with
         history (D214): change files have a delete row, but a full file or extract has none. A row that base does not have,
         because it was off then, is copied (D215).
         `before` is the save of the datalake before this load. Base remembers the save that it last followed. When the two are
         the same, it has all rows, and the tables are not compared. `closes`: the load may have closed rows with no delete row.
-        `more`: other parts of the same load come after this one. Returns the number of rows that were copied."""
+        Returns the number of rows that were copied."""
         if not spec.base.enabled or spec.datalake.history != "scd2":
             return 0
         level = before is not None and self._followed(spec) == str(before)
-        if more and not level:
-            return 0
         copied = 0
         if not level or (closes and spec.base.history == "scd2"):
             copied = self._compare_base(spec, now, copy=not level)
@@ -648,12 +645,21 @@ class LocalIcebergEngine(TableSchemas):
         if len(behind):
             rows = self.table(spec, "datalake").scan(row_filter=self._current_filter()).to_arrow()
             incoming = {r["key_hash"]: r for r in rows.filter(pc.is_in(rows["key_hash"], behind)).to_pylist()}
-        if spec.source.connector == "cdc" and not scd2:  # deleted while base was off
-            incoming |= {k: {"key_hash": k, self.settings.col("op_type"): OP_DELETE} for k in gone.to_pylist()}
+        if not scd2 and len(gone):  # deleted while base was off
+            incoming |= {k: {"key_hash": k, self.settings.col("op_type"): OP_DELETE} for k in self._deleted(spec, gone)}
         if incoming:
             self._write_base(spec, incoming, now)
-            log(f"Base: copied {len(behind)} rows that the datalake had already")
+            log(f"Base: rows that the datalake had already: {len(behind)} copied, {len(incoming) - len(behind)} removed")
         return len(behind)
+
+    def _deleted(self, spec: ObjectSpec, keys: pa.ChunkedArray) -> list[str]:
+        """The keys whose last row in the datalake is a delete. The others closed because a full file did not have them."""
+        ts, op = self.settings.col("load_timestamp"), self.settings.col("op_type")
+        rows = self.table(spec, "datalake").scan(selected_fields=("key_hash", ts, op)).to_arrow()
+        last: dict[str, tuple] = {}
+        for r in rows.filter(pc.is_in(rows["key_hash"].cast(pa.string()), keys)).to_pylist():
+            last[r["key_hash"]] = max(last.get(r["key_hash"], (r[ts], False)), (r[ts], r[op] == OP_DELETE))
+        return [k for k, (_, deleted) in last.items() if deleted]
 
     def _close_in_base(self, spec: ObjectSpec, keys: pa.ChunkedArray, now: datetime) -> None:
         if not len(keys):
@@ -819,7 +825,7 @@ class LocalIcebergEngine(TableSchemas):
         inserts, closed, versions, gone = [], [], [], 0
         for k, r in incoming.items():
             old = current.get(k)
-            if spec.source.connector == "cdc" and r.get(self.settings.col("op_type")) == OP_DELETE:
+            if r.get(self.settings.col("op_type")) == OP_DELETE:
                 if old is None:
                     skipped += 1
                 else:

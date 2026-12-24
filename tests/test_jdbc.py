@@ -412,13 +412,25 @@ def test_a_base_turned_on_later_gets_the_parts_that_did_not_change(settings, sam
     spec = catalog.load_object(settings, DOMAIN, "paninfo")
     off = spec.model_copy(update={"base": spec.base.model_copy(update={"enabled": False})})
     catalog.run_object(settings, off, business_date=date(2026, 11, 29))
-    sample_db.apply_changes(sample, seed=7)
+    with sqlite3.connect(sample / "finance.aps.db") as conn:  # the last row goes, so only the last part differs
+        conn.execute("DELETE FROM paninfo WHERE pan_id = (SELECT MAX(pan_id) FROM paninfo)")
     day2 = catalog.run_object(settings, spec, business_date=date(2026, 11, 30))
-    assert "skipped_already_loaded" in {r["status"] for r in day2}
+    assert [r["status"] for r in day2] == ["skipped_already_loaded"] * 7 + ["succeeded"]
+    assert "40 rows that the datalake had already" in day2[0]["message"]
     with catalog.engine_session(settings) as engine:
         lake = {r["pan_id"]: r["record_hash"] for r in engine.read_table(spec, "datalake") if r["latest_row_indicator"] == "Y"}
         base = {r["pan_id"]: r["record_hash"] for r in engine.read_table(spec, "base")}
-    assert base == lake and len(base) == 41
+    assert {k: base.get(k) for k in lake} == lake
+    assert len(base) == 40 and len(lake) == 39  # with scd1 a full extract removes nothing from base (D214)
+
+
+def test_a_base_turned_on_later_gets_its_rows_when_nothing_changed_at_the_source(settings, sample):
+    spec = catalog.load_object(settings, DOMAIN, "paninfo")
+    off = spec.model_copy(update={"base": spec.base.model_copy(update={"enabled": False})})
+    catalog.run_object(settings, off, business_date=date(2026, 11, 29))
+    again = catalog.run_object(settings, spec, business_date=date(2026, 11, 30))
+    assert [r["status"] for r in again] == ["skipped_already_loaded"] and "40 rows that the datalake" in again[0]["message"]
+    assert catalog.preview(settings, spec, "base")["total"] == 40
 
 
 def test_chunk_rows_setting(settings, monkeypatch):

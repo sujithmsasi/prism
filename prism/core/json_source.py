@@ -38,7 +38,7 @@ from prism.core.checks import CheckResult
 from prism.core.config import Settings
 from prism.core.json_path import IN_ITEM
 from prism.core.ledger import Ledger
-from prism.core.pipeline import (FAILED, SKIPPED, SUCCEEDED, RunResult, _run_control, make_batch_id,
+from prism.core.pipeline import (FAILED, SKIPPED, SUCCEEDED, RunResult, _run_control, caught_up, make_batch_id,
                                  record_run_control, run_file, skip_message)
 from prism.core.run_log import lines_since, log, mark, save
 from prism.core.spec import PARENT_KEY, ObjectSpec
@@ -409,6 +409,8 @@ class TableLoad:
             if split.left_out:
                 rows["left_out_records"] = split.left_out
         out.rows = rows
+        if status == SUCCEEDED:
+            out.message += caught_up(out)
         return out
 
     def changes(self, results: list[RunResult]) -> list[dict[str, Any]]:
@@ -605,8 +607,6 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
         gone = load.close_gone(index) if full else 0
         if gone:
             log(f"Datalake: {gone:,} records are no longer in the file, so they are closed")
-        for table in load.tables:  # after the last part: base follows the datalake (D215)
-            engine.match_base(table.spec, now, engine.datalake_save(table.spec))
         ledger.mark_loaded(ledger_table, file_hash, {"batch_id": batch_id, "file": path.name, "time": now.isoformat(),
                                                      "spec_version": spec.spec_version})
         note = _flag_new_attributes(ledger, load)

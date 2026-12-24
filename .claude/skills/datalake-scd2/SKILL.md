@@ -19,6 +19,8 @@ Decisions: D56, D58, D59, D60, D61, D182, D205, D212. Code: `prism/engine/local_
   - full extract (`load_mode: full_file`) -> keys missing from the file are closed.
 - Change files: a change at or below the sequence of the current version, or of the last delete, is skipped. The 1:1
   base table copies the current rows of the datalake (D205).
+- The 1:1 base table remembers the save of the datalake that it followed, and takes what it missed (D215). With history it
+  also closes the keys that the datalake closed (D214).
 - Rows can wait in staging (D212). `waiting.current_rows_sql` gives a live mart the rows that the load will give. So a change
   to the merge rules changes that SQL too, and `tests/test_live_staging.py` compares the two.
 - Closing a version changes its end date and flag only. Values of columns the spec no longer has stay (D182).
