@@ -118,7 +118,7 @@ def test_a_link_to_a_version_reads_every_version():
     (card(surrogate_key_type="text"), "Give the surrogate key a name"),
     (paid({"column": "payment_id"}), "is a key column"),
     (paid({"model": PAID}), "itself"),
-    (paid({"on": {}}), "at least one column"),
+    (paid({"on": {}}), "choose a column of this model"),
     ({**paid(), "links": paid()["links"] * 2}, "two columns"),
     ({**paid(), "surrogate_key": SK}, "two columns"),
 ])

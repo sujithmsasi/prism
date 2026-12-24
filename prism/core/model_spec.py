@@ -611,7 +611,7 @@ class Link(_Quiet):
     @classmethod
     def _on(cls, v: dict[str, str]) -> dict[str, str]:
         if not v or not all(v.values()):
-            raise ValueError("a link needs at least one column, and a column of this model for each key column there")
+            raise ValueError("choose a column of this model for each key column of the other model")
         return v
 
 

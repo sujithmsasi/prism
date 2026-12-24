@@ -11,7 +11,30 @@ Status per line: PASS (seen, with evidence), FAIL (seen failing, with evidence) 
 the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 
 ## make verify
-make verify: added by the author. Status: NOT OBSERVED by the verifier.
+Run by the author at b9a0a04, with the Spark tests. The verifier did not see it.
+
+```
+PRISM verify summary: commit b9a0a04, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+========================================================================
+PASS          python tests                        3188 passed, 15 skipped, 9 warning [1463s]
+NOT OBSERVED  skipped python tests                15 skipped: 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          AI evals (stand-in AI)              14 golden cases, score 1.00 [4s]
+PASS          web dependencies (missing: npm ci)   [4s]
+PASS          web build (type check + bundle)      [21s]
+PASS          web tests                           608 passed [41s]
+PASS          line endings
+NOT OBSERVED  scrub: secrets                      gitleaks is not installed: https://github.com/gitleaks/gitleaks
+NOT OBSERVED  scrub: personal patterns            no .scrub-patterns file (or only blank lines): add your personal details, one per line
+PASS          scrub: home-folder paths
+PASS          scrub: files that must not travel
+PASS          scrub: notebooks with outputs
+PASS          scrub: licence and copyright
+------------------------------------------------------------------------
+RESULT: PASS (3 not observed)
+```
+
+After this run came the corrections of the faults below, a text, and one more test for A14. For these only the parts that they touch
+were run again: the model tests without Spark (241 passed), the link tests of A14 on Spark, and all web tests (609 passed).
 
 ## Acceptance lines
 The tests ran once, without Spark:
@@ -24,9 +47,9 @@ The browser was Chromium, signed in as the engineer. The screenshots are not in 
 
 | # | Local engine | Spark | Evidence |
 |---|---|---|---|
-| A12 | PASS | NOT OBSERVED | `test_both_engines_and_python_make_the_same_number[local]` (one column, with a blank) and `test_two_key_columns_with_blanks_and_other_types[local]` passed. The second has three key columns, with blanks. Both compare the table with the number from Python. That Spark gives the same number was not seen here |
-| A13 | PASS | NOT OBSERVED | `test_two_keys_with_one_number_stop_the_run[local]` passed: the run fails, the message names both keys, and the table has only the row it had. The test allows only three numbers, so that keys clash. `test_a_clash_with_a_row_that_the_run_does_not_build_is_found[local]` passed too. Not tried in the browser |
-| A14 | PASS | NOT OBSERVED | `test_a_link_finds_its_row_from_another_type[local]` passed for a decimal and for a text, and it reads the count of rows without a match. No test in this file starts from a date column, so this was done in the app. See A14 below |
+| A12 | PASS | PASS in the author's full run | `test_both_engines_and_python_make_the_same_number[local]` (one column, with a blank) and `test_two_key_columns_with_blanks_and_other_types[local]` passed. The second has three key columns, with blanks. Both compare the table with the number from Python. That Spark gives the same number was not seen here |
+| A13 | PASS | PASS in the author's full run | `test_two_keys_with_one_number_stop_the_run[local]` passed: the run fails, the message names both keys, and the table has only the row it had. The test allows only three numbers, so that keys clash. `test_a_clash_with_a_row_that_the_run_does_not_build_is_found[local]` passed too. Not tried in the browser |
+| A14 | PASS | PASS in the author's full run | `test_a_link_finds_its_row_from_another_type[local]` passed for a decimal and for a text, and it reads the count of rows without a match. No test in this file starts from a date column, so this was done in the app. See A14 below |
 | A15 | PASS | not asked | Seen in the browser. See A15 below |
 
 **A14. A link from a date column, in the app**
@@ -73,7 +96,8 @@ The browser was Chromium, signed in as the engineer. The screenshots are not in 
 
 ## Faults
 None of these fails an acceptance line. The verifier corrected nothing. The author corrected 1, 2, 3, 4 and 6 after the walk. Faults 1, 3 and
-the missing test of A14 have tests now. Nobody has looked at the corrected page in the browser yet: NOT OBSERVED. Number 5 stays: a
+the missing test of A14 have tests now. The author looked at the corrected page in the browser: a new model offers `paid_on`, the refusal
+is in sight, and the run says "1 check gives a warning: pay_day_sk_match". Number 5 stays: a
 plain read leaves this column out too, as it does with the history columns.
 
 1. **A link in a new model cannot be finished when PRISM proposes no column.** The list **Column for day** has only "Choose a
@@ -98,7 +122,6 @@ plain read leaves this column out too, as it does with the history columns.
 6. The label "Engine: Local" is cut off in its box, as in part 1.
 
 ## Not observed, and who checks it
-- `make verify`, and A12 to A14 on Spark -> the author, with the full verify of this commit
 - A clash of two keys in the browser -> only the tests ran
 - An old payment from between two versions of a card, in the browser -> only the test
   `test_a_link_as_of_a_time_finds_the_version_of_that_time[local]` ran
