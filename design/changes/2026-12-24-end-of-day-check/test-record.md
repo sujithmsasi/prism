@@ -1,7 +1,7 @@
 # Test record: part 1 of the end of day check
 
 - Spec: `./spec.md`. Part 1 covers A1 to A9 and A13 to A15
-- Commit: 9f3bfbe on `feature/prism-end-of-day-check` for the acceptance lines, 2d35b75 for `make verify`
+- Commit: 9f3bfbe on `feature/prism-end-of-day-check` for the acceptance lines, a77467b for `make verify`
 - Where: Linux, Python 3.13.18, Node v22.24.0. Local engine, and Spark for A13
 - Recorded by: verifier agent, 2026-12-24
 
@@ -11,15 +11,17 @@ Status per line: PASS (seen, with evidence), FAIL (seen failing, with evidence) 
 the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 
 ## make verify
-Run as `python scripts/verify.py`. The only uncommitted change was this record.
+Run as `python scripts/verify.py` on a77467b, after the merge of `feature/prism-demo`. The tree was clean. The Python tests
+ran in 3 parallel workers (pytest-xdist, outside the repo). The same command on 2d35b75, one test after the other, also
+passed: 2546 Python tests and 535 web tests.
 ```
-PRISM verify summary: commit 2d35b75 + uncommitted changes, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+PRISM verify summary: commit a77467b, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
 ========================================================================
-PASS          python tests                       2546 passed, 15 skipped, 1 warning [1237s]
+PASS          python tests                       2547 passed, 15 skipped, 3 warning [748s]
 NOT OBSERVED  skipped python tests               15 skipped: 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
 PASS          AI evals (stand-in AI)             11 golden cases, score 1.00 [2s]
-PASS          web build (type check + bundle)     [12s]
-PASS          web tests                          535 passed [23s]
+PASS          web build (type check + bundle)     [13s]
+PASS          web tests                          539 passed [24s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
@@ -33,7 +35,7 @@ RESULT: PASS (3 not observed)
 
 A first run, on 9f3bfbe, ended with RESULT: FAIL: 5 failed in `tests/test_run_groups.py`, 2541 passed. The `sample` fixture of
 the new tests left the sample database connected for the tests after it. Commit 2d35b75 corrects the fixture. No product code
-changed between the two runs.
+changed between 9f3bfbe and 2d35b75.
 
 ## Acceptance lines
 The tests of `tests/test_day_check.py` ran again by name at this commit, with Spark: 56 passed. The app ran as a copy of the
