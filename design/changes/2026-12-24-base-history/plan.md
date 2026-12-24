@@ -1,6 +1,6 @@
 # Plan: a table that needs history can show how a row looked on any past day, and other tables can point to it with one key
 
-- Spec: `./spec.md` (draft)
+- Spec: `./spec.md` (approved 2026-12-24)
 - Branch: one `feature/prism-history-...` branch for each part, off `feature/prism-demo`
 - Each part is one pull request
 

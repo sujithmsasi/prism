@@ -1,7 +1,7 @@
 # Spec: a table that needs history can show how a row looked on any past day, and other tables can point to it with one key
 
 - Intent: `./intent.md`
-- Status: draft
+- Status: approved 2026-12-24
 - Decisions: one new decision for each part, with the next free number when it merges. Relies on D56, D58, D94, D115, D187,
   D192, D196, D209, D211
 
@@ -27,7 +27,7 @@ surrogate_key: payment_card_sk           # new
 | Gold master | never. PRISM refuses it | off, and the tick box is not shown |
 | Transaction master | yes, always | on |
 | Component master | a choice for each table | off |
-| Base | a choice for each table (OQ0, not confirmed) | off |
+| Base | a choice for each table | off |
 | Mart | never | off |
 
 For a table with history, after each run PRISM compares the rows it built with the latest version of each key:
