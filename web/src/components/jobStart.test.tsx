@@ -14,7 +14,7 @@ const options: JobStart["options"] = [
   { value: "orchestrator", label: "Orchestrator (Control-M) invokes it" },
   { value: "file_arrival", label: "A new landing file starts it" },
 ];
-const byDefault: JobStart = { start: "orchestrator", default: "orchestrator", applies: true, set_by: null, set_at: null, options };
+const byDefault: JobStart = { start: "orchestrator", default: "orchestrator", applies: true, set_by: null, set_at: null, options, datalake_every: null, datalake_waits: "One JSON file fills more than one table.", live_marts: [] };
 
 function wrap(node: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -47,6 +47,36 @@ describe("Lambda start per object (D113)", () => {
     expect(await screen.findByText("Own setting")).toBeTruthy();
     expect(screen.getByText("A new landing file starts it")).toBeTruthy();
     expect(puts[0]).toEqual({ url: "/api/objects/finance_accounting/payment_in_transit/job-start", body: { start: "file_arrival" } });
+  });
+
+  it("sets the clock of the datalake step and names the live marts to publish again", async () => {
+    const puts: unknown[] = [];
+    let current: JobStart = { ...byDefault, datalake_waits: null, live_marts: ["transit_live"] };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      if (init?.method === "PUT") {
+        puts.push(JSON.parse(String(init.body)));
+        current = { ...current, datalake_every: 30 };
+      }
+      return new Response(JSON.stringify(current), { status: 200 });
+    });
+    wrap(<JobStartRow domain="finance_accounting" object="payment_in_transit" />);
+    expect(await screen.findByText("Right after staging")).toBeTruthy();
+    expect(screen.queryByText(/wait in staging/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Change start" }));
+    fireEvent.change(screen.getByLabelText("When the datalake step runs"), { target: { value: "30" } });
+    expect(screen.getByText(/publish these live marts again too: transit_live/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Save/ }));
+    expect(await screen.findByRole("button", { name: "Change start" })).toBeTruthy();
+    expect(screen.getByText("Every 30 minutes")).toBeTruthy();
+    expect(puts).toEqual([{ start: "orchestrator", datalake_every: 30 }]);
+  });
+
+  it("has no clock for an object whose rows cannot wait", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(byDefault), { status: 200 }));
+    wrap(<JobStartRow domain="finance_accounting" object="eft_return" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Change start" }));
+    expect(screen.queryByLabelText("When the datalake step runs")).toBeNull();
+    expect(screen.queryByText("Datalake step")).toBeNull();
   });
 
   it("is hidden for objects whose job reads no landing files", async () => {

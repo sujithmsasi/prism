@@ -296,6 +296,21 @@ def after_loads(settings: Settings, domain: str, loads: dict[str, list[dict[str,
     return out
 
 
+def readers(settings: Settings, domain: str, obj: str) -> list[str]:
+    """The published live marts that read an object live, also through other models."""
+    from prism.core import modelling
+
+    out = []
+    for name in _names(settings, domain):
+        try:
+            spec, _ = modelling.load_model(settings, domain, name, prefer_draft=False)
+            if reads_live(spec) and obj in {catalog.table_owner(settings, domain, r) for r in sources(settings, spec, own=False)}:
+                out.append(name)
+        except catalog.NotFound:  # only a draft, or a model behind it is gone
+            continue
+    return out
+
+
 def _names(settings: Settings, domain: str) -> list[str]:
     from prism.core import modelling
 

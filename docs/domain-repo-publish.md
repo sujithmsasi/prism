@@ -183,6 +183,8 @@ The template has `Function` (LUMEN's Lambda image) and `DatalakeJob` (Glue, one 
 
 and `deploy.datalake_job_name`. The limits come from `runtime.split` in config, else the small size class (`runtime.size_classes.small`), else the values above. `JobRoleArn` must trust both `lambda.amazonaws.com` and `glue.amazonaws.com`, read the landing bucket, and allow `glue:StartJobRun` and `glue:GetJobRuns` on the datalake job.
 
+An object can give its datalake step its own clock (D213). `split.datalake` then has `every_minutes`, and new rows wait in staging in between. Details in `docs/live-mart.md`, "In AWS".
+
 A `json_split` job has the same stack and `split` section, without `whole_run_on_glue_above_mb`, and a `json` section with its own settings (D180, `docs/json-files.md`, "What PRISM publishes"). Only the orchestrator starts it.
 
 ### How the Lambda starts (D113)

@@ -1,7 +1,7 @@
 # Live marts
 
-Decisions: D211 and D212. Code: `prism/core/live_model.py`, `prism/core/waiting.py`, `prism/core/model_spec.py`,
-`web/src/components/LiveMart.tsx`.
+Decisions: D211, D212 and D213. Code: `prism/core/live_model.py`, `prism/core/waiting.py`, `prism/core/live_job.py`,
+`prism/core/model_spec.py`, `web/src/components/LiveMart.tsx`.
 
 A live mart shows a few important numbers minutes after a load. It follows a master or mart that exists already. It does not
 wait for that model to run, and it keeps no copy of its logic.
@@ -149,5 +149,67 @@ rows. The end of day check then shows the difference.
   once, so the check says Different until the next full build.
 - Verify shows the numbers for today. A run is for the newest date that was loaded.
 - When the SQL of a followed model gives no rows, that model can keep its old rows. The live mart then has none.
-- Publish to a domain repository is refused for now. PRISM does not write the job of a live mart for AWS yet.
 - The live mart works out every step behind its columns in each run. Follow a simpler model when that takes too long.
+
+## In AWS
+
+Publish writes a normal model job for a live mart. Its SQL already has the followed model inside, so its inputs are objects.
+The scheduler starts the job, for example every 5 minutes. Only one run works at a time. The scheduler gives the business date
+of the newest load, as PRISM does by itself.
+
+Two notes are in the publish preview:
+
+- The spec has `read: live`, and maybe `run_after_load`. Check first that your LUMEN release knows these fields.
+- LUMEN does not start the mart after a load yet. So the scheduler starts it.
+
+### Do you need waiting rows in AWS?
+
+Mostly not. The Lambda loads staging and the datalake in one run when a batch is small, so the datalake is minutes old. For a
+large table, each datalake load starts a Glue job. A file every 5 minutes means 288 jobs a day. Then give the datalake step
+its own clock:
+
+1. Open the object, and find **Starts** under Domain repository. Choose **Change start**.
+2. Set when the datalake step runs, for example **Every 30 minutes**.
+3. Publish the object. Then publish the live marts that the page names.
+
+Only file and change file objects that run on Lambda have this choice, and only when their rows can wait in staging. An object
+with this clock, and a live mart that reads it, need a LUMEN release with `input_read:live`. Release 0.13.0 is proposed.
+Publish is refused before that. `runtime.live_since` in `config.yaml` changes the release.
+
+### What LUMEN needs
+
+The job config of the object has `split.datalake.every_minutes`. Without it, nothing changes.
+- The Lambda loads each file to staging and tests it, as today. A batch that fails its tests does not wait.
+- The datalake step runs when this time has passed since its last run and rows wait. A start of the Lambda without a new file
+  counts too. The limits of `on_lambda_when` then decide where it runs.
+- It takes the batches one by one, oldest first, each with its own load time and business date.
+
+The job config of the mart has these parts in `compiled`, inside its digest:
+
+| Part | Meaning |
+|---|---|
+| `sql` | The mart with the followed model inside. It reads each input by its alias, as in any model |
+| `key_tests` | For each followed model with one row for each key: SQL that gives one number, `n`. When it is more than 0, the run fails and the old rows stay |
+| `live` | Only when rows can wait. One entry for each object whose datalake step has its own clock |
+
+`inputs` says `read: live` for an object in `live`, and `read: current` for the others. One entry of `live`:
+
+| Part | Meaning |
+|---|---|
+| `alias` | The input that the result of this SQL stands for. The input's filter comes after it |
+| `datalake`, `staging` | The two tables |
+| `datalake_columns` | The columns of the view `__lake`, with their types. The view has all rows of the datalake table, also old versions |
+| `waiting_columns` | The columns of the view `__waiting`. It has the rows of the waiting batches, with the names of today |
+| `sequence_column` | The column that orders the changes of a key. Empty when the source has none |
+| `sql` | The current rows, with the waiting rows over them |
+| `sql_without_flags` | The same, for a datalake table where some rows have no current flag. It takes longer |
+
+- A column that a table does not have yet is a blank of its type.
+- `key_hash` in `__waiting` is made as a load makes it.
+- `prism_batch_no` is 1 for the oldest waiting batch, then 2, and so on. `prism_row_no` is the place of the row in its batch.
+- Read both tables as of one save. Read the list of waiting batches before and after. When it changed, read all again. Take a
+  batch off the list only when the datalake has it, and before the next batch.
+- When no batch waits, read the current rows as in any model.
+
+The end of day check compares the mart with the saved table of the followed model. The job does not read that table. So
+`day_check.inputs` names it for each alias, with its filter.

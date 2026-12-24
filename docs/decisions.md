@@ -1597,8 +1597,22 @@ Differs from the plan: no place is written in the datalake save. The list in run
 Extends: D64 (staging of the Spark engine), D205 (old changes), D211 (live marts).
 Revisit if: two programs load the same object at the same moment, or change files often come in the wrong order.
 
+## D213. In AWS a live mart is a normal model job, and it needs a newer LUMEN only when rows can wait in staging
+- The job config of a live mart has the SQL of the followed models inside `compiled`, down to the objects. `inputs` names these objects, so LUMEN reads only the datalake. Publish is no longer refused.
+- The rows of an object can wait in AWS only when its datalake step has its own clock. This is a runtime setting, `datalake_every` in minutes, next to the start mode (D113). It is not in the spec (D90). The job config then has `split.datalake.every_minutes`. The default stays: the datalake step runs right after staging.
+- The clock sits in the job, not in the scheduler. LUMEN looks at it on each start of the Lambda, so no new schedule or resource is needed, and both start modes work.
+- Only then does the job of the mart have a `live` block for the object, and the capability `input_read:live` in `requires`. PRISM writes the SQL of D212 in Spark SQL, with the columns of both views. There are two texts: one for a table where every row has a current flag, and one for the others.
+- Publish of such a mart, and of an object with its own clock, waits for LUMEN 0.13.0, a proposal. A release file that names the capability wins (D186), and `runtime.live_since` wins over both. Other live marts have only a note, because an older LUMEN can refuse a spec with `read: live`.
+- `compiled.key_tests` has the check of D211 that no followed model repeats a key.
+- `day_check.inputs` names the saved table of a followed model, because the job does not have it as an input.
+Details in `docs/live-mart.md`, "In AWS".
+Why: small batches reach the datalake in the same Lambda run, so most live marts need nothing new. Only a large table needs waiting rows, because each datalake load then starts a Glue job.
+Extends: D97 and D113 (Lambda staging), D155 (compiled SQL), D210 (end of day check in AWS), D211, D212.
+Revisit if: LUMEN gives the clock or the views other names, or can start a mart after a load.
+
 ## Open
 - Live marts (D211): which numbers need it, how old they may be, and whether a dashboard may show numbers that are not final
+- Live marts in AWS (D213): which LUMEN release reads waiting rows, whether LUMEN starts a mart after a load, and how old saves of a table that is saved every few minutes are cleaned up
 - End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Old checks (D202): a first live eval run of the rewrites

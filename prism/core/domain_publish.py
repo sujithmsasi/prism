@@ -1115,13 +1115,16 @@ def _model_repo(settings: Settings, domain: str, spec, name: str | None) -> Doma
 
 
 def _model_inputs(settings: Settings, domain: str, spec, repo: DomainRepo) -> list[dict[str, Any]]:
-    """Each input as the job config names it: the table LUMEN reads, how, and where its spec sits."""
-    from prism.core import modelling
+    """Each input as the job config names it: the table LUMEN reads, how, and where its spec sits. A live mart names the objects
+    behind the model that it follows, because its job works that model out again (D213)."""
+    from prism.core import live_job, live_model, modelling
 
+    spec = live_model.expanded(settings, spec)
     domain_spec = catalog.load_domain(settings, domain)
     out = []
     for inp in spec.inputs:
-        item: dict[str, Any] = {"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "read": inp.read}
+        item: dict[str, Any] = {"alias": inp.alias, "ref": inp.ref, "kind": inp.kind,
+                                "read": live_job.read_in_aws(settings, domain, inp)}
         if inp.kind == "object":
             try:
                 ospec = catalog.load_table_spec(settings, domain, inp.ref)
@@ -1140,7 +1143,7 @@ def _model_inputs(settings: Settings, domain: str, spec, repo: DomainRepo) -> li
             item.update(table=f"{mspec.layer}.{mspec.table_name}", spec_path=repo.model_path("spec", inp.ref),
                         repo=repo.repo)
         if inp.filter and inp.filter.strip():
-            item["filter"] = True  # the condition itself is in the spec, which LUMEN reads
+            item["filter"] = True  # the condition itself is in the spec, and as Spark SQL in `compiled`
         out.append(item)
     return out
 

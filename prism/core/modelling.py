@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from prism.core import activity, asset_locks, catalog, lifecycle, local_overrides
 from prism.core.config import Settings
-from prism.core import (change_list, changed_rows, grounding, live_model, model_steps, sql_reach, sql_view, table_format,
+from prism.core import (change_list, changed_rows, grounding, live_job, live_model, model_steps, sql_reach, sql_view, table_format,
                         waiting)
 from prism.core.ledger import Ledger
 from prism.core.model_spec import (
@@ -913,8 +913,10 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
     input's filter and each active business rule as Spark SQL conditions, and the step names in order. Parameters
     stay `:name`, for Spark's named arguments. Steps marked `compute: athena` are left out of the query: the
     Spark phase reads them by name, as the scratch tables the Athena phase writes (D103). Raises ModelError when
-    any part does not compile. A live input (D211) is already SQL here, so the job reads only objects and saved tables."""
-    spec = live_model.expanded(settings, spec)
+    any part does not compile. A live input (D211) is already SQL here, so the job reads only objects and saved tables.
+    `key_tests` counts the keys that a model behind it gives more than once, and `live` has the SQL for rows that wait in
+    staging (D213)."""
+    spec, _, repeats = live_model.expand(settings, spec)
     try:
         params = model_steps.resolve_params(spec)
     except model_steps.StepError as exc:
@@ -957,10 +959,17 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
         stages = [{"name": spec.model, "steps": [], "sql": text, "sql_params": places, "keep": "none",
                    "storage": None, "release": []}]
     used = {m["name"] for m in places}
+    key_tests = []
+    for ref, text_of in repeats.items():
+        test = spark_sql(model_steps.to_duckdb_params(text_of))
+        key_tests.append({"model": ref, "sql": test, "sql_params": _places(test, text_of)})
+    live = live_job.blocks(settings, spec)
+    used |= {m["name"] for t in key_tests for m in t["sql_params"]}
     used |= {m["name"] for i in inputs for m in i["filter_params"]} | {m["name"] for r in rules for m in r["rule_params"]}
     types = model_steps.param_types(spec)
     return {"dialect": "spark", "sql": text, "sql_params": places, "steps": steps, "stages": stages,
             "inputs": inputs, "rules": rules, "params": {name: types[name] for name in sorted(used)},
+            **({"key_tests": key_tests} if key_tests else {}), **({"live": live} if live else {}),
             **({"changed_rows": _spark_changed_rows(settings, spec)} if spec.load and spec.load.rebuild == "changed" else {})}
 
 

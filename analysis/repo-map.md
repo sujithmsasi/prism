@@ -143,6 +143,8 @@ Core (`prism/core/`):
 - Rows that wait in staging (D212): `waiting` (which loads can wait, the SQL that puts waiting rows over the datalake, reading both at
   one moment), `pipeline.load_waiting`, table `staging_waiting` in run control. Risky: the second half of a load, `pipeline._to_datalake`,
   runs for a new file and for a waiting batch.
+- Live marts in AWS (D213): `live_job` (the SQL for waiting rows in the job config, what publish says), `job_start.datalake_every` (the
+  clock of the datalake step). Tests: `tests/test_live_job.py`.
 - Live marts (D211): `live_model` (the SQL of the followed models inside the SQL of the mart, runs after a load, the draft of
   Make a live mart). `modelling` builds from `live_model.expanded`; the spec on disk stays short. Web: `LiveMart.tsx`. Risky: a
   model whose table is not equal to the rows of its SQL must be refused in `_why_not`. Tests: `tests/test_live_mart.py`.

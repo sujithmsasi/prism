@@ -13,7 +13,7 @@ from typing import Any
 
 from prism.connectors.jdbc.drivers import ansi_quote
 from prism.connectors.jdbc.extract import numbers_sql
-from prism.core import day_check, day_check_models, model_steps, modelling, standard_columns
+from prism.core import day_check, day_check_models, live_model, model_steps, modelling, standard_columns
 from prism.core.config import Settings
 from prism.core.model_spec import CheckLine, ModelSpec
 from prism.core.spec import ObjectSpec
@@ -136,7 +136,23 @@ def model_block(settings: Settings, spec: ModelSpec) -> dict[str, Any] | None:
             out["notes"].append(note)
         out["lines"].append(found)
         out["params"].update(used)
+    if saved := _saved_inputs(settings, spec):
+        out["inputs"] = saved
+        out["params"].update({p["name"]: types[p["name"]] for i in saved for p in i["filter_params"]})
     out["params"] = dict(sorted(out["params"].items()))
+    return out
+
+
+def _saved_inputs(settings: Settings, spec: ModelSpec) -> list[dict[str, Any]]:
+    """The tables behind the live inputs of a mart (D213). Its job reads the objects behind them, so the job config does not
+    have these names. The check compares the mart with the saved tables."""
+    out = []
+    for inp in spec.inputs:
+        if inp.read == "live" and inp.kind == "model" and any(ln.input == inp.alias for ln in spec.day_check.lines):
+            of = live_model.followed(settings, spec.domain, inp.ref)
+            where = modelling._spark_condition(spec, inp.filter, f"input {inp.alias}: filter") if inp.filter else None  # noqa: SLF001
+            out.append({"alias": inp.alias, "table": f"{of.layer}.{of.table_name}", "filter": where,
+                        "filter_params": modelling._places(where or "", inp.filter or "")})  # noqa: SLF001
     return out
 
 

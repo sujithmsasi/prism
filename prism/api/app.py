@@ -16,7 +16,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, StrictInt, ValidationError
 
 from prism.core import (
     activity,
@@ -180,6 +180,7 @@ class LumenPinSave(BaseModel):
 
 class JobStartSave(BaseModel):
     start: str | None = None  # orchestrator (default) or file_arrival (D113)
+    datalake_every: StrictInt | None = None  # minutes; None: the datalake step runs right after staging (D213)
 
 
 class LogLevelSave(BaseModel):
@@ -1338,7 +1339,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.put("/api/objects/{domain}/{name}/job-start")
     def save_object_job_start(domain: str, name: str, req: JobStartSave) -> dict[str, Any]:
-        return start_call(job_start.set_mode, domain, name, req.start)
+        return start_call(job_start.save, domain, name, req.model_dump(exclude_unset=True))
 
     @app.get("/api/domains/{domain}/run-groups/{group}/lumen-pin")
     def group_lumen_pin(domain: str, group: str) -> dict[str, Any]:
