@@ -194,8 +194,8 @@ export function DayCheckPage({ domain }: { domain: string }) {
                 <TableHead className="w-8" />
                 <TableHead>Table</TableHead>
                 <TableHead>Result</TableHead>
-                <TableHead className="text-right">Rows in source or input</TableHead>
-                <TableHead className="text-right">Rows in this table</TableHead>
+                <TableHead className="text-right">Rows coming in</TableHead>
+                <TableHead className="text-right">Rows in table</TableHead>
                 <TableHead>What to know</TableHead>
                 <TableHead>Last 14 days</TableHead>
                 <TableHead />
@@ -224,7 +224,7 @@ export function DayCheckPage({ domain }: { domain: string }) {
                       <TableCell><DayWordBadge word={t.word} /></TableCell>
                       <TableCell className="text-right tabular-nums">{rows ? withCommas(rows.source) : "—"}</TableCell>
                       <TableCell className="text-right tabular-nums">{rows ? withCommas(rows.target) : "—"}</TableCell>
-                      <TableCell className="min-w-64 max-w-md text-xs text-muted-foreground">{t.reason}</TableCell>
+                      <TableCell className="min-w-52 max-w-md text-xs text-muted-foreground">{t.reason}</TableCell>
                       <TableCell><History days={t.history} /></TableCell>
                       <TableCell className="text-right">
                         <Button variant="outline" size="sm" aria-label={`Check ${t.name}`} disabled={run.isPending} onClick={() => run.mutate([id])}>

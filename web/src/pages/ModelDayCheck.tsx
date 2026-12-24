@@ -72,7 +72,7 @@ export function ModelDayCheck({ domain, spec, setSpec, columnsOf, tableColumns }
             <div className="text-sm font-medium">{waiting.length ? "Proposed from the SQL of this model" : ask.data.lines.length ? "All proposed lines are added" : "PRISM found no line to propose"}</div>
             {waiting.length > 1 && <Button size="sm" variant="outline" onClick={() => keep([...lines, ...waiting.map((p) => p.line)])}><Plus /> Add all {waiting.length}</Button>}
           </div>
-          {waiting.map((p) => <Proposal key={p.line.name} proposed={p} onAdd={() => keep([...lines, p.line])} />)}
+          {waiting.map((p, n) => <Proposal key={p.line.name} proposed={p} said={waiting.slice(0, n).flatMap((x) => x.codes)} onAdd={() => keep([...lines, p.line])} />)}
           {ask.data.left_out.length > 0 && (
             <ul className="space-y-0.5 text-xs text-muted-foreground">
               {ask.data.left_out.map((x) => <li key={x.column}>No line for <Mono className="text-xs">{x.column}</Mono>. {x.reason}</li>)}
@@ -93,8 +93,10 @@ function BothSides({ line }: { line: CheckLine }) {
   );
 }
 
-function Proposal({ proposed, onAdd }: { proposed: ProposedLine; onAdd: () => void }) {
+/** `said`: what the lines above already explain, so here one short line is enough. */
+function Proposal({ proposed, said, onAdd }: { proposed: ProposedLine; said: ProposedLine["codes"]; onAdd: () => void }) {
   const { line, codes, notes } = proposed;
+  const again = (c: ProposedLine["codes"][number]) => said.some((x) => x.column === c.column && x.value === c.value);
   return (
     <div className="space-y-2 rounded-lg border border-dashed p-3">
       <div className="flex flex-wrap items-start gap-3">
@@ -104,7 +106,11 @@ function Proposal({ proposed, onAdd }: { proposed: ProposedLine; onAdd: () => vo
         </div>
         <Button size="sm" onClick={onAdd} aria-label={`Add line ${line.name}`}><Plus /> Add</Button>
       </div>
-      {codes.map((c) => (
+      {codes.map((c) => again(c) ? (
+        <p key={c.column + c.value} className="flex items-center gap-1.5 text-xs text-warning">
+          <AlertTriangle className="size-3.5 shrink-0" /> {c.value} is not a value of {c.column} here too.{c.used && ` PRISM wrote ${c.used}.`}
+        </p>
+      ) : (
         <Callout key={c.column + c.value} tone="warn" icon={<AlertTriangle />} title={`${c.value} is not a value of ${c.column}`}>
           The data has {and(c.found)}. {c.used
             ? `PRISM wrote ${c.used} in this line. If that is right, correct the SQL of the model too.`

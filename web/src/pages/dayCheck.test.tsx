@@ -120,7 +120,7 @@ describe("end of day check page", () => {
     expect(screen.getAllByText(/SUM\(amount\)/).length).toBe(1);
     expect(screen.getByText(/SUM\(amount\)/).textContent).toContain("WHERE status = 'open'");
     fireEvent.click(within(row).getByRole("button", { name: "Check refund" }));
-    await waitFor(() => expect(calls.at(-1)?.body).toEqual({ business_date: "2026-12-23", tables: ["master.refund"] }));
+    await waitFor(() => expect(calls.find((c) => c.body)?.body).toEqual({ business_date: "2026-12-23", tables: ["master.refund"] }));
   });
 
   it("has its own address", () => {
