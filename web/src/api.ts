@@ -334,7 +334,7 @@ export interface NameCheck {
 
 export type DayWord = "same" | "different" | "behind" | "source_moved" | "not_checked";
 
-/** One number of the end of day check (D203), as text so that a long decimal stays exact. */
+/** One number of the end of day check (D204), as text so that a long decimal stays exact. */
 export interface DayCheckLine {
   line: string; // "rows", or the column of a total
   group: string | null;
@@ -1955,6 +1955,22 @@ export interface ModelTestResult {
   samples: Record<string, unknown>[];
   /** Columns the check uses and the table does not have (D201). */
   missing_columns?: string[];
+  /** A failed worked example: its wrong, missing and extra rows (D173, D203). */
+  compare?: ExampleCompare[];
+  /** The columns the worked example tests. */
+  tested_columns?: string[];
+  /** How many rows are wrong, missing or extra. `compare` holds the first ones. */
+  compare_rows?: number;
+}
+
+/** An expected row of a worked example beside the row the model gave. */
+export interface ExampleCompare {
+  /** Null: the example does not expect this row. */
+  expected: Record<string, unknown> | null;
+  /** Null: the model gave no row like it. */
+  closest: Record<string, unknown> | null;
+  differs: { column: string; expected: unknown; actual: unknown }[];
+  same: number;
 }
 
 export interface ModelFieldError {

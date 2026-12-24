@@ -52,7 +52,7 @@ class Connection:
         """One row for each value of `by` (or one row): the value, the row count and the total of each column.
         `totals` gives the decimals of each column: every value is made such a decimal before it is added, because
         floating point columns add up to 250.0000003 and whole numbers can overflow. `upto` (column, value) leaves
-        out the rows after that value. At most `limit` rows are read (D203)."""
+        out the rows after that value. At most `limit` rows are read (D204)."""
         q = self.driver.quote
         sums = [f"SUM(CAST({q(c)} AS DECIMAL(38, {scale})))" for c, scale in totals.items()]
         sql = f"SELECT {', '.join([q(by) if by else 'NULL', 'COUNT(*)', *sums])} FROM {self.qualified(schema, table)}"

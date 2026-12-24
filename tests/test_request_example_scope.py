@@ -55,9 +55,53 @@ def test_a_failing_example_names_the_columns_that_differ_from_the_closest_row(se
                                  "differs": [{"column": "signed_amount", "expected": 6, "actual": "5.00"}],
                                  "same": 1}]
     assert "signed_amount (expected 6, got 5.00)" in wrong["message"]
+    assert wrong["tested_columns"] == ["transaction_id", "signed_amount"]
     rows = results["two_rows"]
-    assert rows["status"] == "failed" and rows["compare"] == []
-    assert "the example expects exactly 1 row, and the model gave 2" in rows["message"]
+    [extra] = rows["compare"]
+    assert rows["status"] == "failed" and extra["expected"] is None and extra["closest"]["transaction_id"] == 2
+    assert rows["message"] == "1 row is extra; the example expects exactly 1 row, and the model gave 2"
+
+
+def _run(settings, expect, amounts, match="contains"):
+    data = modelling.load_model(settings, D, "card_transaction")[0].model_dump(exclude_none=True)
+    data["tests"]["examples"] = [{"name": "x", "match": match, "expect": expect, "inputs": {"txn": [
+        {"transaction_id": i, "transaction_type": "sale", "amount": a} for i, a in amounts]}}]
+    spec = ModelSpec.model_validate(data)
+    return modelling.run_example(settings, spec, spec.tests.examples[0])
+
+
+def test_each_output_row_stands_beside_one_expected_row_and_the_rest_are_missing_or_extra(settings):
+    """D203: the second expected row is like no row, so it is missing and not compared with a row already used."""
+    expect = [{"transaction_id": 1, "signed_amount": 50}, {"transaction_id": 9, "signed_amount": 90},
+              {"transaction_id": 2, "signed_amount": 7}]
+    given = [(1, 5), (2, 7), (3, 8), (4, 9)]
+    out = _run(settings, expect, given, "exact")
+    said = [(c["expected"] and c["expected"]["transaction_id"], c["closest"] and c["closest"]["transaction_id"],
+             [d["column"] for d in c["differs"]]) for c in out["compare"]]
+    assert said == [(1, 1, ["signed_amount"]), (9, None, []), (None, 3, []), (None, 4, [])]
+    assert out["message"] == ("1 expected row has wrong values: signed_amount (expected 50, got 5.00); 1 expected row is "
+                              "missing: transaction_id 9, signed_amount 90; 2 rows are extra; the example expects exactly 3 rows, and the model gave 4")
+    assert out["failed_rows"] == 2
+    # not "exactly these rows": rows too many are no mistake
+    assert [c["expected"]["transaction_id"] for c in _run(settings, expect, given)["compare"]] == [1, 9]
+    assert _run(settings, expect[2:], given)["status"] == "passed"
+    none = _run(settings, expect[:1], [])
+    assert none["message"] == "1 expected row is missing: transaction_id 1, signed_amount 50; the model gave no rows" and none["compare"][0]["closest"] is None
+    # the key decides which rows belong together, in any order, and not the values that are equal by chance
+    want = [{"transaction_id": 1, "signed_amount": 5}, {"transaction_id": 2, "signed_amount": 7}]
+    for given in ([(2, 5), (1, 7)], [(1, 7), (2, 5)]):
+        swapped = _run(settings, want, given, "exact")
+        assert [[d["column"] for d in c["differs"]] for c in swapped["compare"]] == [["signed_amount"], ["signed_amount"]]
+    # an expected row that is met is not shown as wrong, and every row too many is counted
+    twice = _run(settings, [want[0], want[0], {"transaction_id": 9, "signed_amount": 9}], [(1, 5), (1, 7)])
+    assert [c["expected"]["transaction_id"] for c in twice["compare"]] == [9] and twice["failed_rows"] == 1
+    many = _run(settings, want[:1], [(i, 5) for i in range(1, 9)], "exact")
+    assert len(many["compare"]) == 5 and many["compare_rows"] == 7 and "7 rows are extra" in many["message"]
+    line = request_delivery._from_test({"id": "A1", "check": "x"}, many)
+    assert line["tested_columns"] == ["transaction_id", "signed_amount"] and line["compare_rows"] == 7
+    # one row on each side: they belong together, though no value is equal
+    alone = _run(settings, [{"signed_amount": 6}], [(1, 5)])["compare"]
+    assert [d["column"] for d in alone[0]["differs"]] == ["signed_amount"]
 
 
 # Whose example decides a line ----------------------------------------------------------------------------------

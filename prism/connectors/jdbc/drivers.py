@@ -79,7 +79,7 @@ def stream_cursor(driver: Any, conn: Any) -> Any:
 
 
 def exact_cursor(driver: Any, conn: Any) -> Any:
-    """A cursor that returns decimals as decimals, for a driver that would make them floating point numbers (D203)."""
+    """A cursor that returns decimals as decimals, for a driver that would make them floating point numbers (D204)."""
     make = getattr(driver, "exact_cursor", None)
     return make(conn) if make else conn.cursor()
 

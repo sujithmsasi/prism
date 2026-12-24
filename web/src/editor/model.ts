@@ -34,7 +34,7 @@ export function removeColumn(spec: ObjectSpec, index: number): ObjectSpec {
   return { ...spec, columns: spec.columns.filter((_, i) => i !== index), key: spec.key.filter((k) => k !== name), ...dayCheckWith(spec, (n) => (n === name ? undefined : n)) };
 }
 
-/** The end of day check (D203) follows a renamed column and forgets a removed one. */
+/** The end of day check (D204) follows a renamed column and forgets a removed one. */
 function dayCheckWith(spec: ObjectSpec, change: (name: string) => string | undefined): Pick<ObjectSpec, "day_check"> {
   if (!spec.day_check) return {};
   const by = spec.day_check.by;

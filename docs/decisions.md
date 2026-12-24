@@ -1453,7 +1453,16 @@ Revisit if: each role needs its own path, or people want to practise the steps a
 Why: a request can replace the columns of a table, and the checks of the build before it then stop every run. PRISM cannot know if the check is old or if the column was lost by mistake, so it names both and does not remove anything by itself.
 Revisit if: the agent can rewrite an old check for the new columns.
 
-## D203. An end of day check compares each datalake table with its source, and says so in one of five words
+## D203. A failed worked example shows only the columns it tests, with the wrong value marked, on the model page too
+- The model page and a request show the same table (`web/src/components/ExampleDiff.tsx`): "Expected" and "Model gave" one below the other, and the wrong value marked. "Show all columns" opens the full rows. The raw text of the rows is gone from the model page for these examples. This replaces the small table of D173.
+- An output row stands beside one expected row only. A full match goes first, then equal key columns, then the most equal columns. When the example tests the whole key, only a row with that key belongs to it. If one expected and one output row are left, they stand together. An expected row that is like no output row is a **missing row**. With "exactly these rows", output rows that are left are **extra rows**.
+- The message counts wrong, missing and extra rows, and names the first wrong values and the first missing row. The agent gets this message in a fix.
+- When an example tests more than 8 columns, the wrong ones come first. All wrong columns show, and others up to 8 in all.
+Why: an expected row has a few columns and an output row has all of them, so the raw text could not be compared by eye. D173 put every expected row beside its nearest output row, so two expected rows could point to the same one, and a missing row looked like a row with wrong values.
+Reverses: D173 (only how a failing example is shown).
+Revisit if: the rows under a failed rule need the same (only the columns the rule uses).
+
+## D204. An end of day check compares each datalake table with its source, and says so in one of five words
 - `prism/core/day_check.py` compares the row count of every object, and a total for each column named in the spec field `day_check` (`totals`, and `by` for one total for each value, such as the currency). The field is left out of the YAML when nothing is named.
 - A database is asked now and compared with the current rows. For files and change files the landed files are read again, because staging keeps only the last batch on the local engine. The last row of each key is compared with the same key in the datalake.
 - The words are Same, Different, Behind, Source moved and Not checked. "Source moved" needs proof: without the rows that changed after the last load, both sides agree. "Not checked" always has its reason, and a table is never Same without a look at both sides.
@@ -1464,7 +1473,7 @@ Why: the load's own checks compare a batch with itself. A delete that an increme
 Revisit if: the first run on a real source takes too long, or a landed file is too large to read again (the limit is 10 lakh rows).
 
 ## Open
-- End of day check (D203): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too
+- End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

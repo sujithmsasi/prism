@@ -361,7 +361,7 @@ def cmd_register(args, settings: Settings) -> int:
 
 
 def cmd_day_check(args, settings: Settings) -> int:
-    """The end of day check (D203). Ends with 1 when a table is Different, so a scheduler can see it, and with 2 when
+    """The end of day check (D204). Ends with 1 when a table is Different, so a scheduler can see it, and with 2 when
     the check could not start."""
     from prism.core import catalog, day_check
 

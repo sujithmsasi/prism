@@ -1,6 +1,6 @@
 # End of day check
 
-Decision: D203. Code: `prism/core/day_check.py`, `prism/connectors/jdbc/extract.py`, `web/src/pages/DayCheckPage.tsx`,
+Decision: D204. Code: `prism/core/day_check.py`, `prism/connectors/jdbc/extract.py`, `web/src/pages/DayCheckPage.tsx`,
 `web/src/components/DayCheck.tsx`.
 
 Once a day, a person sees for each table whether the datalake has the same numbers as the source. Today the check covers
