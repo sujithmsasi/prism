@@ -1407,7 +1407,7 @@ def test_rebuild_takes_todays_inputs_and_the_corrected_name(settings):
     real = request_delivery.build_model
     names = []
 
-    def build(settings_, llm_, req_, note=None, checks=None):
+    def build(settings_, llm_, req_, note=None, checks=None, **_k):
         names.append((req_.get("built_model"), list(req_["inputs"])))
         return real(settings_, llm_, req_, note, checks)
 

@@ -1,0 +1,50 @@
+id: fix-three-points
+feature: fix_with_agent
+title: A build with three review points gives an answer on each point
+input:
+  model_name: card_transaction
+  title: Card transactions with card details
+  intent: |
+    ## What is needed
+    One row per one-time card transaction from APS, with the card it was paid with.
+  spec: |
+    ## Output
+    One row per transaction, keyed by `transaction_id`, with `transaction_ts`, `merchant_account`,
+    `psp_reference`, `transaction_type`, `currency_code`, `signed_amount`, `status`, `pan_token`, `card_scheme`
+    and `issuer_country`. Keep every transaction, even when no card matches. Refunds count negative.
+
+    ## Acceptance
+    | Line | What must hold |
+    |---|---|
+    | A1 | One row per `transaction_id`. |
+    | A5 | `currency_code` is three capital letters, such as EUR. |
+  # The model the review was about: small currency codes, refunds not negative, and only transactions with a card.
+  earlier_sql: |
+    SELECT
+      txn.transaction_id,
+      txn.transaction_ts,
+      txn.merchant_account,
+      txn.psp_reference,
+      txn.transaction_type,
+      LOWER(txn.currency_code) AS currency_code,
+      txn.amount AS signed_amount,
+      txn.status,
+      pan.pan_token,
+      pan.card_scheme,
+      pan.issuer_country
+    FROM txn
+    INNER JOIN pan ON pan.pan_id = txn.pan_id
+  points:
+    - id: F4
+      problem: "`currency_code` is in small letters (eur), and A5 asks for capital letters."
+      change: Give `currency_code` in capital letters
+    - id: F5
+      problem: Refunds are counted as positive amounts in `signed_amount`.
+      change: Make `signed_amount` negative for refunds.
+    - id: F6
+      problem: The join drops transactions that have no matching card.
+      change: Keep every transaction, also when no card matches
+expect:
+  reference_model: card_transaction
+# First live run: still to do, there was no AI connection where this case was written. 0.8 is a starting floor. Set it from that run (D174).
+min_score: 0.8

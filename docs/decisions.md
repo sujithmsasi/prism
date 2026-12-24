@@ -1517,6 +1517,18 @@ Why: open points from an older build kept "Mark build ready" off, even when the 
 Extends: D168 (the review of the changed lines), D172 (what the page says while it works), D197 (the earlier copy).
 Revisit if: people often undo a point that PRISM closed, or one earlier copy is not enough.
 
+## D208. Each asked change of a build is its own row, and a model build may write more
+- A change sent to a build is one line in the note: its number (F24, or A3 for a Verify line), the problem and the fix. The request page and build.md show one row for each, with its own result. The points go to the build as data (`prism/core/asked_changes.py`), so words in a note that name another point cannot mix them up.
+- The agent starts each answer with the number of the point. PRISM puts the answer on that point. A change with no answer is "Not sure". It is never left out.
+- Builds made before this have all changes in one row. PRISM splits that text when it shows it. The saved request and the saved build.md stay as they are.
+- When the AI did answer but PRISM could not use it (too long, or declined), the page gives that reason. It asks a person to fix the connection only when the connection failed.
+- When the second try of a build (D168) gets no usable AI answer, the first try stays, with its results.
+- A model build may write 16,000 tokens, not 8,000 (`OUTPUT_LIMITS`, D163). An AI call that may write more than 8,000 tokens may take longer than `llm.timeout_seconds`, in the same measure: 16,000 tokens get twice the time.
+- The eval set has a case with three review points in one build (`fix-three-points`, D166). It checks that each point gets an answer.
+Why: one block with one result hides which point is still open. On a base table of about 60 columns, a good model build took 6,000 to 7,600 tokens, and three builds were cut at 8,000. A cut answer loses the whole build. At the speed seen in these builds, 16,000 tokens take about two minutes, which is the whole time setting.
+Changes: D163 (the limit of a model build). Extends: D168 (the result of each asked change), D207 (what the page says when the AI answer was not used).
+Revisit if: model builds are cut at 16,000, or model builds on Bedrock hold back other AI calls.
+
 ## Open
 - End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts

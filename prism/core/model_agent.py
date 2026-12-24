@@ -204,6 +204,9 @@ def draft_model(settings: Settings, llm: llm_mod.LLMSettings, domain: str, model
     return fallback(f"The AI draft did not run after {MAX_TRIES} tries ({problem}).")
 
 
+MAX_CHANGES = 100  # a person can queue many points at once, and each has its own answer (D208)
+
+
 def _changes(proposal: dict[str, Any]) -> list[dict[str, str]]:
     """What the agent says it did with each change it was asked for: yes, already (no edit needed) or no."""
     out = []
@@ -213,7 +216,7 @@ def _changes(proposal: dict[str, Any]) -> list[dict[str, str]]:
             out.append({"change": str(c["change"]).strip()[:500],
                         "done": done if done in ("yes", "already", "no") else "no",
                         "how": str(c.get("how") or "").strip()[:500]})
-    return out[:20]
+    return out[:MAX_CHANGES]
 
 
 def agent_draft(settings: Settings, domain: str, model: str, layer: str, inputs: list[dict[str, Any]],
