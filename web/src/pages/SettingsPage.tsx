@@ -580,7 +580,7 @@ export function SettingsPage() {
               ))}
             </NativeSelect>
           </FieldRow>
-          <FieldRow label="Timeout (seconds)" field={f.timeout_seconds} onReset={() => resetField("timeout_seconds")}>
+          <FieldRow label="Timeout (seconds)" field={f.timeout_seconds} onReset={() => resetField("timeout_seconds")} hint="For one AI answer. A long answer, such as a model build, can take up to twice this time">
             <Input
               type="number"
               min={5}

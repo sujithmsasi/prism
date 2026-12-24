@@ -98,7 +98,7 @@ Points that matter for apply:
 
 - **Order by `header__change_seq`**, not by timestamp: the timestamp can repeat or be approximate; the change number always increases.
 - **Before-images** carry the same change number as their update. They are skipped (the update row has the after values).
-- **Idempotent**: the datalake keeps each version's `header__change_seq`; a change at or below the current version's sequence is skipped, so reprocessing a file, or overlapping files, adds nothing.
+- **Idempotent**: the datalake keeps each version's `header__change_seq`; a change at or below the sequence of the current version, or of the last delete, is skipped (D205), so reprocessing a file, or overlapping files, adds nothing.
 - **Every change is a version**: two updates to the same key in one file become two versions, each valid until the next one's `header__timestamp`. Base (SCD1) takes the last change.
 - **Time zone**: the Expression Builder page of the same documentation calls the related `AR_H_TIMESTAMP` "local time on the Replicate server". Confirm on the first real file whether `header__timestamp` is UTC; if not, set `time_zone_from` or a fixed zone on that column.
 - The prefix is configurable in Qlik (task settings > metadata), so it is `source.header_prefix` in the spec.
@@ -120,7 +120,7 @@ datalake:
   effective_date_column: header__timestamp
 ```
 
-On Spark the apply is one MERGE per batch: read the new staging rows, drop before-images, drop rows at or below the current sequence per key (a join to the current versions), number the remaining changes per key by sequence with a window, build each version's expiration from the next change's effective date (`lead()`), then `MERGE INTO` closes the current version of every touched key and inserts the new versions.
+On Spark the apply is one MERGE per batch: read the new staging rows, drop before-images, drop rows at or below the current sequence per key (a join to the current versions, and to the last delete of keys that have none), number the remaining changes per key by sequence with a window, build each version's expiration from the next change's effective date (`lead()`), then `MERGE INTO` closes the current version of every touched key and inserts the new versions.
 
 ## Incremental reads by Iceberg snapshot id
 

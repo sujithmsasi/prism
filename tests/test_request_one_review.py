@@ -81,7 +81,7 @@ def test_use_all_suggestions_makes_settings_now_and_queues_the_rest_for_one_rebu
     assert all(f["resolution"].startswith("Done by PRISM") for f in req["flags"] if f["stage"] == "build" and f.get("fix"))
     notes = []
     real = request_delivery.build_model
-    monkeypatch.setattr(request_delivery, "build_model", lambda s, l, r, note=None, checks=None: (notes.append(note),
+    monkeypatch.setattr(request_delivery, "build_model", lambda s, l, r, note=None, checks=None, **_k: (notes.append(note),
                                                                                                     real(s, l, r, note, checks))[1])
     req = cr.send_back(settings, D, req["id"], "", "owner")  # Send 1 queued change to Build
     assert len(notes) == 1 and "decimal(18,2)" in notes[0] and "stop the run" not in notes[0]
@@ -138,7 +138,7 @@ def _fake_builds(settings, monkeypatch, outcomes):
     """build_model stand-in: each call takes the next outcome, "yes"/"no" for the asked change or "broken"."""
     calls = []
 
-    def fake(_s, _l, r, note=None, checks=None):
+    def fake(_s, _l, r, note=None, checks=None, **_k):
         calls.append(note)
         outcome = outcomes[min(len(calls), len(outcomes)) - 1]
         if outcome == "broken":  # build_model saves the draft before it finds out the draft does not build

@@ -30,12 +30,13 @@ def _call(monkeypatch, tmp_path, cfg, feature, *, usage=None, stop="end_turn", m
 
 def test_each_feature_asks_for_its_own_output_limit(monkeypatch, tmp_path):  # A1
     cfg = llm.LLMSettings(log_dir=tmp_path)
-    for feature, want in (("suggest_check", 1500), ("review", 4000), ("model_draft", 8000), ("plan", 6000),
+    for feature, want in (("suggest_check", 1500), ("review", 4000), ("model_draft", 16000), ("plan", 6000),
                           ("object_draft", 12000), ("assistant", 16000), ("something_new", llm.DEFAULT_OUTPUT_LIMIT)):
         sent, call, _ = _call(monkeypatch, tmp_path, cfg, feature)
         assert sent["max_tokens"] == want and call["max_tokens"] == want, feature
-    # only the assistant keeps the old 16,000 (thinking and tool calls share it); every other step asks for less
-    assert [f for f, n in llm.OUTPUT_LIMITS.items() if n >= 16000] == ["assistant"]
+    # only two steps ask for 16,000: the assistant (thinking and tool calls share it) and a model build, which writes
+    # the whole SQL again (D208); every other step asks for less
+    assert [f for f, n in llm.OUTPUT_LIMITS.items() if n >= 16000] == ["model_draft", "assistant"]
     sent, _, _ = _call(monkeypatch, tmp_path, cfg, "review", max_tokens=321)
     assert sent["max_tokens"] == 321  # a caller that names a limit keeps it
 
@@ -94,7 +95,7 @@ def test_totals_sum_limit_use_and_the_largest_hold(monkeypatch, tmp_path):  # A7
     _call(monkeypatch, tmp_path, cfg, "model_draft", usage={"in": 200, "out": 20})
     t = ai_log.totals(ai_log.calls(tmp_path))
     assert t["quota_tokens"] == (100 + 100) + (200 + 200) and t["quota_calls"] == 2 and t["bedrock_calls"] == 2
-    assert t["reserved_max"] == 200 + 8000 and t["cut_short"] == 0 and t["quota_unknown"] == 0
+    assert t["reserved_max"] == 200 + 16000 and t["cut_short"] == 0 and t["quota_unknown"] == 0
     empty = ai_log.totals([])
     assert empty["quota_tokens"] is None and empty["reserved_max"] is None
 
@@ -125,3 +126,18 @@ def test_a_failed_bedrock_call_records_no_limit_use(monkeypatch, tmp_path):  # A
         llm.complete(cfg, "Role.", [{"role": "user", "content": "hi"}])
     call = ai_log.calls(tmp_path)[-1]
     assert call["status"] == "error" and call["quota_tokens"] == 0 and call["max_tokens"] == 4000
+
+
+def test_a_call_that_may_write_more_may_also_take_longer(monkeypatch, tmp_path):  # D208
+    cfg = llm.LLMSettings(log_dir=tmp_path, timeout_seconds=120)
+    for feature, want in (("review", 120), ("spec", 120), ("model_draft", 240), ("assistant", 240)):
+        sent, _, _ = _call(monkeypatch, tmp_path, cfg, feature)
+        assert sent["timeout"] == want, feature
+
+
+def test_an_answer_that_came_is_told_apart_from_a_connection_that_fails(monkeypatch, tmp_path):  # D208
+    cfg = llm.LLMSettings(log_dir=tmp_path)
+    _, _, cut = _call(monkeypatch, tmp_path, cfg, "model_draft", stop="max_tokens")
+    _, _, declined = _call(monkeypatch, tmp_path, cfg, "model_draft", stop="refusal")
+    assert "16,000 tokens" in cut and llm.answered(cut) and llm.answered(declined)
+    assert not llm.answered("Could not reach the provider (network error or timeout).") and not llm.answered(None)

@@ -57,7 +57,7 @@ llm:                                     # the Settings page saves changes to se
   region: "<aws region, bedrock only; optional when the AWS profile has a region>"
   bedrock_api: mantle                    # bedrock only: mantle (Messages API endpoint) | invoke (bedrock-runtime)
   effort: low                            # low | medium | high; low keeps the wizard's AI draft quick
-  timeout_seconds: 120
+  timeout_seconds: 120                   # for one AI answer; a long one (a model build, the assistant) may take up to twice this
   aws_profile_env: PRISM_AWS_PROFILE     # env var holding the AWS (SSO) profile name, never the profile itself
   api_key_env: ANTHROPIC_API_KEY         # anthropic only
   prompt_cache: true                     # mark the fixed part of each prompt for the provider's cache (D145)

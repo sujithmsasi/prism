@@ -209,6 +209,23 @@ def test_changes_sent_again_in_another_file_change_nothing(spark_ok, settings, t
     _assert_same(spec, both)
 
 
+def test_an_older_change_file_loaded_again_changes_nothing(spark_ok, settings, tmp_path):
+    """The first file again, after the second one deleted payment 4 and settled payment 3."""
+    spec = catalog.load_object(settings, D, "payment_in_transit")
+    files = qlik_cdc.write_files(tmp_path / "qlik")
+    again = files["initial"].with_name("payment_in_transit__ct_20261130T090000.csv")
+    again.write_bytes(files["initial"].read_bytes().rstrip(b"\r\n"))
+    both = _run_both(settings, spec, [files["initial"], files["changes"], again])
+    last = both["spark"][1][2]
+    assert last.status == "succeeded", last.message
+    assert last.rows["datalake_inserted"] == last.rows["datalake_updated"] == 0 < last.rows["datalake_skipped"]
+    spark = both["spark"][0]
+    current = {r["payment_id"] for r in spark.read_table(spec, "datalake") if r["latest_row_indicator"] == "Y"}
+    base = {r["payment_id"]: r["transit_status"] for r in spark.read_table(spec, "base")}
+    assert 4 not in current and 4 not in base and base[3] == "settled"
+    _assert_same(spec, both)
+
+
 def test_staging_is_append_only_and_read_by_snapshot(spark_ok, settings, spec, tmp_path):
     fx = write_fixtures(tmp_path / "fx")
     both = _run_both(settings, spec, [fx["bad_data"], fx["clean"]])

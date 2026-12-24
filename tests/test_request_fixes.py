@@ -238,7 +238,7 @@ def test_a_rebuild_note_without_the_ai_keeps_the_new_model_and_says_so(settings)
     model = req["built_model"]
     before = modelling.load_model(settings, D, model)[0].build.sql
     req = cr.send_back(settings, D, req["id"], "Add a column card_token.", "steward")
-    assert "this change was not made: Add a column card_token." in req["build"]["notice"]
+    assert "the changes you asked for were not made. The model is kept as it was." in req["build"]["notice"]
     assert req["build"]["ai_down"]
     assert modelling.load_model(settings, D, model)[0].build.sql == before
 
@@ -361,8 +361,8 @@ def test_a_rebuild_shows_the_agent_the_earlier_draft_and_records_what_it_did_wit
     from prism.core.model_spec import model_sql
     sql = model_sql(earlier)
     assert "Your earlier draft" in build_prompt and sql.splitlines()[1] in build_prompt
-    assert req["build"]["changes"] == [{"change": "cast created_at as timestamp_ntz", "done": "already",
-                                        "how": "CAST AS TIMESTAMP has no time zone; Spark runs it as TIMESTAMP_NTZ."}]
+    assert req["build"]["changes"] == [{"id": None, "problem": None, "change": "cast created_at as timestamp_ntz",
+                                        "done": "already", "how": "CAST AS TIMESTAMP has no time zone; Spark runs it as TIMESTAMP_NTZ."}]
     assert "Already in place" in req["current"]["build"] and "TIMESTAMP_NTZ" in req["current"]["build"]
 
 

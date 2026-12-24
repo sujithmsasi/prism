@@ -1483,6 +1483,18 @@ Revisit if: the rows under a failed rule need the same (only the columns the rul
 Why: the load's own checks compare a batch with itself. A delete that an incremental extract cannot see, a file that stopped, or a wrong amount passes all of them. A difference that the source explains by itself must not raise an alarm, or people stop reading the page.
 Revisit if: the first run on a real source takes too long, or a landed file is too large to read again (the limit is 10 lakh rows).
 
+## D205. A change file from before a delete does not bring the key back
+- A deleted key has no current version, so an older insert or update looked like a new key. Now the sequence of the last delete loaded is used, as the sequence of the current version is (D61): a change at or below it is skipped. Both engines do this.
+- For change files the 1:1 base table is a copy of the current rows of the datalake, which is loaded first. For each key in the file, base gets the row that is current there, or loses the key when there is none. It does not look at the file's own values, sequences or hashes. So an older file puts no old values back, and a file that failed at base is complete after it is loaded again. A row whose values did not change keeps the batch and the sequence of its earlier load.
+- A column that is blank in the datalake is blank in base too. This is so for a new or renamed column when old files are loaded again, because the datalake skips them. A new full load fills it.
+- With `history: append` the datalake has no current row, so base takes the last change of each file, as before. A base with `history: scd2` keeps a deleted key as it was: closing it is not built.
+- In one file, a row with no sequence comes after the rows that have one, on both engines.
+- A key that is made again after its delete has a higher sequence, so it loads as before.
+- Rows with no sequence (an AWS DMS full load) still load like a file, as before (D98).
+- Limits: the datalake keeps no row of a change that altered nothing, so its sequence is not known later. (1) A delete of a key that the datalake does not have, or has deleted already, is not kept, and an older insert loaded after it can then be current. This can happen when the first file of a table is corrected and loaded after the second one. (2) After an update that changed no value, a late change from before it is applied.
+Why: loading one older change file again, or a late change, brought back rows that the source had deleted, and the load still succeeded.
+Revisit if: a change tool starts its sequence again from a low number. Then every change after that is skipped, and the table needs a new full load. Also if one of the limits is seen on a real source: then the last sequence of each key must be kept, also for a change that altered nothing.
+
 ## D206. Screens and messages say "Latency", and the register shows what to check below each table
 - Every label, flag and refusal about `freshness_tier` says "Latency" (how soon new data reaches the table). The values stay End of day, Intraday and Near real time.
 - Names that other programs read do not change: `freshness_tier` in specs, `speed` in the API and in `prism-register/v1`. Code keeps `speed` too.
@@ -1504,6 +1516,18 @@ Revisit if: a new version of the register export is made; its field can then be 
 Why: open points from an older build kept "Mark build ready" off, even when the edit had fixed them. The only way on was "Send queued changes", which started an agent build. That build replaced the saved SQL and kept no copy.
 Extends: D168 (the review of the changed lines), D172 (what the page says while it works), D197 (the earlier copy).
 Revisit if: people often undo a point that PRISM closed, or one earlier copy is not enough.
+
+## D208. Each asked change of a build is its own row, and a model build may write more
+- A change sent to a build is one line in the note: its number (F24, or A3 for a Verify line), the problem and the fix. The request page and build.md show one row for each, with its own result. The points go to the build as data (`prism/core/asked_changes.py`), so words in a note that name another point cannot mix them up.
+- The agent starts each answer with the number of the point. PRISM puts the answer on that point. A change with no answer is "Not sure". It is never left out.
+- Builds made before this have all changes in one row. PRISM splits that text when it shows it. The saved request and the saved build.md stay as they are.
+- When the AI did answer but PRISM could not use it (too long, or declined), the page gives that reason. It asks a person to fix the connection only when the connection failed.
+- When the second try of a build (D168) gets no usable AI answer, the first try stays, with its results.
+- A model build may write 16,000 tokens, not 8,000 (`OUTPUT_LIMITS`, D163). An AI call that may write more than 8,000 tokens may take longer than `llm.timeout_seconds`, in the same measure: 16,000 tokens get twice the time.
+- The eval set has a case with three review points in one build (`fix-three-points`, D166). It checks that each point gets an answer.
+Why: one block with one result hides which point is still open. On a base table of about 60 columns, a good model build took 6,000 to 7,600 tokens, and three builds were cut at 8,000. A cut answer loses the whole build. At the speed seen in these builds, 16,000 tokens take about two minutes, which is the whole time setting.
+Changes: D163 (the limit of a model build). Extends: D168 (the result of each asked change), D207 (what the page says when the AI answer was not used).
+Revisit if: model builds are cut at 16,000, or model builds on Bedrock hold back other AI calls.
 
 ## D209. The end of day check covers models: a person names the numbers, and PRISM proposes them
 - A model spec has `day_check: {lines: [...]}`. One line has SQL over one input and SQL over the model's own table, and both must give the same number. `input_where`, `by` and `tolerance` are optional. Nothing is written in the YAML when it is not set, so older specs and digests stay the same.

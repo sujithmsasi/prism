@@ -32,7 +32,7 @@ import {
 import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiReview";
 import { CheckableText, NameCheckProvider } from "@/components/CatalogNames";
 import { ExampleDiff } from "@/components/ExampleDiff";
-import { Markdown } from "@/components/Markdown";
+import { inline, Markdown } from "@/components/Markdown";
 import { Callout, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -1563,18 +1563,33 @@ function AgentBuildDialog({ req, onBuild, onKeep }: { req: ChangeRequest; onBuil
 /** The changes sent to this build, and what the agent says it did with each one. */
 function BuildChanges({ changes, edited }: { changes?: BuildChange[]; edited?: boolean }) {
   if (!changes?.length) return null;
+  // One answer for all of them is said once, above the list.
+  const same = changes.length > 1 && changes.every((c) => c.how === changes[0].how) ? changes[0].how : null;
   return (
     <div className="space-y-1.5" aria-label="Changes in this build">
       <div className="text-sm font-medium">Changes you asked for, in {edited ? "the last agent build" : "this build"}</div>
       {edited && <p className="text-xs text-muted-foreground">The model was changed on the model page after that build, so this list can be out of date.</p>}
-      <ul className="space-y-1.5">
+      {same && <p className="text-xs text-muted-foreground">{same}</p>}
+      <ul className="divide-y rounded-md border text-sm">
         {changes.map((c, i) => (
-          <li key={i} className="flex items-start gap-2 rounded-md border p-2 text-sm">
-            <Badge tone={CHANGE_RESULT[c.done]?.tone ?? "warn"}>{CHANGE_RESULT[c.done]?.label ?? c.done}</Badge>
-            <span className="min-w-0 flex-1">
-              {c.change}
-              {c.how && <span className="block text-xs text-muted-foreground">{c.how}</span>}
-            </span>
+          <li key={i} aria-label={c.id ? `Change ${c.id}` : undefined} className="grid gap-x-3 gap-y-1 p-3 sm:grid-cols-[2.5rem_minmax(0,1fr)_8rem]">
+            <span className="font-medium">{c.id}</span>
+            <div className="min-w-0 space-y-1 whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {c.problem && <p className="text-muted-foreground">{inline(c.problem)}</p>}
+              <p>
+                {c.id && <span className="font-medium">Fix asked for: </span>}
+                {inline(c.change)}
+              </p>
+              {c.how && !same && (
+                <p className="text-xs text-muted-foreground">
+                  <span className="font-medium">Answer: </span>
+                  {inline(c.how)}
+                </p>
+              )}
+            </div>
+            <div className="sm:justify-self-end">
+              <Badge tone={CHANGE_RESULT[c.done]?.tone ?? "warn"}>{CHANGE_RESULT[c.done]?.label ?? c.done}</Badge>
+            </div>
           </li>
         ))}
       </ul>
@@ -1653,9 +1668,19 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
             {b.ai_down} You can also change the model yourself on the model page.
           </Callout>
         ) : b.ai_down ? (
-          <Callout tone="warn" icon={<Flag />} title="The AI is not working, so simple rules made this build">
-            {b.ai_down} The rules cannot follow notes or fixes. Fix the AI connection, then send the request back to Build.{" "}
-            <a href={href.settings("llm")}>Open Settings &gt; LLM connection</a>
+          <Callout
+            tone="warn"
+            icon={<Flag />}
+            title={b.ai_answered ? "The AI gave no answer that PRISM could use, so simple rules made this build" : "The AI is not working, so simple rules made this build"}
+          >
+            {b.ai_down} The rules cannot follow notes or fixes.{" "}
+            {b.ai_answered ? (
+              "The AI connection works. When this is put right, send the request back to Build."
+            ) : (
+              <>
+                Fix the AI connection, then send the request back to Build. <a href={href.settings("llm")}>Open Settings &gt; LLM connection</a>
+              </>
+            )}
           </Callout>
         ) : null}
         {r.after && (

@@ -440,11 +440,12 @@ def _model_request(case: Case, domain: str) -> dict[str, Any]:
             "verify": {"results": []}}
 
 
-def _model_stub(ref_sql: str, key: list[str], note: str | None) -> list[Any]:
+def _model_stub(ref_sql: str, key: list[str], note: str | None, points: list[dict[str, Any]]) -> list[Any]:
+    said = [f"{p['id']}: {p['change']}" for p in points] or ([note[:200]] if note else [])
     reply = {"requirements": ["One row per entry of the main input."], "sql": ref_sql, "key": key,
              "description": "Built from the request.", "business_rules": [],
              "rationale": ["The join keeps every row of the main input."],
-             "changes": [{"change": note[:200], "done": "yes", "how": "Changed the SQL as asked."}] if note else []}
+             "changes": [{"change": c, "done": "yes", "how": "Changed the SQL as asked."} for c in said]}
     return [json.dumps(reply)]
 
 
@@ -464,7 +465,7 @@ def _query_rows(rows: list[dict[str, Any]], sql: str) -> list[tuple]:
 
 def run_model_build(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
                     script: Script | None) -> tuple[list[Check], dict[str, Any]]:
-    from prism.core import model_agent, modelling, request_agent, request_delivery, request_fixes
+    from prism.core import asked_changes, model_agent, modelling, request_agent, request_delivery, request_fixes
     from prism.core.model_spec import ModelSpec, model_sql
 
     inp, expect = case.input, case.expect
@@ -475,19 +476,23 @@ def run_model_build(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
     req = _model_request(case, domain)
     fixing = case.feature == "fix_with_agent"
     note, earlier = None, None
-    if fixing:
+    points = [asked_changes.point(p["id"], p.get("problem"), p["change"]) for p in inp.get("points") or []]
+    if points:  # several review points in one build: each one needs its own answer (D208)
+        req["model_name"], note = name, asked_changes.note(points)
+    elif fixing:
         line = {"id": inp["line"]["id"], "text": inp["line"]["text"], "message": inp["line"]["message"],
                 "status": "failed"}
         req["model_name"] = name
         plan = request_fixes.plan(ws, req, line)
         option = next(o for o in plan["options"] if o["kind"] == "model" and o["action"].get("note"))
         note = option["action"]["note"]
+    if fixing:
         earlier = ModelSpec.model_validate({**ref.model_dump(exclude_none=True), "model": name,
                                             "build": {"mode": "sql", "sql": inp["earlier_sql"]}})
-    prompt = request_delivery._prompt(req, None, note, earlier)  # noqa: SLF001 - the exact prompt a build sends
+    prompt = request_delivery._prompt(req, None, note, earlier, numbered=bool(points))  # noqa: SLF001 - as a build
     ref_sql = model_sql(ref)
     if script is not None and not script.replies:
-        script.replies = _model_stub(ref_sql, list(ref.key), note)
+        script.replies = _model_stub(ref_sql, list(ref.key), note, points)
     skill = request_agent.LAYER_SKILL.get(ref.layer, "conform_and_join")
     out = model_agent.draft_model(ws, llm, domain, name, ref.layer, inputs, skill, prompt)
     info = {"tries": out.get("tries", 0), "drafter": out["drafter"], "notice": out.get("notice")}
@@ -520,7 +525,7 @@ def run_model_build(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
     checks.append(Check("same rows as the known good model", share, 4,
                         f"{share:.0%} of rows match on {len(compare)} columns"
                         + (f"; values differ in {_names(differ)}" if differ else "")))
-    if fixing and inp["line"].get("check_sql"):
+    if fixing and (inp.get("line") or {}).get("check_sql"):
         try:
             bad = _query_rows(got["rows"], inp["line"]["check_sql"])
             holds, detail = (1.0 if not bad else 0.0), (f"{len(bad)} rows still break {inp['line']['id']}"
@@ -532,6 +537,11 @@ def run_model_build(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
         said = [c for c in out.get("changes") or [] if c.get("done") in ("yes", "already")]
         checks.append(Check("says what it changed", 1.0 if said else 0.0, 1,
                             said[0]["how"][:120] if said else "no change marked as made"))
+    if points:
+        silent = [r["id"] for r in asked_changes.with_answers(points, out.get("changes") or [])
+                  if r["id"] and r["done"] == "unknown"]
+        checks.append(Check("an answer on every point", _fraction(len(points) - len(silent), len(points)), 4,
+                            "no answer: " + ", ".join(silent) if silent else f"all {len(points)} answered"))
     checks.append(_tries_check(info["tries"]))
     checks.append(_plain_check([*(out["spec"].get("agent") or {}).get("rationale", [])]))
     return checks, info
