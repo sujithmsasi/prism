@@ -137,15 +137,14 @@ def _names(value: Any) -> list[str]:
 
 def _matches(what: Any, asked: list[str], known: list[str], single: bool) -> dict[str, list[str]]:
     """Missing column -> the columns that take its place, none for no match. Raises ValueError when it is not usable."""
-    if not isinstance(what, dict):
-        what = {}
-    left = [a for a in asked if a not in what]
+    said = {str(k).lower(): v for k, v in what.items()} if isinstance(what, dict) else {}
+    left = [a for a in asked if a.lower() not in said]
     if left:
         raise ValueError(f"say what takes the place of {', '.join(left)}. Leave it blank (null) when no column does")
     real = {k.lower(): k for k in known}
     out = {}
     for a in asked:
-        names = _names(what[a])
+        names = _names(said[a.lower()])
         if wrong := [n for n in names if n.lower() not in real]:
             raise ValueError(f"there is no column {', '.join(wrong)}")
         if single and len(names) > 1:
@@ -170,6 +169,16 @@ def _condition(rule: str) -> exp.Expression:
 
 def _literals(tree: exp.Expression) -> list[str]:
     return list(dict.fromkeys(v.this for v in tree.find_all(exp.Literal) if v.is_string or v.this not in ("0", "1")))
+
+
+def _only_names(old: exp.Expression, new: exp.Expression, places: dict[str, list[str]]) -> bool:
+    """The new condition is the old one, with one new name for each missing column and nothing else changed."""
+    to = {m.lower(): names[0] for m, names in places.items() if len(names) == 1}
+    renamed = old.copy()
+    for col in list(renamed.find_all(exp.Column)):
+        if name := to.get(col.name.lower()):
+            col.set("this", exp.to_identifier(name))
+    return renamed.sql("duckdb", normalize=True) == new.sql("duckdb", normalize=True)
 
 
 def _same_rule(a: str, b: str) -> bool:
@@ -197,10 +206,16 @@ def _new_rule(check: dict[str, Any], answer: dict[str, Any], spec: ModelSpec, ou
     if twin:
         return {"after": None, "columns": places, "how": _TWIN.format(twin), "facts": [_IS_THERE]}
     facts = []
-    was, now = _literals(_condition(check["before"]["rule"])), _literals(tree)
+    old = _condition(check["before"]["rule"])
+    was, now = _literals(old), _literals(tree)
     if any(v == sensitive_data.HIDDEN or v in {sensitive_data.shape(w) for w in was if sensitive_data.shape(w) != w}
            for v in now if v not in was):
         raise ValueError("the rule has a value that PRISM hides from the AI. Change this check by hand")
+    if not _only_names(old, tree, places):
+        facts.append(("medium", "The agent changed more than the column names. Compare the old and the new check."))
+    known = {c.name.lower() for c in old.find_all(exp.Column)} | {n.lower() for names in places.values() for n in names}
+    if more := sorted(used - known):
+        facts.append(("medium", f"The new check also looks at {', '.join(more)}, which the old one did not."))
     if lost := [v for v in was if v not in now]:
         facts.append(("medium", f"The new check no longer has these values: {', '.join(lost)}."))
     if added := [v for v in now if v not in was]:
@@ -388,8 +403,7 @@ def _judged(item: dict[str, Any], attempt: int) -> dict[str, Any]:
             facts.append(("medium", "The new check runs, but it does not pass on the test data. Look at the result."))
         if attempt > 1:
             facts.append(("medium", f"The agent needed {attempt} tries."))
-        facts.append(("high", "Every column in the new check exists, and the check runs."))
+        facts = facts or [("high", "Only the column names changed, and the check passes on the test data.")]
     sure = ai_review.combine([ai_review.signal(*f) for f in facts])
-    # `pick`: ticked when the page first shows it. A person must choose a weaker or failing check, or a removal.
-    pick = bool(item["after"]) and sure["level"] != "low" and item["result"]["status"] != "failed"
-    return {**item, "confidence": sure, "pick": pick}
+    # `pick`: ticked when the page first shows it. Only a check with new names and nothing else changed is.
+    return {**item, "confidence": sure, "pick": bool(item["after"]) and sure["level"] == "high"}

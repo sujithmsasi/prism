@@ -120,6 +120,22 @@ def test_prism_says_which_part_and_which_values_a_rewrite_loses(settings, agent)
     assert "no longer has these values: refund, 9001." in why and "not in the old check: chargeback." in why
 
 
+def test_only_a_check_with_new_names_and_nothing_else_changed_is_ticked(settings, agent):
+    data = _model(settings, [_rule("same", "NOT is_back OR Net < 100000"), _rule("made", "net > -100000"),
+                             _rule("narrow", "ref = 'P1' OR net > -100000")])
+    agent.say([_answer("same", "not (is_new) or signed_amount<100000", {"is_back": "is_new", "net": "signed_amount"}),
+               _answer("made", "signed_amount + 0 > -100000", {"net": "signed_amount"}),
+               _answer("narrow", "psp_reference = 'P1' OR status IS NULL OR signed_amount > -100000",
+                       {"ref": "psp_reference", "net": "signed_amount"})])
+    data["build"]["sql"] = data["build"]["sql"].replace("txn.status,", "txn.status, txn.amount > 0 AS is_new,")
+    items = {i["name"]: i for i in check_rewrite.rewrite(settings, D, data)["items"]}
+    assert {n: (i["confidence"]["level"], i["pick"]) for n, i in items.items()} == {
+        "same": ("high", True), "made": ("medium", False), "narrow": ("medium", False)}
+    assert items["made"]["result"]["status"] == "passed"
+    assert "changed more than the column names" in items["made"]["confidence"]["reasons"][0]
+    assert "The new check also looks at status, which the old one did not." in items["narrow"]["confidence"]["reasons"]
+
+
 def test_a_rewrite_that_repeats_another_check_only_removes_the_old_one(settings, agent):
     data = _model(settings, [_rule("have", "psp_reference IS NOT NULL"), _rule("old1", "ref1 IS NOT NULL"),
                              _rule("old2", "ref2 IS NOT NULL"), _rule("old3", "ref3 IS NOT NULL")])

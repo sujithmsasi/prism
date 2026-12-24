@@ -61,7 +61,7 @@ export function OutOfDateChecks({ domain, spec, checks, params, requestHref, onR
             <Bot className="size-4 text-primary" />
             <div className="min-w-0 flex-1 text-sm">
               <div className="font-medium">What the agent suggests</div>
-              <div className="text-xs text-muted-foreground">Compare the old and the new check. Tick the ones you agree with.</div>
+              <div className="text-xs text-muted-foreground">Compare the old and the new check, and tick the ones you agree with. PRISM ticks a check only when its names changed and nothing else.</div>
             </div>
             <Button size="sm" disabled={!chosen.length} onClick={() => { const next = applyRewrites(spec, chosen); onChange(next.spec, next.undo); }}>
               Use the ticked ones ({chosen.length})
@@ -126,7 +126,7 @@ function Suggestion({ item, ticked, onTick }: { item: CheckRewrite; ticked: bool
           </ul>
         )}
         {item.result && item.result.status !== "passed" && <p className="text-xs text-muted-foreground">{item.result.message}</p>}
-        <ConfidenceNote confidence={item.confidence} />
+        {item.after ? <ConfidenceNote confidence={item.confidence} /> : <p className="text-xs text-muted-foreground">{item.confidence.reasons.join(" ")}</p>}
       </div>
     </li>
   );

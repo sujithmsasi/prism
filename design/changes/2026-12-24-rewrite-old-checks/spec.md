@@ -16,8 +16,9 @@
 - PRISM checks each answer: the names exist, each missing column has an answer, the rule is not always true, and it runs. What is
   wrong goes back to the agent, at most twice. A new check that runs and fails does not go back, so the agent cannot bend a
   check until it passes.
-- PRISM says how sure it is from facts: a missing column with no match, a value the agent added or left out, a check that
-  now fails, and how many tries it took.
+- PRISM says how sure it is from facts: a missing column with no match, a condition where more than the names changed, a
+  column or value the agent added or left out, a check that now fails, and how many tries it took. Only a check where the
+  names changed and nothing else is "high", and only such a check is ticked at the start.
 - Nothing is saved. The answer goes to the page. A rule keeps its name and its "Warn only" or "Stop the run". A worked
   example that is changed must be read by a person again (D162).
 - API and CLI: `POST /api/domains/{domain}/models/rewrite-checks` with the spec. The AI use page gets the part "Old checks".
@@ -34,14 +35,15 @@
 | A3 | test | an answer with a wrong name, no answer for a column, or a rule that is always true | PRISM reads it | it goes back to the agent with the reason, and is left out if it stays wrong |
 | A4 | test | a new check that runs and finds bad rows | PRISM reads it | it is shown as failing, and does not go back to the agent |
 | A5 | test | a worked example | the agent rewrites it | only column names change. No value changes |
-| A6 | test, ui | a rewrite that loses a part of the check | it is shown | it says which part is lost, is marked low, and is not picked at the start |
+| A6 | test, ui | a rewrite that loses a part of the check | it is shown | it says which part is lost, is marked low, and is not ticked at the start |
+| A10 | test, ui | a rewrite that changes more than the names | it is shown | it says so, names each new column, and is not ticked at the start |
 | A7 | test, ui | picked rewrites | the person uses them | the draft has the new checks, the tests run again, and Undo brings the old ones back |
 | A8 | test, ui | no AI connection | the person asks the agent | a plain message says why, and the checks stay as they are |
 | A9 | test, ui | a worked example whose input column is gone | Verify opens | it is in the box with the other old checks |
 
 ## Tests to write first
-- A1 to A6, A8, A9: `tests/test_check_rewrite.py`
-- A1, A6 to A9: `web/src/pages/rewriteChecks.test.tsx`
+- A1 to A6, A8 to A10: `tests/test_check_rewrite.py`
+- A1, A6 to A10: `web/src/pages/rewriteChecks.test.tsx`
 
 ## Standards check
 - thin-front-ends: core picks the checks, asks the agent and judges the answers. The page only shows and picks.
