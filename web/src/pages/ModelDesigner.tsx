@@ -1079,7 +1079,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
         <Step n={5} title="Review and publish" description="Check the target columns, save, publish, then run locally to build the Iceberg table.">
           <div className="grid gap-3 md:grid-cols-5">
             <Summary label="Layer" value={<span className="capitalize">{spec.layer}</span>} />
-            <Summary label="Speed" value={speedLabel(spec.freshness_tier)} tone={spec.freshness_tier ? undefined : "warn"} />
+            <Summary label="Latency" value={speedLabel(spec.freshness_tier)} tone={spec.freshness_tier ? undefined : "warn"} />
             <Summary label="Inputs" value={spec.inputs.length} />
             <Summary label="Built with" value={spec.build.mode === "sql" ? "SQL" : spec.build.mode === "steps" ? `${spec.build.steps?.length ?? 0} steps` : "Visual mapping"} />
             <Summary label="Key" value={<Mono className="text-sm">{spec.key.join(", ") || "none"}</Mono>} />

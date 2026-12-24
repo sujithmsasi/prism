@@ -71,8 +71,8 @@ def register(settings: Settings, domain: str) -> dict[str, Any]:
         if r["kind"] in ("child_table", "base_copy"):
             continue  # speed and owner are set on the object, which carries the flags
         if r["speed"] is None:
-            r["flags"].append(_flag("no_speed", "No speed is set. Choose one, so that people know when to expect new "
-                                                "data."))
+            r["flags"].append(_flag("no_speed", "No latency is set. Choose one, so that people know when to expect "
+                                                "new data."))
         if r["owner"] is None:
             r["flags"].append(_flag("no_owner", "No owner is named. Name one on the spec, or on the domain to cover "
                                                 "all its tables."))
@@ -140,18 +140,18 @@ def _speed_flags(row: dict[str, Any], feeds: list[dict[str, Any]], models: dict[
     if speed != "end_of_day" and row["layer"] not in END_LAYERS:
         speeds = [models[f["model"]].freshness_tier for f in feeds]
         if not feeds:
-            out.append(_flag("fast_unused", f"The speed is {label}, but no published master or mart uses this table. "
+            out.append(_flag("fast_unused", f"The latency is {label}, but no published master or mart uses this table. "
                                             "Change it to End of day, or publish the model that needs it."))
         elif None not in speeds:
             fastest = max(speeds, key=freshness.rank)
             if freshness.rank(fastest) < freshness.rank(speed):
-                out.append(_flag("faster_than_users", f"The speed is {label}, but the masters and marts that use it "
-                                                      f"are {freshness.TIER_LABELS[fastest]} at most. A slower speed "
+                out.append(_flag("faster_than_users", f"The latency is {label}, but the masters and marts that use it "
+                                                      f"are {freshness.TIER_LABELS[fastest]} at most. A slower refresh "
                                                       "would be enough."))
     slowest = standards[speed]["slowest"]
     if slowest and freshness.minutes(row["every"]) > freshness.minutes(slowest):
-        out.append(_flag("slower_than_speed", f"The speed is {label}, but the refresh is every {row['every']}. The "
-                                              f"slowest allowed for this speed is {slowest}."))
+        out.append(_flag("slower_than_speed", f"The latency is {label}, but the refresh is every {row['every']}. "
+                                              f"The slowest refresh allowed for it is every {slowest}."))
     return out
 
 

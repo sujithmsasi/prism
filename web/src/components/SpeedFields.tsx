@@ -1,4 +1,4 @@
-// Speed, expected refresh and allowed delay of a table (D183), the same fields for objects and models.
+// Latency, expected refresh and allowed delay of a table (D183), the same fields for objects and models.
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type FieldError, type Refresh } from "@/api";
@@ -71,7 +71,7 @@ export function SpeedFields({ value, onChange, errors = [], allowUnset = false, 
   value: SpeedValue;
   onChange: (next: { freshness_tier: string | null; refresh: Refresh | null }) => void;
   errors?: FieldError[];
-  /** A model may have no speed yet; an object always has one. */
+  /** A model may have no latency yet; an object always has one. */
   allowUnset?: boolean;
   className?: string;
 }) {
@@ -86,9 +86,9 @@ export function SpeedFields({ value, onChange, errors = [], allowUnset = false, 
   };
   return (
     <div className={cn("grid gap-4 md:grid-cols-3", className)}>
-      <Labelled label="Speed" errors={at("freshness_tier")}>
-        {/* A new speed starts from its own standard: "every 1 day" means nothing for an intraday table. */}
-        <NativeSelect aria-label="Speed" value={speed ?? ""} onChange={(e) => onChange({ freshness_tier: e.target.value || null, refresh: null })}>
+      <Labelled label="Latency" hint="How soon new data reaches this table." errors={at("freshness_tier")}>
+        {/* A new latency starts from its own standard: "every 1 day" means nothing for an intraday table. */}
+        <NativeSelect aria-label="Latency" value={speed ?? ""} onChange={(e) => onChange({ freshness_tier: e.target.value || null, refresh: null })}>
           {allowUnset && <option value="">Not set</option>}
           {SPEEDS.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
         </NativeSelect>

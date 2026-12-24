@@ -1483,6 +1483,15 @@ Revisit if: the rows under a failed rule need the same (only the columns the rul
 Why: the load's own checks compare a batch with itself. A delete that an incremental extract cannot see, a file that stopped, or a wrong amount passes all of them. A difference that the source explains by itself must not raise an alarm, or people stop reading the page.
 Revisit if: the first run on a real source takes too long, or a landed file is too large to read again (the limit is 10 lakh rows).
 
+## D206. Screens and messages say "Latency", and the register shows what to check below each table
+- Every label, flag and refusal about `freshness_tier` says "Latency" (how soon new data reaches the table). The values stay End of day, Intraday and Near real time.
+- Names that other programs read do not change: `freshness_tier` in specs, `speed` in the API and in `prism-register/v1`. Code keeps `speed` too.
+- "Speed options" and "Speed tip" on model steps stay: they are about how fast a job runs.
+- In the register, what to check stands below the table's row, across every column. Few tables have a flag, and its own column took a quarter of the width and pushed the text past the edge.
+- "Standard" is not repeated under each time. Only a table with its own time is marked ("Own value").
+Why: "speed" can also mean how fast a job runs, and latency is the usual word for how late data is.
+Revisit if: a new version of the register export is made; its field can then be named `latency`.
+
 ## Open
 - End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
@@ -1525,7 +1534,7 @@ Revisit if: the first run on a real source takes too long, or a landed file is t
 - AI evals (D166, D174, D175): floors for models other than claude-opus-5-5, which cases run on every pull request that touches a prompt, and whether eval results go to IRIS as release evidence
 - AI readiness (D140, D154): the organisation's classification levels and tags (the default scheme in `sensitive_data` stands until then; a first table of levels is in `skills/data-classification`, with where it differs from the scheme), the directory group behind the admin role
 - Change list (D187): which LUMEN release writes it, how many days of it to keep, for objects and for models (D196)
-- Speed and register (D183): which dashboard reads the export and how, whether the standards (30 minutes, 5 minutes) are right, and which LUMEN release accepts the new spec fields
+- Latency and register (D183): which dashboard reads the export and how, whether the standards (30 minutes, 5 minutes) are right, and which LUMEN release accepts the new spec fields
 - VS Code and Cursor extension (D146): whether the org laptop allows `.vsix` installs, Cursor and the Red Hat YAML extension; which private marketplace; whether engineers may save straight to repo files; when single sign-on lets it use a shared server; the publisher id
 - REST API ingestion (D176): how the first API (booking times) signs in, pages and filters by date, its network and volume, and the time zone of its times
 - JSON files (D178): the real MDM export's size, layout, number of files, daily change and way of showing deletes and merges; which nested lists are read downstream; whether one core of a Lambda reads as fast as the test machine; whether JSON objects join run groups
