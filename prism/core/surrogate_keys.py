@@ -100,11 +100,11 @@ def says(settings: Settings, spec: ModelSpec, before: str | None = None) -> str:
     now = {link.column: _of_link(target(settings, spec.domain, link)) for link in spec.links}
     if spec.surrogate_key:
         now[spec.surrogate_key] = _of_key(spec)
-    old = {c: p for c, p in _said(before).items() if p.startswith("link-")} if spec.keeps_history else {}
+    old = {c: p for c, p in entries(before).items() if p.startswith("link-")} if spec.keeps_history else {}
     return ",".join(f"{c}={p}" for c, p in (old | now).items())
 
 
-def _said(text: str | None) -> dict[str, str]:
+def entries(text: str | None) -> dict[str, str]:
     return dict(part.split("=") for part in (text or "").split(",") if part)
 
 
@@ -123,7 +123,7 @@ def _not_there(spec: ModelSpec, types: Mapping[str, str], versions: bool, said: 
     """The columns of the surrogate key that the table does not have yet, or that hold something else."""
     if not spec.surrogate_key:
         return []
-    if _said(said).get(spec.surrogate_key) != _of_key(spec):
+    if entries(said).get(spec.surrogate_key) != _of_key(spec):
         return [spec.surrogate_key, *([version_column(spec.surrogate_key)] if versions else [])]
     kinds = {spec.surrogate_key: ("string",) if spec.surrogate_key_type == "text" else ("bigint", "int64")}
     if versions:
@@ -366,7 +366,7 @@ def check_links(settings: Settings, spec: ModelSpec, columns: Iterable[str], sai
     `columns`: of the table, also the ones that only old versions have. `said`: what it says about its keys."""
     if not rows_stay(spec):
         return
-    before, now, stored = _said(said), _said(says(settings, spec)), set(columns)
+    before, now, stored = entries(said), entries(says(settings, spec)), set(columns)
     for link in spec.links:
         if link.column in stored and before.get(link.column) != now[link.column]:
             raise LinkError(f"Rows that stay in {spec.layer}.{spec.model} have values in {link.column} that do not fit the surrogate key "
@@ -438,7 +438,7 @@ def sql_checks(settings: Settings, spec: ModelSpec) -> list[dict[str, Any]]:
     if spec.surrogate_key:
         kinds = {c.name: c.type for c in spec.columns}
         kinds[spec.surrogate_key] = "string" if spec.surrogate_key_type == "text" else "bigint"
-        own = {"name": OWN, "table": f"{spec.layer}.{spec.table_name}", "columns": {c: kinds.get(c) for c in (*spec.key, spec.surrogate_key)}}
+        own = {"name": OWN, "table": f"{spec.layer}.{spec.table_name}", "rows": "all", "other_types": "skip", "columns": {c: kinds.get(c) for c in (*spec.key, spec.surrogate_key)}}
         for name, sql, tables in zip(("no_clash", "no_clash_with_table"), _clash_sql(spec), ([], [own])):
             out.append({"name": f"{spec.surrogate_key}_{name}", "on_failure": "fail", "tables": tables,
                         "sql": f"SELECT COUNT(*) AS failed_rows FROM ({sql}) AS c"})
@@ -447,7 +447,8 @@ def sql_checks(settings: Settings, spec: ModelSpec) -> list[dict[str, Any]]:
         needs = {to.spec.surrogate_key: "string" if to.as_text else "bigint",
                  **({settings.scd2("effective_from"): "timestamp"} if link.as_of else {})}
         out.append({"name": f"{link.column}_match", "on_failure": link.no_match,
-                    "tables": [{"name": f"{OTHER}{n}", "table": to.table, "columns": needs}],
+                    "tables": [{"name": f"{OTHER}{n}", "table": to.table, "rows": "all" if link.as_of else "latest", "other_types": "fail",
+                                "columns": needs}],
                     "sql": f"SELECT n AS failed_rows FROM ({_missing_sql(settings, spec, link, n)[1]}) AS c"})
     return out
 

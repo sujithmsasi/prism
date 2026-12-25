@@ -1080,6 +1080,28 @@ def model_records(settings: Settings, domain: str, model: str) -> list[dict[str,
     return json.loads(path.read_text(encoding="utf-8")).get("publishes", [])
 
 
+def all_model_records(settings: Settings, domain: str) -> dict[str, list[dict[str, Any]]]:
+    """The publishes of every model of the domain, also of one that was deleted since."""
+    folder = _model_record_path(settings, domain, "x").parent
+    return {path.stem: model_records(settings, domain, path.stem) for path in sorted(folder.glob("*.json"))}
+
+
+def _link_notes(settings: Settings, domain: str, model: str) -> list[str]:
+    """The published jobs that link to this model and look for other numbers than it has now."""
+    from prism.core import modelling
+
+    stale = []
+    for name, entries in all_model_records(settings, domain).items():
+        try:
+            spec = modelling.load_model(settings, domain, name, prefer_draft=False)[0]
+        except (catalog.NotFound, ValueError):
+            continue
+        links = {k.column for k in spec.links if k.model == model}
+        stale += [name] if links & set(history_job.changed_links(settings, spec, entries[-1].get("keys"))) else []
+    return [f"The key of this model has changed, and these models link to it: {', '.join(stale)}. Their jobs look for the old numbers. "
+            "Publish them again after this model."] if stale else []
+
+
 def _model_append(settings: Settings, domain: str, model: str, entry: dict[str, Any]) -> None:
     with _lock:
         path = _model_record_path(settings, domain, model)
@@ -1258,7 +1280,7 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
         bundle = _model_bundle_on_tree(settings, gh, repo, tree, bundle, domain, model, adapter, repo_name)
         keep_lumen_consistent(settings, gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
-        readers = history_job.move_together(settings, gh, repo, tree, bundle, _put)
+        readers = history_job.move_together(settings, gh, repo, tree, bundle, _put, all_model_records(settings, domain))
         add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
@@ -1282,7 +1304,7 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
         "files": files,
         "refusal": next(iter(held), None),
         "warnings": (held + bundle.warnings + history_job.notes(bundle.job) + _model_warnings(files, tree, bundle, repo)
-                     + _live_mart_notes(settings, domain, model)
+                     + _live_mart_notes(settings, domain, model) + _link_notes(settings, domain, model)
                      + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),
         "repo_error": repo_error, "repo_empty": repo_empty, "token_warning": token_warning,
         "publishable": not held and not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,
@@ -1358,7 +1380,7 @@ def open_model_pull_request(settings: Settings, domain: str, model: str, adapter
         tree = gh.tree(repo.repo, base_sha)
         bundle = _model_bundle_on_tree(settings, gh, repo, tree, bundle, domain, model, adapter, repo_name)
         keep_lumen_consistent(settings, gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
-        if readers := history_job.move_together(settings, gh, repo, tree, bundle, _put):
+        if readers := history_job.move_together(settings, gh, repo, tree, bundle, _put, all_model_records(settings, domain)):
             raise PublishError(readers[0])
         add_archive_parameter(gh, repo, tree, bundle)
         files = _compare(bundle, tree)
@@ -1395,6 +1417,7 @@ def open_model_pull_request(settings: Settings, domain: str, model: str, adapter
         "lumen_version": bundle.lumen_version, "lumen_source": bundle.lumen_source, "files": sorted(writes),
         "deploy_mode": repo.deploy, "opened_by": published_by, "opened_at": _now(),
         **({"code_lists": bundle.job["code_lists"]} if bundle.job.get("code_lists") else {}),
+        **({"keys": bundle.job["compiled"]["keys"]["value"]} if bundle.job["compiled"].get("keys") else {}),
     }
     _model_append(settings, domain, model, entry)
     return {"publish": entry, "status": model_status(settings, domain, model)}
@@ -1421,9 +1444,11 @@ def model_status(settings: Settings, domain: str, model: str) -> dict[str, Any]:
     last = _pull_state(settings, dict(history[-1]), out)
     try:
         now = modelling.load_model(settings, domain, model, prefer_draft=False)[0]
-        current, last["changed_lists"] = now.spec_version, history_job.changed_lists(settings, now, last.get("code_lists") or [])
+        current = now.spec_version
+        last["changed_lists"] = history_job.changed_lists(settings, now, last.get("code_lists") or [])
+        last["changed_links"] = history_job.changed_links(settings, now, last.get("keys"))
     except catalog.NotFound:
-        current, last["changed_lists"] = last["version"], []
+        current, last["changed_lists"], last["changed_links"] = last["version"], [], []
     last["behind"] = current > last["version"]
     last["current_version"] = current
     out["latest"] = last

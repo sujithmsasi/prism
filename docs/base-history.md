@@ -195,6 +195,7 @@ totals would be too high. So PRISM looks at each model job in the repositories o
   also not its version.
 - A job in another repository of the domain stops the publish. Publish that model again first.
 - A job on an older LUMEN release stops the publish too. Move it to the newer release first.
+- A reader whose pull request is still open stops the publish. Merge or close that pull request first.
 - If PRISM cannot read a repository of the domain, it stops as well.
 
 The jobs can be deployed in any order. A reader with the mark gets all rows until the table keeps versions, and from then on only

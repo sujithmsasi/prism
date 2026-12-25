@@ -245,11 +245,11 @@ def _published(settings: Settings, domain: str, name: str) -> CodeList:
     raise CodeListError(f"{domain} has no code list {name}. Make it on the Code lists page, or remove it from this model")
 
 
-def stamps(settings: Settings, spec: ModelSpec) -> list[dict[str, Any]]:
+def stamps(settings: Settings, spec: ModelSpec, only: str | None = None) -> list[dict[str, Any]]:
     """Which copy of each list a job of this model has: the version, None for one that came with the repository, and a digest of the
     values that the model takes from it."""
     out = []
-    for name in dict.fromkeys(use.list for use in spec.codes):
+    for name in dict.fromkeys(use.list for use in spec.codes if only in (None, use.list)):
         made = _versions(_paths(settings, spec.domain, name)["versions"])
         taken = [[use.system, _values(settings, spec, use)] for use in spec.codes if use.list == name]
         out.append({"list": name, "version": made[-1]["version"] if made else None,

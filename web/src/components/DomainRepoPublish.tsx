@@ -252,6 +252,11 @@ function RepoPanelView({
                 Publish again to send the new values.
               </div>
             )}
+            {!latest.behind && !!latest.changed_links?.length && (
+              <div className="text-xs text-warning">
+                The key of a linked model has changed, so {latest.changed_links.join(", ")} finds no rows with the job in the domain repository. Publish again.
+              </div>
+            )}
             {data.error && <div className="text-xs text-danger">Could not read the pull request: {data.error}</div>}
           </CardContent>
         )}

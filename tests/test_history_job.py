@@ -89,8 +89,8 @@ def in_repo(gh, name, repo=REPO["repo"]) -> dict:
     return json.loads(fake.commits[fake.branches["main"]][job_file(name)])
 
 
-def plain(**over) -> dict:
-    return card(history="scd1", **over)
+def plain(*sql, **over) -> dict:
+    return card(*sql, history="scd1", **over)
 
 
 # The job of the model itself --------------------------------------------------------------------------------------------
@@ -147,7 +147,7 @@ def test_the_checks_are_sql_that_counts_the_wrong_rows(world):
     assert run_check(checks["payment_sk_no_clash"], __out=out) == [[(1,)]]
     assert run_check(checks["kind_codes"], __out=out) == [[(2,)], [("ZZ", 2)]]
     there, = checks[f"{SK}_match"]["tables"]
-    assert there == {"name": "__keys_other_0", "table": f"master.{CARD}", "columns": {SK: "bigint"}}
+    assert there == {"name": "__keys_other_0", "table": f"master.{CARD}", "rows": "latest", "other_types": "fail", "columns": {SK: "bigint"}}
     cards = pa.table({SK: [surrogate_keys.number(["10"])]})
     assert run_check(checks[f"{SK}_match"], __out=out, __keys_other_0=cards) == [[(1,)]]  # card 11; the blank is no mistake
     own, = checks["payment_sk_no_clash_with_table"]["tables"]
@@ -161,7 +161,7 @@ def test_a_link_to_a_version_reads_all_versions_in_aws(world):
     history = next(i for i in out["inputs"] if i["ref"] == CARD)
     assert history["read"] == "history" and "rows" not in history
     match, = out["compiled"]["checks"]
-    assert match["tables"][0]["columns"] == {SK: "bigint", FROM: "timestamp"}
+    assert match["tables"][0]["rows"] == "all" and match["tables"][0]["columns"] == {SK: "bigint", FROM: "timestamp"}
 
 
 def test_the_job_says_which_links_must_be_the_same_as_before(world):
@@ -219,7 +219,7 @@ def test_a_reader_on_an_older_release_stops_the_publish(world, gh):
         send(s, gh, name)
     publish(s, card())
     shown = domain_publish.model_preview(s, D, CARD)
-    assert not shown["publishable"] and f"{SALES} reads master.{CARD}, and its job uses LUMEN 0.13.0" in shown["refusal"]
+    assert not shown["publishable"] and f"{SALES} reads master.{CARD}, and its job in {REPO['repo']} uses LUMEN 0.13.0" in shown["refusal"]
     with pytest.raises(PublishError, match="It would count the old versions too"):
         domain_publish.open_model_pull_request(s, D, CARD)
 
@@ -232,7 +232,7 @@ def test_a_reader_in_another_repository_goes_first(world, gh):
     send(s, gh, CARD)
     send(s, gh, SALES, repo_name="other")
     publish(s, card())
-    with pytest.raises(PublishError, match=f"its job is in example-org/other-aws.*Publish {SALES} again first"):
+    with pytest.raises(PublishError, match=f"its job is in example-org/other-aws.*Publish {SALES} there again first"):
         domain_publish.open_model_pull_request(s, D, CARD)
     publish(s, reader(description="again"))
     send(s, gh, SALES, repo_name="other")
@@ -256,7 +256,8 @@ def test_a_reader_with_an_older_release_waits_only_when_the_table_has_history_th
     publish(s, card())
     publish(s, reader())
     lumen_pins.set_pin(s, D, "models", SALES, "0.13.0")
-    send(s, gh, SALES)  # the table keeps no versions in AWS yet
+    old = json.loads(send(s, gh, SALES)[job_file(SALES)])  # the table keeps no versions in AWS yet
+    assert "rows" not in old["inputs"][0] and CAN not in old["requires"]  # an older release can refuse a field that it does not know
     lumen_pins.set_pin(s, D, "models", SALES, "0.14.0")
     publish(s, reader(description="two"))
     send(s, gh, SALES)
@@ -276,14 +277,120 @@ def test_a_new_default_release_cannot_take_a_job_back(world, gh):
         domain_publish.open_model_pull_request(s, D, MODEL)
 
 
-def test_a_live_mart_and_the_day_check_name_the_latest_rows(world):
-    s = world.settings
+def test_the_day_check_of_a_table_with_history_counts_the_latest_rows(world):
+    publish(world.settings, card(day_check={"lines": [{"name": "n", "input": "s", "input_value": "COUNT(*)", "table_value": "COUNT(*)"}]}))
+    assert job(world.settings, CARD)["day_check"]["table_rows"] == "latest"
+
+
+def test_a_live_mart_reads_the_saved_table_only_for_its_check(settings, gh):
+    """Its rows come from the objects, but the end of day check compares it with the table that keeps versions."""
+    link(settings, NEW)
+    publish(settings, {**plain("SELECT p.pan_id AS card_id, p.issuer_country AS country FROM p"), "inputs": [{"ref": "paninfo", "alias": "p"}]})
     line = {"name": "cards", "input": "c", "input_value": "COUNT(*)", "table_value": "SUM(cards)"}
-    publish(s, card(day_check={"lines": [{"name": "n", "input": "s", "input_value": "COUNT(*)", "table_value": "COUNT(*)"}]}))
-    assert job(s, CARD)["day_check"]["table_rows"] == "latest"
-    publish(s, reader(day_check={"lines": [line]}))
-    out = job(s, SALES)
-    assert out["inputs"][0]["rows"] == "latest" and out["day_check"]["table_rows"] == "all"
+    live = reader(inputs=[{"ref": CARD, "alias": "c", "kind": "model", "read": "live"}], day_check={"lines": [line]})
+    publish(settings, live)
+    for name in (CARD, SALES):
+        send(settings, gh, name)
+    publish(settings, {**card("SELECT p.pan_id AS card_id, p.issuer_country AS country FROM p"), "inputs": [{"ref": "paninfo", "alias": "p"}]})
+    assert job_file(SALES) in send(settings, gh, CARD)
+    marked = in_repo(gh, SALES)
+    assert marked["day_check"]["inputs"][0]["rows"] == "latest" and CAN in marked["requires"]
+    assert marked["day_check"]["digest"] == job_bundle.compiled_digest(marked["day_check"])
+    publish(settings, {**live, "description": "again"})
+    assert CAN in json.loads(send(settings, gh, SALES)[job_file(SALES)])["requires"]
+    lumen_pins.set_pin(settings, D, "models", SALES, "0.13.0")
+    publish(settings, {**live, "description": "three"})
+    with pytest.raises(PublishError, match="which keeps old versions in AWS"):
+        domain_publish.open_model_pull_request(settings, D, SALES)
+
+
+# A reader where nobody looks --------------------------------------------------------------------------------------------
+
+def test_a_reader_in_a_repository_that_is_no_longer_linked_stops_the_publish(world, gh, monkeypatch):
+    s = world.settings
+    link(s, {**NEW, "name": "main", "default": True}, {"repo": "example-org/other-aws", "lumen_version": "0.14.0", "name": "other"})
+    publish(s, plain())
+    publish(s, reader())
+    send(s, gh, SALES, repo_name="other")
+    link(s, NEW)
+    publish(s, card())
+    with pytest.raises(PublishError, match=f"{SALES} reads master.{CARD}, and its job is in example-org/other-aws"):
+        domain_publish.open_model_pull_request(s, D, CARD)
+    # It may be gone, so this alone does not stop the publish for ever
+    monkeypatch.setattr(gh.repos["example-org/other-aws"], "branch_sha", lambda *a: (_ for _ in ()).throw(GitHubError("Not found on GitHub (404)", 404)))
+    shown = domain_publish.model_preview(s, D, CARD)
+    assert shown["publishable"] and any("were published to it earlier" in w for w in shown["warnings"])
+
+
+def test_a_reader_in_another_folder_of_the_repository_gets_the_mark(world, gh):
+    s = world.settings
+    publish(s, plain())
+    publish(s, reader())
+    for name in (CARD, SALES):
+        send(s, gh, name)
+    link(s, {**NEW, "root": "teams/fin"})
+    publish(s, card())
+    assert job_file(SALES) in send(s, gh, CARD)
+    assert in_repo(gh, SALES)["inputs"][0]["rows"] == "latest"
+
+
+def test_a_pull_request_that_is_still_open_counts_too(world, gh):
+    s = world.settings
+    publish(s, plain())
+    publish(s, reader())
+    send(s, gh, SALES, merge=False)
+    publish(s, card())
+    with pytest.raises(PublishError, match="its new job is still in pull request #1"):
+        domain_publish.open_model_pull_request(s, D, CARD)
+    gh.repos[REPO["repo"]].merge(1)
+    send(s, gh, CARD, merge=False)
+    lumen_pins.set_pin(s, D, "models", SALES, "0.13.0")
+    publish(s, reader(description="again"))
+    with pytest.raises(PublishError, match="will keep old versions in AWS after pull request #2"):
+        domain_publish.open_model_pull_request(s, D, SALES)
+
+
+# Links -----------------------------------------------------------------------------------------------------------------
+
+def test_the_check_of_a_link_counts_a_key_that_is_gone(world):
+    """The table still has its old version. PRISM looks only at the latest rows, and the job must do the same."""
+    s = world.settings
+    world.put((1, "IN"), (2, "US"))
+    world.run(keyed())
+    world.put((1, "IN"))
+    world.run()
+    world.payments((1, 1, None), (2, 2, None))
+    done = world.run(paid({"no_match": "fail"}), ok=False)
+    assert "1 row has no match" in world.check(done, f"{SK}_match")["message"]
+    for name in (CARD, PAID):
+        modelling.publish_model(s, D, name)
+    check = next(c for c in job(s, PAID)["compiled"]["checks"] if c["name"] == f"{SK}_match")
+    out = pa.table({"card": [1, 2], SK: [surrogate_keys.number([c]) for c in ("1", "2")]})
+    rows = pa.Table.from_pylist([r for r in world.all() if check["tables"][0]["rows"] == "all" or r[LATEST] == "Y"])
+    assert run_check(check, __out=out, __keys_other_0=rows) == [[(1,)]]
+
+
+def test_a_link_that_no_longer_fits_gives_a_message(world, gh):
+    s = world.settings
+    publish(s, keyed())
+    publish(s, paid())
+    publish(s, keyed(key=["card_id", "country"]))
+    with pytest.raises(PublishError, match="must give a column for each key column"):
+        domain_publish.model_preview(s, D, PAID)
+
+
+def test_a_new_kind_of_key_names_the_jobs_that_look_for_the_old_one(world, gh):
+    s = world.settings
+    publish(s, keyed(history="scd1"))
+    publish(s, paid())
+    for name in (CARD, PAID):
+        send(s, gh, name)
+    assert domain_publish.model_status(s, D, PAID)["latest"]["changed_links"] == []
+    publish(s, keyed(history="scd1", surrogate_key_type="text"))
+    assert any(f"these models link to it: {PAID}" in w for w in domain_publish.model_preview(s, D, CARD)["warnings"])
+    assert domain_publish.model_status(s, D, PAID)["latest"]["changed_links"] == [SK]
+    send(s, gh, PAID)
+    assert domain_publish.model_status(s, D, PAID)["latest"]["changed_links"] == []
 
 
 # Code lists -------------------------------------------------------------------------------------------------------------

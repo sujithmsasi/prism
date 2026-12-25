@@ -1142,8 +1142,11 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
     staging (D213). `history`, `keys` and `checks` are for a model that keeps versions or has columns that PRISM adds (D219)."""
     from prism.core import history_job  # it imports job_bundle, which must not need this module first
 
-    added = history_job.compiled(settings, spec)
-    spec, _, repeats = live_model.expand(settings, spec)
+    try:
+        written, (spec, _, repeats) = spec, live_model.expand(settings, spec)
+        added = history_job.compiled(settings, written)
+    except surrogate_keys.LinkError as exc:
+        raise ModelError(str(exc)) from exc
     try:
         params = model_steps.resolve_params(spec)
     except model_steps.StepError as exc:
