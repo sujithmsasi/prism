@@ -149,8 +149,9 @@ links:
 - **A list of codes** for a domain, for example `transaction_type`: the standard value, its meaning, and the source codes
   for each source system. It is a file in `specs/<domain>/codes/`, made on a page or read from an Excel file, and approved
   as a spec.
-- **In a model** a column uses the list: `code: {list: transaction_type, system: aps, from: txn.type}`. PRISM adds a join to
-  the values of the list, never a `CASE`.
+- **In a model** a column uses the list: `codes: [{column: kind, list: transaction_type, system: aps, from_column: txn_type}]`.
+  It is a setting of the model, as a link is, so mapping, SQL and steps can all use it. PRISM adds a join to the values of the
+  list, never a `CASE`.
 - **A code that is not in the list** gives a blank value and a warning with the codes and their counts.
 - **A change in a list** is a change in the logic of each model that uses it. PRISM shows these models before it is
   published. A list can have at most 2,000 codes. A larger one is a table, and is loaded as one.

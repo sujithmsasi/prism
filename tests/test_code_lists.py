@@ -15,12 +15,13 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from prism.api.app import create_app
-from prism.core import catalog, changed_check, code_lists, job_bundle, lineage, live_model, modelling
+from prism.core import access, asset_locks, catalog, changed_check, code_lists, job_bundle, lineage, live_model, modelling
 from prism.core.code_lists import CodeListError
 from prism.core.model_spec import ModelSpec
 from prism.core.modelling import ModelError
 from prism.core.repo_link import DomainRepo
 from prism.core.xlsx import Sheet, workbook
+from tests.test_asset_locks import ENG, LEAD, as_user
 from tests.test_model_history import CARD, D, ENGINES, LATEST, SRC, World, source_model
 from tests.test_model_inputs_engines import spark_ok  # noqa: F401 - a fixture
 
@@ -401,3 +402,18 @@ def test_the_page_works_through_the_api(settings):
     assert client.post(f"{url}/{LIST}/publish").status_code == 409
     assert client.get(f"{url}/no_such").status_code == 404 and client.get(f"{url}/No Such").status_code == 404
     assert client.delete(f"{url}/{LIST}").json()["deleted"] and client.get(url).json() == []
+
+
+def test_a_published_list_is_locked(settings):
+    """As every other spec when roles are on (D171)."""
+    access.set_source(settings, "mock")
+    with as_user(ENG):
+        put_list(settings, publish=False)
+    assert asset_locks.lock_of(settings, "code_list", D, LIST)["owner"] == ENG
+    with as_user(ENG):
+        code_lists.publish(settings, D, LIST)
+        with pytest.raises(asset_locks.LockError, match=f"Code list {LIST} is published"):
+            put_list(settings, publish=False)
+    asset_locks.open_for_change(settings, "code_list", D, LIST, ENG, "Add the codes of a new source.", LEAD)
+    with as_user(ENG):
+        assert put_list(settings, publish=False)["status"] == "draft"

@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 import pyarrow.compute as pc
 
-from prism.core import (catalog, day_check_models, live_model, model_history, model_steps, modelling, past_join, run_log,
+from prism.core import (catalog, code_lists, day_check_models, live_model, model_history, model_steps, modelling, past_join, run_log,
                         sql_reach, standard_columns, surrogate_keys)
 from prism.core.config import Settings
 from prism.core.model_spec import BUILTIN_PARAMS, ModelSpec
@@ -52,7 +52,7 @@ class _Behind:
 
     objects: set[str] = field(default_factory=set)
     of_run: bool = False  # a value of the run goes into the rows, such as the business date
-    specs: dict[str, dict[str, Any]] = field(default_factory=dict)  # each model and object, as it is published now
+    specs: dict[str, Any] = field(default_factory=dict)  # each model, object and code list, as it is published now
     linked: dict[str, str] = field(default_factory=dict)  # models whose versions are looked up, and the model with that link
     keep: list[str] = field(default_factory=list)  # models whose table keeps keys that their inputs do not give any more
 
@@ -73,6 +73,12 @@ def _behind(settings: Settings, spec: ModelSpec, found: _Behind | None = None, o
         found.keep.append(name)
     found.of_run |= bool(live_model._params_used(spec) & BUILTIN_PARAMS.keys())  # noqa: SLF001
     found.specs[name] = spec.model_dump(mode="json", exclude=_WORDS)
+    for use in spec.codes:  # a new version of a list is new logic too (D218)
+        try:
+            pairs = code_lists.published(settings, spec.domain, use.list).pairs(use.system, use.gives)
+        except code_lists.CodeListError as exc:
+            raise ModelError(str(exc)) from exc
+        found.specs[f"code list {use.list} {use.system} {use.gives}"] = pairs
     for_links = {spec.versions_for(k) for k in spec.links if k.as_of}
     for i in spec.inputs:
         if i.kind == "object" and i.read != "live":
