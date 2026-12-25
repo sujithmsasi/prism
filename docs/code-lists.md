@@ -35,7 +35,7 @@ until you press **Save draft**. PRISM reads the first sheet, with one row for ea
 | refund | | fin | 09 |
 
 - The meaning is needed only one time for each value.
-- In Excel, set the code column to **Text**. If not, Excel makes 1 out of 01.
+- In Excel, set the code column to **Text**. If not, Excel makes 1 out of 01, and a number out of a date.
 - **Download as Excel** gives a list in this form. So it is also a good start for a new one.
 
 ## Use it in a model
@@ -47,10 +47,12 @@ codes:
   - {column: kind, list: transaction_type, system: aps, from_column: txn_type}
 ```
 
-The column can also be a part of the key, or of a link to another model.
+The column can also be a part of the key, or of a link to another model. In a key, two unknown codes are both blank. So two rows
+can get the same key, and then the run stops.
 
 ## What a run does
 - PRISM joins the rows to the list. It never writes a long `CASE`, because that is slow.
+- A run reads each list one time. A list that is published during a run counts from the next run.
 - Codes are compared as texts, without the spaces around them. `R` and `r` are two different codes.
 - **A code that is not in the list** gives a blank value. The run passes with a warning, for example: "3 rows have a code that
   is not in the list transaction_type for aps, so kind is blank there: X (2), Y (1)".
@@ -66,5 +68,7 @@ A new version of a list is a change in the logic of each model that uses it. Run
 ## Limits
 - A list can have up to 2,000 codes. Load a larger one as a table, and join to it in the model.
 - One column uses the codes of one source system.
+- A model with such a column in its key cannot build only its changed rows.
+- A live mart does not warn about unknown codes in the models behind it. Their own runs do.
 - Deleting a list is refused while a model uses it. A list that is a file in the repository is removed with a pull request.
 - In AWS, publish waits for a LUMEN release that names `spec_field:model_history`, as for history and links.

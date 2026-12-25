@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -32,7 +34,9 @@ MOST = 2000  # codes, or values, in one list
 SHOWN = 10  # unknown codes named in a warning
 LONGEST = {"code": 200, "value": 200, "meaning": 1000}
 FOLDER = "codes"
+_pinned: ContextVar[dict[Any, CodeList] | None] = ContextVar("code_lists_pinned", default=None)
 _NAME = re.compile(r"[a-z][a-z0-9_]*\Z")
+HARD_SPACE = "\u00a0"  # a web page or Excel puts it into a copied text, and nobody sees it
 _BAD = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]")
 
 
@@ -40,19 +44,23 @@ class CodeListError(LinkError):
     """A list of codes that cannot be saved or used. The message is safe to show."""
 
 
+class Unreadable(CodeListError):
+    """A file of a list that somebody wrote by hand, with a mistake."""
+
+
 # The spec -----------------------------------------------------------------------------------------------------------
 
 def _clean(text: Any, what: str) -> str:
     if text is not None and (isinstance(text, bool) or not isinstance(text, (str, int))):  # NO or 1.0 in a file without quotes
         raise ValueError(f"The {what} {text} is not written as text. Put it in quotes")
-    out = "" if text is None else str(text).strip()
+    out = "" if text is None else str(text).replace(HARD_SPACE, " ").strip(" ")
     if not out:
         raise ValueError(f"A {what} is blank. Write it, or remove the row")
     if len(out) > LONGEST[what]:
         raise ValueError(f"The {what} {out[:40]}… is too long. It can have up to {LONGEST[what]} characters")
     if _BAD.search(out):
         raise ValueError(f"The {what} {_BAD.sub(' ', out)[:40]} has a line break or another sign that cannot be seen. Remove it")
-    if "${" in out and what != "meaning":  # Spark would look for a variable of that name
+    if "${" in out:  # Spark would look for a variable of that name
         raise ValueError(f"The {what} {out[:40]} has the signs ${{, and Spark reads them as a variable. PRISM cannot use it")
     return out
 
@@ -78,9 +86,13 @@ class CodeValue(BaseModel):
     @classmethod
     def _codes(cls, v: Any) -> dict[str, list[str]]:
         out = {}
+        if not isinstance(v or {}, dict):
+            raise ValueError("Write the codes for each source system, for example aps: [R, RF]")
         for system, codes in (v or {}).items():
             if not _NAME.match(str(system)):
                 raise ValueError(f"The source system {system} must have only small letters, numbers and _, and start with a letter")
+            if not isinstance(codes or [], list):
+                raise ValueError(f"The codes of {system} must be a list, for example {system}: [R, RF]")
             out[system] = [_clean(c, "code") for c in codes or []]
         return {s: c for s, c in out.items() if c}
 
@@ -190,12 +202,39 @@ def load(settings: Settings, domain: str, name: str, *, draft: bool) -> tuple[Co
     p = _paths(settings, domain, name)
     for status in (["draft"] if draft else []) + ["published", "baseline"]:
         if p[status].exists():
-            return _read(p[status]), status
+            try:
+                return _read(p[status]), status
+            except (ValidationError, yaml.YAMLError) as exc:
+                raise Unreadable(f"PRISM cannot read the code list {name}. {_first(exc)}") from exc
     raise catalog.NotFound(f"{domain} has no code list {name}")
 
 
 def published(settings: Settings, domain: str, name: str) -> CodeList:
-    """The list that a model runs with."""
+    """The list that a model runs with. Inside `as_now` it is the one that the first read found."""
+    pinned = _pinned.get()
+    if pinned is None:
+        return _published(settings, domain, name)
+    key = (settings.warehouse, domain, name)
+    if key not in pinned:
+        pinned[key] = _published(settings, domain, name)
+    return pinned[key]
+
+
+@contextmanager
+def as_now() -> Iterator[None]:
+    """One run reads each list one time. Else a publish in the middle of it could give rows of the old list with the print of the
+    new one, and the next run would take the difference for a change at the source."""
+    if _pinned.get() is not None:
+        yield
+        return
+    token = _pinned.set({})
+    try:
+        yield
+    finally:
+        _pinned.reset(token)
+
+
+def _published(settings: Settings, domain: str, name: str) -> CodeList:
     try:
         return load(settings, domain, name, draft=False)[0]
     except catalog.NotFound:
@@ -266,9 +305,9 @@ def overview(settings: Settings, domain: str) -> list[dict[str, Any]]:
                 brief["published"] = load(settings, domain, name, draft=False)[0].systems
             except catalog.NotFound:
                 brief["published"] = None
-        except (ValidationError, yaml.YAMLError) as exc:
+        except Unreadable as exc:
             brief = {"list": name, "description": None, "status": "unreadable", "values": 0, "systems": [], "codes": 0,
-                     "published": None, "problem": f"PRISM cannot read this list: {_first(exc)}"}
+                     "published": None, "problem": str(exc)}
         out.append(brief)
     return out
 
@@ -382,12 +421,12 @@ def from_excel(data: bytes) -> dict[str, Any]:
         rows = read_first_sheet(data)
     except SheetError as exc:
         raise CodeListError(str(exc)) from exc
-    found = [h.lower() for h in rows[0]] if rows else []
+    found = [h.lower() for h in rows[0][1]] if rows else []
     if missing := [h for h in HEADINGS if h.lower() not in found]:
         raise CodeListError(f"The first row of the first sheet must have the headings {', '.join(HEADINGS)}. It has no {', '.join(missing)}")
     at = [found.index(h.lower()) for h in HEADINGS]
     values: dict[str, dict[str, Any]] = {}
-    for n, row in enumerate(rows[1:], 2):
+    for n, row in rows[1:]:
         value, meaning, system, code = (row[i] if i < len(row) else "" for i in at)
         if not any((value, meaning, system, code)):
             continue
@@ -418,7 +457,8 @@ def _values(settings: Settings, spec: ModelSpec, use: CodeColumn) -> list[tuple[
 
 
 def _text(alias: str, column: str) -> str:
-    return f"TRIM(CAST({alias}.{_q(column)} AS VARCHAR))"
+    """The text of a code, cleaned as in `_clean`. The sign is named in TRIM, because without it DuckDB takes away more than Spark."""
+    return f"TRIM(REPLACE(CAST({alias}.{_q(column)} AS VARCHAR), CHR(160), ' '), ' ')"
 
 
 def _literal(text: str) -> str:
@@ -451,9 +491,10 @@ def check_columns(settings: Settings, spec: ModelSpec, types: Mapping[str, str])
         if use.from_column not in types:
             raise CodeListError(f"The column {use.column} looks for the codes in {use.from_column}, and the SQL of this model gives no "
                                 "such column")
-        if not fits(types[use.from_column], "string"):
+        size = re.match(r"decimal\(\d+,\s*(\d+)\)", types[use.from_column])
+        if not fits(types[use.from_column], "string") or (size and int(size[1]) > 6):
             raise CodeListError(f"The column {use.column} looks for the codes in {use.from_column}, which is {types[use.from_column]}. "
-                                "Codes must be texts or whole numbers. Change the type of this column in the SQL")
+                                "Codes must be texts, dates or numbers with up to 6 places. Change the type of this column in the SQL")
 
 
 def tests(spec: ModelSpec, ask: Callable[[str], list[tuple]]) -> list[dict[str, Any]]:

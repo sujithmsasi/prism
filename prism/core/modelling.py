@@ -2402,6 +2402,8 @@ def _planning(settings: Settings, spec: ModelSpec, inputs: dict[str, Any]
                                                                    for i in spec.inputs},
                                {a: s.key for a, s in inputs.items()}, spec.key,
                                [i.alias for i in spec.inputs if i.read != "history"])
+        if made := [c.column for c in spec.codes if c.column in spec.key]:
+            reach.refused = reach.refused or f"{made[0]} is a key column, and it comes from a code list"
         for text in filters:
             reach.refused = reach.refused or sql_reach.not_repeatable(
                 f"SELECT {model_steps.to_duckdb_params(text)}")
@@ -2523,7 +2525,7 @@ def run_model(settings: Settings, domain: str, model: str, engine: str | None = 
     from prism.core import fill_history, run_log  # fill_history imports this module
 
     fill_history.wait_for_it(settings, domain, model)
-    with run_log.capture(log_id or f"model-{uuid.uuid4().hex[:12]}"):  # always captured: the run keeps its log
+    with run_log.capture(log_id or f"model-{uuid.uuid4().hex[:12]}"), code_lists.as_now():  # always captured: the run keeps its log
         return _run_model(settings, domain, model, catalog.resolve_engine(settings, engine), params, all_rows, published,
                           started_by)
 
@@ -2574,6 +2576,8 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
                                          f"published. " + record["message"])
                 if warned := [t["name"] for t in built["tests"] if t["status"] == "warned"]:
                     record["message"] += f" {len(warned)} {'check gives' if len(warned) == 1 else 'checks give'} a warning: {', '.join(warned)}."
+                    said = {f"{c.column}_codes" for c in spec.codes}  # this one names the codes that a person has to add
+                    record["message"] += "".join(f" {t['message']}." for t in built["tests"] if t["name"] in said and t["name"] in warned)
     except model_steps.StepError as exc:
         record.update(status="failed", message=str(exc), tests=[], inputs=[], rows_out=0)
     except (ModelError, model_history.HistoryError, catalog.NotFound, catalog.EngineUnavailable) as exc:

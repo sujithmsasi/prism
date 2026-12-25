@@ -627,8 +627,8 @@ def test_a_change_in_the_meantime_stops_it(local, monkeypatch, change):
     assert local.versions() == []
 
 
-def test_a_new_version_of_a_code_list_stops_it(local, monkeypatch):
-    """Else some days have the old standard values, and other days the new ones (D218)."""
+def test_every_day_gets_the_values_of_the_same_code_list(local, monkeypatch):
+    """A list that is published during the fill is new logic for the next run (D218)."""
     def put_list(value):
         code_lists.save(local.settings, D, "status", {"values": [{"value": value, "meaning": "x", "codes": {"aps": ["refunded"]}}]})
         code_lists.publish(local.settings, D, "status")
@@ -643,13 +643,17 @@ def test_a_new_version_of_a_code_list_stops_it(local, monkeypatch):
             put_list("returned")
         return real(*a)
 
+    def values(versions):
+        with catalog.engine_session(local.settings) as eng:
+            return {r["standard_status"] for r in eng.load_arrow("master", "card_payment", versions=versions).to_pylist()}
+
     monkeypatch.setattr(fill_history, "_one", one)
-    assert "was changed in the meantime" in local.fill(ok=False)["message"]
-    monkeypatch.setattr(fill_history, "_one", real)
     local.fill()
-    with catalog.engine_session(local.settings) as eng:
-        rows = eng.load_arrow("master", "card_payment", versions=True).to_pylist()
-    assert {r["standard_status"] for r in rows} == {"returned", None}
+    assert values(True) == {"money_back", None}
+    monkeypatch.setattr(fill_history, "_one", real)
+    before = len(local.versions())
+    modelling.run_model(local.settings, D, "card_payment", all_rows=True)
+    assert values(False) == {"returned", None} and len(local.versions()) == before  # corrected, and no false version
 
 
 def test_a_fill_that_goes_past_midnight_builds_the_day_that_ended(local, monkeypatch):

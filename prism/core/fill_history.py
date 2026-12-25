@@ -52,7 +52,7 @@ class _Behind:
 
     objects: set[str] = field(default_factory=set)
     of_run: bool = False  # a value of the run goes into the rows, such as the business date
-    specs: dict[str, Any] = field(default_factory=dict)  # each model, object and code list, as it is published now
+    specs: dict[str, dict[str, Any]] = field(default_factory=dict)  # each model and object, as it is published now
     linked: dict[str, str] = field(default_factory=dict)  # models whose versions are looked up, and the model with that link
     keep: list[str] = field(default_factory=list)  # models whose table keeps keys that their inputs do not give any more
 
@@ -73,12 +73,6 @@ def _behind(settings: Settings, spec: ModelSpec, found: _Behind | None = None, o
         found.keep.append(name)
     found.of_run |= bool(live_model._params_used(spec) & BUILTIN_PARAMS.keys())  # noqa: SLF001
     found.specs[name] = spec.model_dump(mode="json", exclude=_WORDS)
-    for use in spec.codes:  # a new version of a list is new logic too (D218)
-        try:
-            pairs = code_lists.published(settings, spec.domain, use.list).pairs(use.system, use.gives)
-        except code_lists.CodeListError as exc:
-            raise ModelError(str(exc)) from exc
-        found.specs[f"code list {use.list} {use.system} {use.gives}"] = pairs
     for_links = {spec.versions_for(k) for k in spec.links if k.as_of}
     for i in spec.inputs:
         if i.kind == "object" and i.read != "live":
@@ -288,7 +282,7 @@ def _fill(settings: Settings, domain: str, model: str, engine: str, spec: ModelS
     record: dict[str, Any] = {"run_id": run_id, "started": started.isoformat(), "spec_status": "published", "table": f"{spec.layer}.{model}",
                               "engine": engine, "mode": spec.build.mode, "load": spec.load.model_dump(), "inputs": [], "tests": [], "rows_out": 0,
                               "filled": {"first": steps[0].isoformat(), "every": every, "builds": len(steps) + 1}}
-    with run_log.capture(f"fill-{run_id}", own=True):
+    with run_log.capture(f"fill-{run_id}", own=True), code_lists.as_now():  # every day gets the values of the same list (D218)
         try:
             run_log.log(f"Fill the past of {spec.layer}.{model} on the {engine} engine: {len(steps)} past "
                         f"{'day' if len(steps) == 1 else 'days'}, and the rows of now")

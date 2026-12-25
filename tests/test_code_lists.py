@@ -99,6 +99,10 @@ def test_a_list_is_a_file_that_reads_back(settings, tmp_path):
     ([{"value": "a", "meaning": "x", "codes": {"aps": [False]}}], "Put it in quotes"),
     ([{"value": "a", "meaning": "x", "codes": {"aps": ["a\nb"]}}], "line break"),
     ([{"value": "a", "meaning": "x", "codes": {"aps": ["${env:HOME}"]}}], "variable"),
+    ([{"value": "a", "meaning": "${env:HOME}"}], "variable"),
+    ([{"value": "a", "meaning": "x", "codes": ["R"]}], "for each source system"),
+    ([{"value": "a", "meaning": "x", "codes": {"aps": "RF"}}], "must be a list"),
+    ([{"value": "a", "meaning": "x", "codes": {"aps": 9}}], "must be a list"),
     ([{"value": "a", "meaning": "x", "codes": {"Aps Two": ["R"]}}], "small letters"),
     ([{"value": "a", "meaning": "x", "codes": {"aps": [str(n) for n in range(2001)]}}], "2,001 codes"),
 ])
@@ -112,6 +116,18 @@ def test_one_code_can_be_of_two_systems(settings):
     values = [{"value": "a", "meaning": "x", "codes": {"aps": ["R"]}}, {"value": "b", "meaning": "y", "codes": {"fin": ["R"]}}]
     put_list(settings, values)
     assert code_lists.published(settings, D, LIST).pairs("fin") == [("R", "b")]
+
+
+@pytest.mark.parametrize("text", ["values: [", "list: transaction_type\nvalues:\n- {value: a, meaning: x, codes: {aps: [NO]}}"])
+def test_a_file_with_a_mistake_says_so(local, text):
+    put_list(local.settings)
+    local.put((1, "R", 5))
+    local.run(coded())
+    path = local.settings.warehouse / "_prism" / "code_lists" / D / LIST / "published.yaml"
+    path.write_text(text, encoding="utf-8")
+    assert code_lists.overview(local.settings, D)[0]["status"] == "unreadable"
+    assert f"cannot read the code list {LIST}" in local.run(ok=False)["message"]
+    assert "cannot read" in TestClient(create_app(local.settings)).get(f"/api/domains/{D}/code-lists/{LIST}").json()["detail"]
 
 
 def test_the_page_shows_the_models_and_the_difference_before_the_publish(local):
@@ -150,14 +166,15 @@ def test_a_model_gets_the_standard_value_and_a_warning_names_the_unknown_codes(w
     """A18."""
     put_list(world.settings)
     world.put((1, "R", 5), (2, " P ", 5), (3, "X", 5), (4, "X", 5), (5, "Y", 5), (6, None, 5), (7, "", 5), (8, "O'N", 5),
-              (9, "a\\b", 5), (10, ":x", 5), (11, "r", 5))
+              (9, "a\\b", 5), (10, ":x", 5), (11, "r", 5), (12, "R\u00a0", 5))
     done = world.run(coded(codes=[USE, {**USE, "column": "kind_text", "gives": "meaning"}]))
     odd = "it's \\ odd"
-    assert kinds(world) == {1: "refund", 2: "payment", 3: None, 4: None, 5: None, 6: None, 7: None, 8: odd, 9: odd, 10: odd, 11: None}
+    assert kinds(world) == {1: "refund", 2: "payment", 3: None, 4: None, 5: None, 6: None, 7: None, 8: odd, 9: odd, 10: odd, 11: None, 12: "refund"}
     assert kinds(world, "kind_text")[1] == "Money goes back to the customer"
     said = warning(done)
     assert said["status"] == "warned"
     assert "X (2), Y (1), r (1)" in said["message"] and "4 rows have a code" in said["message"]
+    assert "X (2), Y (1), r (1)" in done["message"]  # a person sees it without the log
 
 
 def test_every_code_is_known(local):
@@ -296,6 +313,36 @@ def test_a_model_that_builds_only_changed_rows(local):
     assert kinds(local) == {1: "money_back", 2: "payment"}
 
 
+def test_a_list_that_is_published_during_a_run_makes_no_false_version(local, monkeypatch):
+    """The run keeps the list that it began with, also in what the table says about its logic."""
+    put_list(local.settings)
+    local.put((1, "R", 5))
+    data = coded(master_type="component", history="scd2", load={"pattern": "merge"})
+    modelling.save_model(local.settings, D, data, keep_versions=True)
+    real = modelling._build
+
+    def build(*a, **kw):
+        out = real(*a, **kw)
+        put_list(local.settings, [{**VALUES[0], "value": "money_back"}])
+        return out
+
+    monkeypatch.setattr(modelling, "_build", build)
+    local.run()
+    assert kinds(local) == {1: "refund"}
+    monkeypatch.setattr(modelling, "_build", real)
+    local.run()
+    assert [(r["kind"], r[LATEST]) for r in local.all()] == [("money_back", "Y")]
+
+
+def test_a_key_from_a_list_builds_all_rows(local):
+    """PRISM cannot tell from a changed row which such keys it touches."""
+    put_list(local.settings)
+    data = coded(key=["card_id", "kind"])
+    found = modelling.changed_rows_options(local.settings, D, data)
+    assert not found["possible"] and "comes from a code list" in found["reason"]
+    assert "comes from a code list" in modelling.with_changed_rows(local.settings, D, data)[1]
+
+
 def test_a_live_mart_uses_the_list(world):
     put_list(world.settings)
     world.put((1, "R", 5))
@@ -368,11 +415,21 @@ def test_a_file_that_excel_wrote(settings):
         "values": [{"value": "refund", "meaning": "Money back", "codes": {"aps": ["100"]}}]}
 
 
+def test_a_damaged_file_says_what_to_do():
+    broken = bytearray(sheet(("refund", "Back", "aps", "R")))
+    at = broken.index(b"xl/worksheets/sheet1.xml") + 40
+    broken[at:at + 30] = b"\xff" * 30
+    texts = [bytes(broken), by_excel('<row r="1"><c r="A1" t="s"><v>abc</v></c></row>'), by_excel("", head="\u0000")]
+    for data in (*texts, sheet().replace(b"PK", b"XX")):
+        with pytest.raises(CodeListError, match="cannot read this file"):
+            code_lists.from_excel(data)
+
+
 @pytest.mark.parametrize("data, message", [
     (b"a,b\n1,2", "Save it in Excel as an Excel workbook"),
     (sheet(("x",), headings=("Code",)), "It has no Standard value, Meaning, Source system, Source code"),
     (sheet(), "no rows below"),
-    (sheet(("", "x", "aps", "R")), "Row 2 has no standard value"),
+    (sheet(("", "", "", ""), ("", "x", "aps", "R")), "Row 3 has no standard value"),
     (sheet(("a", "x", "aps", "")), "a source system without a code"),
     (sheet(("a", "x", "", "R")), "a source code without a source system"),
     (sheet(("a", "x", "aps", "R"), ("a", "y", "aps", "S")), "Row 3 gives a another meaning"),
