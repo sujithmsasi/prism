@@ -11,7 +11,7 @@ export function updateColumn(spec: ObjectSpec, index: number, patch: Partial<Col
   if (patch.name !== undefined && patch.name !== old.name) {
     key = key.map((k) => (k === old.name ? patch.name! : k));
   }
-  return { ...spec, columns, key, ...dayCheckWith(spec, (n) => (n === old.name && patch.name !== undefined ? patch.name : n)) };
+  return { ...spec, columns: withTimeZones(columns, (n) => (n === old.name ? (patch.name ?? n) : n)), key, ...dayCheckWith(spec, (n) => (n === old.name && patch.name !== undefined ? patch.name : n)) };
 }
 
 export function addColumn(spec: ObjectSpec): ObjectSpec {
@@ -31,7 +31,25 @@ export function addColumn(spec: ObjectSpec): ObjectSpec {
 
 export function removeColumn(spec: ObjectSpec, index: number): ObjectSpec {
   const name = spec.columns[index].name;
-  return { ...spec, columns: spec.columns.filter((_, i) => i !== index), key: spec.key.filter((k) => k !== name), ...dayCheckWith(spec, (n) => (n === name ? undefined : n)) };
+  return { ...spec, columns: withTimeZones(spec.columns.filter((_, i) => i !== index), (n) => (n === name ? null : n)), key: spec.key.filter((k) => k !== name), ...dayCheckWith(spec, (n) => (n === name ? undefined : n)) };
+}
+
+/** A time follows its renamed time zone column (D220), and forgets one that is gone. Only a time has a time zone. */
+function withTimeZones(columns: Column[], now: (name: string) => string | null): Column[] {
+  return columns.map((c) => {
+    const from = c.time_zone_from && c.type === "timestamp" ? now(c.time_zone_from) : null;
+    return from === (c.time_zone_from ?? null) ? c : { ...c, time_zone_from: from };
+  });
+}
+
+/** Whether the times of this object can take their time zone from a column. A REST API and a database have their own way. */
+export const zoneFromColumn = (spec: ObjectSpec): boolean => ["file_csv", "file_json", "cdc"].includes(spec.source.connector);
+
+/** Time zone columns that no time uses, while a time in the file is read as UTC (D220). */
+export function unusedTimeZones(spec: ObjectSpec): string[] {
+  if (!zoneFromColumn(spec) || !spec.columns.some((c) => c.type === "timestamp" && !c.time_zone_from)) return [];
+  const used = new Set(spec.columns.map((c) => c.time_zone_from));
+  return spec.columns.filter((c) => c.type === "string" && /(^|_)(time_?zone|tz)$/.test(c.name) && !used.has(c.name)).map((c) => c.name);
 }
 
 /** The end of day check (D204) follows a renamed column and forgets a removed one. */

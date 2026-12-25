@@ -18,6 +18,7 @@ import { DayCheckField } from "@/components/DayCheck";
 import { ChangeListField } from "@/components/ChangeList";
 import { TableFormatField } from "@/components/TableFormat";
 import { DatalakeCheckbox, FoundToDatalake, neededInDatalake, stagingOnlyNote } from "./Datalake";
+import { TimeZoneSelect, UnusedTimeZone } from "./TimeZone";
 import { ChildTablesCard, JsonSourceFields, PickSelect } from "./ChildTables";
 import { Checkbox, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { changeLines, diffLines } from "@/format";
@@ -41,6 +42,7 @@ import {
   toggleKey,
   updateBusinessTest,
   updateColumn,
+  zoneFromColumn,
 } from "./model";
 
 interface Props {
@@ -681,6 +683,7 @@ export function SpecEditor({ domain, object, event }: Props) {
                 <Plus /> Add column
               </Button>
             </CardHeader>
+            <UnusedTimeZone spec={draft} />
             <LongList
               items={draft.columns}
               text={(c) => `${c.name} ${c.source}`}
@@ -732,6 +735,9 @@ export function SpecEditor({ domain, object, event }: Props) {
                             )}
                             <td className="px-3 py-1.5 align-top">
                               <Input aria-label={`Column ${i + 1} type`} aria-invalid={bad("type")} className="min-w-32 font-mono text-xs" list="types" value={c.type} onChange={(e) => set(updateColumn(draft, i, { type: e.target.value }))} />
+                              {(zoneFromColumn(draft) || c.time_zone_from) && (
+                                <TimeZoneSelect column={c} columns={draft.columns} label={`Column ${i + 1} time zone`} onChange={(time_zone_from) => set(updateColumn(draft, i, { time_zone_from }))} />
+                              )}
                             </td>
                             <td className="px-2 py-1.5 text-center align-middle">
                               <Checkbox aria-label={`Column ${i + 1} required`} checked={c.required} onChange={(e) => set(updateColumn(draft, i, { required: e.target.checked }))} />

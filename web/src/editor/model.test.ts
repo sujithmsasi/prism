@@ -146,7 +146,7 @@ describe("time zones (D220)", () => {
   });
 
   it("names a time zone column that no time uses", () => {
-    expect(unusedTimeZones(zoned)).toEqual([]); // one time zone is in use, so somebody has looked at it
+    expect(unusedTimeZones(zoned)).toEqual([]); // every time has its time zone
     const open = updateColumn(zoned, 1, { time_zone_from: null });
     expect(unusedTimeZones(open)).toEqual(["other_time_zone"]);
     expect(unusedTimeZones({ ...open, columns: [col("a"), col("time_zone")] })).toEqual([]); // no time in the file
