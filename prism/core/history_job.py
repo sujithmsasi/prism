@@ -179,8 +179,15 @@ class _Look:
         """The last pull request of each model, when nobody has merged or closed it."""
         for model in models:
             for e in (self.records.get(model) or [])[-1:]:
-                if pull := self.gh.find_pull(e["repo"], e["branch"]):
-                    files = self.gh.tree(e["repo"], e["commit"])
+                try:
+                    pull = self.gh.find_pull(e["repo"], e["branch"])
+                    files = self.gh.tree(e["repo"], e["commit"]) if pull else {}
+                except GitHubError:
+                    links = catalog.load_domain(self.settings, self.bundle.domain).repositories
+                    if e["repo"] in (self.repo.repo, *(link.repo for link in links)):
+                        raise
+                    continue  # no longer linked, and `places` says that nobody can read it
+                if pull:
                     yield _Place(e["repo"], files, [p for p in e["files"] if p.endswith(f"/_models/{model}.json")], pull=pull["number"])
 
     def job(self, place: _Place, path: str) -> dict[str, Any] | None:

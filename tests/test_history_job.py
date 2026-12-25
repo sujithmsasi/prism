@@ -317,7 +317,8 @@ def test_a_reader_in_a_repository_that_is_no_longer_linked_stops_the_publish(wor
     with pytest.raises(PublishError, match=f"{SALES} reads master.{CARD}, and its job is in example-org/other-aws"):
         domain_publish.open_model_pull_request(s, D, CARD)
     # It may be gone, so this alone does not stop the publish for ever
-    monkeypatch.setattr(gh.repos["example-org/other-aws"], "branch_sha", lambda *a: (_ for _ in ()).throw(GitHubError("Not found on GitHub (404)", 404)))
+    for call in ("branch_sha", "find_pull"):
+        monkeypatch.setattr(gh.repos["example-org/other-aws"], call, lambda *a: (_ for _ in ()).throw(GitHubError("Not found on GitHub (404)", 404)))
     shown = domain_publish.model_preview(s, D, CARD)
     assert shown["publishable"] and any("were published to it earlier" in w for w in shown["warnings"])
 
