@@ -16,7 +16,7 @@ export function TimeZoneSelect({ column, columns, label, onChange }: { column: C
       onChange={(e) => onChange(e.target.value || null)}
     >
       <option value="">Times are in UTC</option>
-      {columns.filter((c) => c.type === "string" && c.name !== column.name).map((c) => (
+      {columns.filter((c) => (c.type === "string" && c.name !== column.name) || c.name === column.time_zone_from).map((c) => (
         <option key={c.name} value={c.name}>Time zone from {c.name}</option>
       ))}
     </NativeSelect>

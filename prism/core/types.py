@@ -59,10 +59,13 @@ def _zone(name: str) -> tzinfo:
     if offset and int(offset[2]) <= 14:
         ahead = timedelta(hours=int(offset[2]), minutes=int(offset[3] or 0))
         return timezone(ahead if offset[1] == "+" else -ahead)
-    try:
-        return ZoneInfo(name.strip())
-    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
-        raise ParseError(f"PRISM does not know the time zone {name!r}") from exc
+    for text in (name.strip(), code):  # Europe/Amsterdam as it is; cet and utc as CET and UTC
+        try:
+            return ZoneInfo(text)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            continue
+    raise ParseError(f"PRISM does not know the time zone {name!r}. Ask the source for a full name, such as "
+                     "Europe/Amsterdam, or an offset, such as +02:00")
 
 
 def parse_value(raw: str | None, type_name: str, tz_name: str | None = None):
@@ -120,5 +123,8 @@ def parse_value(raw: str | None, type_name: str, tz_name: str | None = None):
             raise ParseError(f"not a timestamp: {text!r}")
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=_zone(tz_name) if tz_name else timezone.utc)
-        return parsed.astimezone(timezone.utc)
+        try:
+            return parsed.astimezone(timezone.utc)
+        except OverflowError as exc:  # the last day of the calendar, 9999-12-31, in a zone behind UTC
+            raise ParseError(f"this time is outside the calendar in UTC: {text!r}") from exc
     raise ParseError(f"unsupported type {type_name!r}")  # pragma: no cover

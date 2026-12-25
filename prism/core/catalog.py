@@ -1264,7 +1264,7 @@ def classify_change(old: ObjectSpec, new: ObjectSpec) -> dict[str, Any]:
     """Compatible: new optional column, tests, descriptions, owner. Breaking: anything that changes data in base."""
     breaking: list[str] = []
     compatible: list[str] = []
-    _column_changes(old.columns, new.columns, "", breaking, compatible)
+    _column_changes(old.columns, new.columns, "", breaking, compatible, new.key)
     _child_table_changes(old, new, breaking, compatible)
     if any(" to the datalake" in line for line in (*breaking, *compatible)):
         (breaking or compatible).append("rows already in the datalake keep their values, and the next load adds a new "
@@ -1309,7 +1309,7 @@ def _child_table_changes(old: ObjectSpec, new: ObjectSpec, breaking: list[str], 
         compatible.append(f"new child table {name}")
     for name in sorted(before.keys() & after.keys()):
         a, b = before[name], after[name]
-        _column_changes(a.columns, b.columns, f"child table {name}: ", breaking, compatible)
+        _column_changes(a.columns, b.columns, f"child table {name}: ", breaking, compatible, b.key)
         if a.key != b.key:
             breaking.append(f"child table {name}: key changed")
         if a.path != b.path:
@@ -1326,7 +1326,8 @@ def _columns(names: list[str], show: int = 5) -> str:
     return f"{len(names)} columns ({', '.join(names[:show])}{more})"
 
 
-def _column_changes(old: list[Any], new: list[Any], where: str, breaking: list[str], compatible: list[str]) -> None:
+def _column_changes(old: list[Any], new: list[Any], where: str, breaking: list[str], compatible: list[str],
+                    key: list[str]) -> None:
     old_cols = {c.name: c for c in old}
     new_cols = {c.name: c for c in new}
     for name in old_cols.keys() - new_cols.keys():
@@ -1345,10 +1346,11 @@ def _column_changes(old: list[Any], new: list[Any], where: str, breaking: list[s
         a, b = old_cols[name], new_cols[name]
         if a.type != b.type:
             breaking.append(f"{where}column {name} type {a.type} -> {b.type}")
-        if a.time_zone_from != b.time_zone_from:
+        elif a.time_zone_from != b.time_zone_from and b.type == "timestamp":
             now = f"the time zone in {b.time_zone_from}" if b.time_zone_from else "UTC"
-            breaking.append(f"{where}column {name} is now read with {now}. Rows already loaded keep the time they have, "
-                            "even after Reprocess")
+            loaded = ("It is part of the key, so Reprocess adds rows already loaded a second time" if name in key else
+                      "Rows already loaded keep the time they have, even after Reprocess")
+            breaking.append(f"{where}column {name} is now read with {now}. {loaded}")
         if b.required and not a.required:
             breaking.append(f"{where}column {name} is now required")
         if (a.source, a.pick) != (b.source, b.pick):

@@ -37,7 +37,7 @@ export function removeColumn(spec: ObjectSpec, index: number): ObjectSpec {
 /** A time follows its renamed time zone column (D220), and forgets one that is gone. Only a time has a time zone. */
 function withTimeZones(columns: Column[], now: (name: string) => string | null): Column[] {
   return columns.map((c) => {
-    const from = c.time_zone_from && c.type === "timestamp" ? now(c.time_zone_from) : null;
+    const from = c.time_zone_from != null && c.type === "timestamp" ? now(c.time_zone_from) : null;
     return from === (c.time_zone_from ?? null) ? c : { ...c, time_zone_from: from };
   });
 }
@@ -47,7 +47,7 @@ export const zoneFromColumn = (spec: ObjectSpec): boolean => ["file_csv", "file_
 
 /** Time zone columns that no time uses, while a time in the file is read as UTC (D220). */
 export function unusedTimeZones(spec: ObjectSpec): string[] {
-  if (!zoneFromColumn(spec) || !spec.columns.some((c) => c.type === "timestamp" && !c.time_zone_from)) return [];
+  if (!zoneFromColumn(spec) || !spec.columns.some((c) => c.type === "timestamp" && !c.time_zone_from && !/_(utc|gmt)$/.test(c.name))) return [];
   const used = new Set(spec.columns.map((c) => c.time_zone_from));
   return spec.columns.filter((c) => c.type === "string" && /(^|_)(time_?zone|tz)$/.test(c.name) && !used.has(c.name)).map((c) => c.name);
 }

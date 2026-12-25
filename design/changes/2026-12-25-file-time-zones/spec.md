@@ -26,6 +26,13 @@
 ## Tests to write first
 - `tests/test_file_time_zones.py`, `web/src/editor/model.test.ts`, `web/src/editor/timeZone.test.tsx`
 
+## Standards check
+- data-standards: times are stored in UTC, and amounts and names do not change.
+- specs-from-the-ui: `time_zone_from` had no place in the form until now. Child tables of JSON files are still open.
+- plain-language: the choice, the note and the messages pass the scanner.
+- tests-and-verify: the prompt of the AI draft does not change. PRISM only puts its own link back into the answer.
+- decisions-log: D220, because D214 to D219 are taken by open pull requests.
+
 ## Risks and rollback
 A live spec does not change by itself. A new draft can now stop on a zone code that PRISM does not know. Before, it stored
 a wrong time. LUMEN reads the zone codes with its own code, so it needs the same list before such a file loads in AWS.
