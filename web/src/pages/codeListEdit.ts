@@ -26,7 +26,10 @@ export function codesOf(text: string): string[] {
   return out;
 }
 
-export const codesText = (codes: string[]): string => codes.map((c) => (/[",\n]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c)).join(", ");
+/** A quote that is opened and not closed takes all the codes after it. */
+export const openQuote = (text: string): boolean => (text.match(/"/g)?.length ?? 0) % 2 === 1;
+
+export const codesText = (codes: string[]): string => codes.map((c) => (/[",\n]/.test(c) || c !== c.trim() ? `"${c.replace(/"/g, '""')}"` : c)).join(", ");
 
 export const rowsOf = (values: CodeValue[]): CodeRow[] =>
   values.map((v) => ({ value: v.value, meaning: v.meaning, codes: Object.fromEntries(Object.entries(v.codes ?? {}).map(([s, c]) => [s, codesText(c)])) }));

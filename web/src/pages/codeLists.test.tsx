@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 // Code lists (D218): the page, and the columns of a model that a list fills.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import type { CodeListBrief, CodeListDetail, CodeValue, ModelSpec } from "@/api";
 import { CodeColumns } from "@/components/CodeColumns";
 import { href, parseRoute } from "@/router";
-import { codesOf, codesText, listName, rowsOf, valuesOf } from "./codeListEdit";
+import { codesOf, codesText, listName, openQuote, rowsOf, valuesOf } from "./codeListEdit";
 import { CodeListsPage } from "./CodeListsPage";
 import { emptySpec, ownSettings } from "./modelEdit";
 
@@ -36,7 +36,7 @@ beforeEach(() => {
     const url = String(input), method = init?.method ?? "GET";
     if (method !== "GET") calls.push({ method, url, body: typeof init?.body === "string" ? JSON.parse(init.body) : init?.body });
     const key = Object.keys(answers).filter((k) => (k === "/code-lists" ? url.endsWith(k) : `${method} ${url}`.includes(k))).sort((a, b) => b.length - a.length)[0];
-    return key ? new Response(JSON.stringify(answers[key]), { status: 200 }) : new Response(JSON.stringify({ detail: "not found" }), { status: 404 });
+    return key && answers[key] ? new Response(JSON.stringify(answers[key]), { status: 200 }) : new Response(JSON.stringify({ detail: "not found" }), { status: 404 });
   });
 });
 afterEach(() => {
@@ -45,13 +45,18 @@ afterEach(() => {
   window.location.hash = "";
 });
 
-const show = (ui: React.ReactNode) => render(<QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>);
+let client: QueryClient;
+const show = (ui: React.ReactNode) => render(<QueryClientProvider client={(client = new QueryClient())}>{ui}</QueryClientProvider>);
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
 describe("the texts of the form", () => {
   it("reads and writes codes with commas between them", () => {
     expect(codesOf("R, RF ,, 09")).toEqual(["R", "RF", "09"]);
-    for (const codes of [["A,B", 'say "x"', "R"], ["it's"], [], ['"']]) expect(codesOf(codesText(codes))).toEqual(codes);
+    for (const codes of [["A,B", 'say "x"', "R"], ["it's"], [], ['"'], ["A\u3000", "B"]]) expect(codesOf(codesText(codes))).toEqual(codes);
+  });
+  it("finds a quote that is not closed", () => {
+    expect(["R, RF", '"A,B", R', codesText(['5" disc'])].some(openQuote)).toBe(false);
+    expect(openQuote('"R, RF')).toBe(true);
   });
   it("sends no blank row and no blank source system", () => {
     expect(valuesOf([...rowsOf(VALUES), { value: " ", meaning: "", codes: { aps: "" } }, { value: "other", meaning: "x", codes: { aps: " , " } }]))
@@ -143,6 +148,66 @@ describe("the code lists page", () => {
     const sent = (calls[0]!.body as { values: { value: string }[] }).values;
     expect(sent).toHaveLength(150);
     expect(sent[149]!.value).toBe("last");
+  });
+});
+
+describe("what a person types", () => {
+  it("stays when another task reads everything again", async () => {
+    answers["/code-lists/transaction_type"] = DETAIL;
+    show(<CodeListsPage domain="fin" list="transaction_type" />);
+    fireEvent.change(await screen.findByLabelText("Meaning 1"), { target: { value: "My text" } });
+    answers["/code-lists/transaction_type"] = DRAFT;
+    await act(() => client.invalidateQueries());
+    expect(screen.getByDisplayValue("My text")).toBeTruthy();
+  });
+
+  it("also stays in a list that is not saved yet", async () => {
+    show(<CodeListsPage domain="fin" list="card_brand" />);
+    fireEvent.change(await screen.findByLabelText("Meaning 1"), { target: { value: "My text" } });
+    await act(() => client.invalidateQueries());
+    expect(screen.getByDisplayValue("My text")).toBeTruthy();
+  });
+
+  it("keeps the row of a search in sight, and puts a new row of a long list at the top", async () => {
+    const values = Array.from({ length: 150 }, (_, n) => ({ value: `v${n}`, meaning: "x", codes: { aps: [`C${n}`] } }));
+    answers["/code-lists/transaction_type"] = { ...DETAIL, spec: { list: "transaction_type", values } };
+    show(<CodeListsPage domain="fin" list="transaction_type" />);
+    fireEvent.change(await screen.findByLabelText("Find a value, a meaning or a code"), { target: { value: "c149" } });
+    type("Codes of aps 150", "Z");
+    expect(screen.getByDisplayValue("v149")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add a standard value" }));
+    expect((screen.getByLabelText("Standard value 1") as HTMLInputElement).value).toBe("");
+  });
+
+  it("is not saved with an open quote, and an old error goes away", async () => {
+    answers["/code-lists/transaction_type"] = DETAIL;
+    show(<CodeListsPage domain="fin" list="transaction_type" />);
+    fireEvent.change(await screen.findByLabelText("Codes of aps 1"), { target: { value: '"R, RF' } });
+    expect(screen.getByText("A quote is not closed in the codes of refund")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Save draft" }) as HTMLButtonElement).disabled).toBe(true);
+    type("Codes of aps 1", "R, nosuch");
+    answers["PUT /api/domains/fin/code-lists/transaction_type"] = null; // the server refuses it
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    type("Codes of aps 1", "R, X");
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("asks before a list or a draft goes away", async () => {
+    answers["/code-lists/transaction_type"] = { ...DETAIL, used_by: [] };
+    show(<CodeListsPage domain="fin" list="transaction_type" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete the list" }));
+    expect(calls).toEqual([]);
+    answers["DELETE "] = { deleted: true };
+    fireEvent.click(screen.getByRole("button", { name: "Yes, delete it" }));
+    await waitFor(() => expect(window.location.hash).toBe("#/code-lists/fin"));
+    expect(calls.map((c) => c.method)).toEqual(["DELETE"]);
+  });
+
+  it("says when a source system is not in the domain", async () => {
+    answers["/code-lists/transaction_type"] = { ...DETAIL, spec: { list: "transaction_type", values: [{ value: "a", meaning: "x", codes: { nosuch: ["R"] } }] } };
+    show(<CodeListsPage domain="fin" list="transaction_type" />);
+    expect(await screen.findByText("This domain has no source system nosuch")).toBeTruthy();
   });
 });
 

@@ -1,5 +1,5 @@
 // Code lists (D218): what each code of a source system means, once for the domain. A model joins to the published list.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Download, FileSpreadsheet, ListChecks, Plus, Rocket, Save, Search, Trash2 } from "lucide-react";
 import { api, type CodeChange, type CodeListDetail } from "@/api";
@@ -13,7 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatTime } from "@/format";
 import { useSidebar } from "@/queries";
 import { href } from "@/router";
-import { listName, rowsOf, systemsOf, valuesOf, type CodeRow } from "./codeListEdit";
+import { listName, openQuote, rowsOf, systemsOf, valuesOf, type CodeRow } from "./codeListEdit";
 
 const SHOWN = 100; // rows of the form at once
 
@@ -76,25 +76,30 @@ function AllLists({ domain }: { domain: string }) {
 }
 
 function OneList({ domain, name }: { domain: string; name: string }) {
-  const one = useQuery({ queryKey: oneKey(domain, name), queryFn: () => api.codeList(domain, name), retry: false,
-    staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false }); // read once, so nothing takes away what a person types
-  if (one.isLoading) return <PageSkeleton />;
-  const isNew = one.isError && /^404/.test(String((one.error as Error).message));
-  if (one.isError && !isNew) return <ErrorState error={one.error} />;
+  // The form starts with the first answer. A later one, such as after a run elsewhere, must not take away what a person types.
+  const [form, setForm] = useState<{ data: CodeListDetail | null; n: number } | null>(null);
+  const one = useQuery({
+    queryKey: oneKey(domain, name), retry: false, gcTime: 0, enabled: !form,
+    queryFn: async () => ({ data: (await api.codeLists(domain)).some((l) => l.list === name) ? await api.codeList(domain, name) : null }),
+  });
+  if (!form && one.data && !one.isFetching) setForm({ data: one.data.data, n: 0 });
+  if (!form) return one.isError ? <ErrorState error={one.error} /> : <PageSkeleton />;
   // A saved draft, a publish or a discard starts the form again with what the server has
-  return <Editor key={one.dataUpdatedAt} domain={domain} name={name} data={one.data ?? null} />;
+  return <Editor key={form.n} domain={domain} name={name} data={form.data} onServer={(data) => setForm({ data, n: form.n + 1 })} />;
 }
 
 const blankRow = (): CodeRow => ({ value: "", meaning: "", codes: {} });
 
-function Editor({ domain, name, data }: { domain: string; name: string; data: CodeListDetail | null }) {
+function Editor({ domain, name, data, onServer }: { domain: string; name: string; data: CodeListDetail | null; onServer: (data: CodeListDetail) => void }) {
   const client = useQueryClient();
   const side = useSidebar(domain);
   const [start] = useState(() => ({ description: data?.spec.description ?? "", rows: data ? rowsOf(data.spec.values) : [blankRow()] }));
   const [description, setDescription] = useState(start.description);
   const [rows, setRows] = useState(start.rows);
+  const [asked, setAsked] = useState<"discard" | "delete" | null>(null);
   const [more, setMore] = useState<string[]>([]); // source systems that have no code yet
   const [find, setFind] = useState("");
+  const [found, setFound] = useState<Set<CodeRow> | null>(null); // the rows of the last search; they stay in sight while a person types
   const [shown, setShown] = useState(SHOWN);
   const dirty = description !== start.description || JSON.stringify(valuesOf(rows)) !== JSON.stringify(valuesOf(start.rows));
   const systems = [...new Set([...systemsOf(rows), ...more])];
@@ -102,18 +107,39 @@ function Editor({ domain, name, data }: { domain: string; name: string; data: Co
   const took = (next: CodeListDetail | null) => {
     void client.invalidateQueries({ queryKey: allKey(domain) });
     void client.invalidateQueries({ queryKey: lockKey(domain, "code_list", name) });
-    if (next) client.setQueryData(oneKey(domain, name), next);
-    else { client.removeQueries({ queryKey: oneKey(domain, name) }); window.location.hash = href.codeLists(domain); }
+    if (next) onServer(next);
+    else window.location.hash = href.codeLists(domain);
   };
   const save = useMutation({ mutationFn: () => api.saveCodeList(domain, name, { description: description.trim() || null, values: valuesOf(rows) }), onSuccess: took });
   const act = useMutation({ mutationFn: (what: () => Promise<CodeListDetail | null>) => what(), onSuccess: took });
-  const read = useMutation({ mutationFn: (file: File) => api.readCodesFromExcel(domain, file), onSuccess: (got) => { setRows(rowsOf(got.values)); setMore([]); setFind(""); } });
+  const read = useMutation({ mutationFn: (file: File) => api.readCodesFromExcel(domain, file), onSuccess: (got) => { setRows(rowsOf(got.values)); setMore([]); search(""); } });
   const busy = save.isPending || act.isPending || read.isPending;
 
-  const words = find.trim().toLowerCase();
-  const match = rows.map((row, i) => ({ row, i })).filter(({ row }) => !words || [row.value, row.meaning, ...Object.values(row.codes)].some((t) => t.toLowerCase().includes(words)));
-  const set = (i: number, change: Partial<CodeRow>) => setRows(rows.map((r, n) => (n === i ? { ...r, ...change } : r)));
-  const others = (side.data?.systems ?? []).map((s) => s.name).filter((s) => !systems.includes(s));
+  function search(text: string) {
+    const words = text.trim().toLowerCase();
+    setFind(text);
+    setShown(SHOWN);
+    setFound(words ? new Set(rows.filter((r) => [r.value, r.meaning, ...Object.values(r.codes)].some((t) => t.toLowerCase().includes(words)))) : null);
+  }
+  const match = rows.map((row, i) => ({ row, i })).filter(({ row }) => !found || found.has(row));
+  const edited = (next: CodeRow[]) => {
+    setRows(next);
+    if (save.isError) save.reset(); // it was about the rows before
+  };
+  const set = (i: number, change: Partial<CodeRow>) => {
+    const row = { ...rows[i]!, ...change };
+    if (found?.has(rows[i]!)) setFound(new Set([...found, row]));
+    edited(rows.map((r, n) => (n === i ? row : r)));
+  };
+  /** At the end of a short list. In a long one it goes to the top, where a person sees it. */
+  const add = () => {
+    search("");
+    edited(rows.length >= SHOWN ? [blankRow(), ...rows] : [...rows, blankRow()]);
+  };
+  const known = (side.data?.systems ?? []).map((s) => s.name);
+  const others = known.filter((s) => !systems.includes(s));
+  const strange = side.data ? systems.filter((s) => !known.includes(s)) : [];
+  const open = rows.findIndex((r) => Object.values(r.codes).some(openQuote));
 
   return (
     <div className="space-y-6">
@@ -122,19 +148,31 @@ function Editor({ domain, name, data }: { domain: string; name: string; data: Co
         actions={
           <div className="flex flex-wrap gap-2">
             {data && !dirty && <Button variant="outline" asChild><a href={api.codeListExcelUrl(domain, name)} download className="hover:no-underline"><Download /> Download as Excel</a></Button>}
-            {data?.status === "draft" && !dirty && <Button variant="outline" disabled={busy} onClick={() => act.mutate(async () => (await api.discardCodeList(domain, name)).detail)}>Discard the draft</Button>}
+            {data?.status === "draft" && !dirty && <Button variant="outline" disabled={busy} onClick={() => setAsked("discard")}>Discard the draft</Button>}
             {data && !data.in_repo && data.used_by.length === 0 && data.has_published && !dirty && data.status !== "draft" && (
-              <Button variant="outline" disabled={busy} onClick={() => act.mutate(async () => { await api.deleteCodeList(domain, name); return null; })}><Trash2 /> Delete the list</Button>
+              <Button variant="outline" disabled={busy} onClick={() => setAsked("delete")}><Trash2 /> Delete the list</Button>
             )}
-            <Button disabled={busy || !dirty} onClick={() => save.mutate()}><Save /> {save.isPending ? "Saving…" : "Save draft"}</Button>
+            <Button disabled={busy || !dirty || open >= 0} onClick={() => save.mutate()}><Save /> {save.isPending ? "Saving…" : "Save draft"}</Button>
           </div>
         } />
       <AssetLock domain={domain} kind="code_list" name={name} />
       <ErrorState error={save.error ?? act.error ?? read.error} />
+      {asked === "discard" && !dirty && (
+        <Ask title="Discard the draft?" yes="Yes, discard it" busy={busy} onNo={() => setAsked(null)} onYes={() => act.mutate(async () => (await api.discardCodeList(domain, name)).detail)}>
+          {data?.has_published ? "The list goes back to its published version." : "This list was never published, so nothing of it stays."}
+        </Ask>
+      )}
+      {asked === "delete" && !dirty && (
+        <Ask title={`Delete ${name}?`} yes="Yes, delete it" busy={busy} onNo={() => setAsked(null)} onYes={() => act.mutate(async () => { await api.deleteCodeList(domain, name); return null; })}>
+          The list and its versions go away. Download it as Excel first if you may need it again.
+        </Ask>
+      )}
+      {open >= 0 && <Callout tone="warn" icon={<AlertTriangle />} title={`A quote is not closed in the codes of ${rows[open]!.value || `row ${open + 1}`}`}>Close it, or take it away. A code that has a quote in it is written as {'"5"" disc"'}.</Callout>}
+      {strange.length > 0 && <Callout tone="warn" icon={<AlertTriangle />} title={`This domain has no source system ${strange.join(", ")}`}>Look if the name is right. A model can use these codes only by the same name.</Callout>}
       {data?.status === "draft" && !dirty && <BeforePublish data={data} busy={busy} onPublish={() => act.mutate(() => api.publishCodeList(domain, name))} />}
       {read.isSuccess && dirty && <Callout tone="info" icon={<FileSpreadsheet />} title="The rows below are from your Excel file">Look at them, then save the draft. They took the place of the rows that were here.</Callout>}
 
-      <Card className="space-y-4 p-4">
+      <Card className="p-4"><fieldset disabled={busy} className="min-w-0 space-y-4">
         <div className="grid gap-4 md:grid-cols-2">
           <div>
             <Label htmlFor="about">What this list is about</Label>
@@ -142,9 +180,9 @@ function Editor({ domain, name, data }: { domain: string; name: string; data: Co
           </div>
           <div>
             <Label htmlFor="excel">Read the rows from an Excel file</Label>
-            <Input id="excel" type="file" accept=".xlsx" className="mt-1" disabled={busy} onChange={(e) => { const file = e.target.files?.[0]; if (file) read.mutate(file); e.target.value = ""; }} />
+            <Input id="excel" type="file" accept=".xlsx" className="mt-1 cursor-pointer py-1" disabled={busy} onChange={(e) => { const file = e.target.files?.[0]; if (file) read.mutate(file); e.target.value = ""; }} />
             <p className="mt-1 text-xs text-muted-foreground">
-              One row for each code, with the headings Standard value, Meaning, Source system and Source code. In Excel, set the code column to Text, or 01 becomes 1.
+              One row for each code, with the headings Standard value, Meaning, Source system and Source code. In Excel, set the code column to Text. If not, 01 becomes 1, and a date becomes a number.
             </p>
           </div>
         </div>
@@ -153,7 +191,7 @@ function Editor({ domain, name, data }: { domain: string; name: string; data: Co
           {rows.length > 10 && (
             <div className="relative">
               <Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
-              <Input value={find} onChange={(e) => { setFind(e.target.value); setShown(SHOWN); }} placeholder="Find a value, a meaning or a code" aria-label="Find a value, a meaning or a code" className="w-80 pl-8" />
+              <Input value={find} onChange={(e) => search(e.target.value)} placeholder="Find a value, a meaning or a code" aria-label="Find a value, a meaning or a code" className="w-80 pl-8" />
             </div>
           )}
           <NativeSelect value="" onChange={(e) => setMore([...more, e.target.value])} className="ml-auto w-72" aria-label="Add a source system" disabled={others.length === 0}>
@@ -174,25 +212,25 @@ function Editor({ domain, name, data }: { domain: string; name: string; data: Co
             <TableBody>
               {match.slice(0, shown).map(({ row, i }) => (
                 <TableRow key={i}>
-                  <TableCell><Input value={row.value} onChange={(e) => set(i, { value: e.target.value })} className="font-mono" placeholder={i ? "" : "refund"} aria-label={`Standard value ${i + 1}`} /></TableCell>
-                  <TableCell><Input value={row.meaning} onChange={(e) => set(i, { meaning: e.target.value })} placeholder={i ? "" : "Money goes back to the customer"} aria-label={`Meaning ${i + 1}`} /></TableCell>
+                  <TableCell><Input value={row.value} onChange={(e) => set(i, { value: e.target.value })} className="font-mono" placeholder={rows.length > 1 ? "" : "refund"} aria-label={`Standard value ${i + 1}`} /></TableCell>
+                  <TableCell><Input value={row.meaning} onChange={(e) => set(i, { meaning: e.target.value })} placeholder={rows.length > 1 ? "" : "Money goes back to the customer"} aria-label={`Meaning ${i + 1}`} /></TableCell>
                   {systems.map((s) => (
-                    <TableCell key={s}><Input value={row.codes[s] ?? ""} onChange={(e) => set(i, { codes: { ...row.codes, [s]: e.target.value } })} className="font-mono" placeholder={i ? "" : "R, RF"} aria-label={`Codes of ${s} ${i + 1}`} /></TableCell>
+                    <TableCell key={s}><Input value={row.codes[s] ?? ""} onChange={(e) => set(i, { codes: { ...row.codes, [s]: e.target.value } })} className="font-mono" placeholder={rows.length > 1 ? "" : "R, RF"} aria-label={`Codes of ${s} ${i + 1}`} /></TableCell>
                   ))}
-                  <TableCell><Button size="icon" variant="ghost" onClick={() => setRows(rows.filter((_, n) => n !== i))} aria-label={`Remove row ${i + 1}`}><Trash2 /></Button></TableCell>
+                  <TableCell><Button size="icon" variant="ghost" onClick={() => edited(rows.filter((_, n) => n !== i))} aria-label={`Remove row ${i + 1}`}><Trash2 /></Button></TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <Button size="sm" variant="outline" onClick={() => { setFind(""); setRows([...rows, blankRow()]); setShown(Math.max(shown, rows.length + 1)); }}><Plus /> Add a standard value</Button>
+          <Button size="sm" variant="outline" onClick={add}><Plus /> Add a standard value</Button>
           {match.length > shown && <Button size="sm" variant="ghost" onClick={() => setShown(shown + SHOWN)}>Show {Math.min(SHOWN, match.length - shown)} more of {match.length - shown}</Button>}
           <p className="text-xs text-muted-foreground">
             {systems.length ? "Put a comma between two codes. R and r are two different codes. A code with a comma in it goes in quotes." : "Add a source system to give its codes."}
           </p>
         </div>
-      </Card>
+      </fieldset></Card>
       {data && data.status === "published" && <UsedBy data={data} domain={domain} />}
       {data && data.versions.length > 0 && (
         <p className="text-xs text-muted-foreground">
@@ -200,6 +238,18 @@ function Editor({ domain, name, data }: { domain: string; name: string; data: Co
         </p>
       )}
     </div>
+  );
+}
+
+function Ask({ title, yes, busy, onYes, onNo, children }: { title: string; yes: string; busy: boolean; onYes: () => void; onNo: () => void; children: ReactNode }) {
+  return (
+    <Callout tone="warn" icon={<AlertTriangle />} title={title} action={
+      <div className="flex gap-2">
+        <Button size="sm" variant="outline" disabled={busy} onClick={onYes}>{yes}</Button>
+        <Button size="sm" variant="ghost" onClick={onNo}>No, keep it</Button>
+      </div>}>
+      {children}
+    </Callout>
   );
 }
 
