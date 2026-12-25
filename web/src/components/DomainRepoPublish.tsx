@@ -246,6 +246,12 @@ function RepoPanelView({
                 to send the new version.
               </div>
             )}
+            {!latest.behind && !!latest.changed_lists?.length && (
+              <div className="text-xs text-warning">
+                The domain repository has older values of the code {latest.changed_lists.length > 1 ? "lists" : "list"} {latest.changed_lists.join(", ")}.
+                Publish again to send the new values.
+              </div>
+            )}
             {data.error && <div className="text-xs text-danger">Could not read the pull request: {data.error}</div>}
           </CardContent>
         )}

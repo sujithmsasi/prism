@@ -1701,8 +1701,23 @@ Alternatives: a table for each list. It needs a load and an order of runs, for a
 Extends: D94 (models), D171 (locks), D195 (glossary), D214 and D216.
 Revisit if: one table has rows of many source systems, and the system must come from a column of the row.
 
+## D219. A table that gets history in AWS takes the jobs that read it with it
+- The job config of a model with history has the block `compiled.history`: when a version starts, which columns start none, what new logic does, the split by the latest flag, the number of a version, and the properties that the table gets. The names of the columns stay in `settings.scd2`.
+- Keys, links and code lists are in the SQL of the job already (D216, D218). `compiled.checks` has their checks as SQL that gives a number of wrong rows, with `on_failure` as `fail` or `warn`. `compiled.keys` has the text of the property `prism.keys`, and the links that must be the same as before when rows stay in the table. PRISM and the job use the same SQL text for these checks.
+- **A job that reads a table with history gets `rows: latest` on that input.** LUMEN then looks at the table. If it has the property `prism.versions`, the job gets the latest rows without the history columns, as a plain read in PRISM does. If not, it gets all rows. So the order of the deploys does not matter.
+- **Publish of a model with history looks at every model job in the repositories of the domain.** A reader in the same repository gets the mark in the same pull request, as in D92. Only the mark, the needed capability and the digest of its end of day check change. Its spec version stays, because nobody approved a newer one here.
+- The publish is refused when a reader is on a LUMEN release that cannot do this, when a reader is in another repository and has no mark yet, or when PRISM cannot read a repository of the domain. A reader that is published later is refused in the same way, when the table keeps versions in AWS and its release is too old. A new default release cannot take such a job back to an older one.
+- The preview and the pull request say that reports outside PRISM must take only the latest rows. PRISM does not know these readers.
+- `code_lists` in the job config names each list, its version and a digest of the values that the model takes. The page of the model says when the published list gives other values now.
+- Publish waits for `spec_field:model_history`, as in D214. No LUMEN release has it yet, so nothing of this ran in AWS. To fill the past in AWS is a later step.
+Why: an old version is one more row. A reader that does not know it gives a total that is too high, and no run fails.
+Alternatives: the condition on the flag as SQL in each reader. It fails until the table has the column, and `SELECT *` gives the history columns too. A view with the latest rows. Each reader needs another table name, and somebody has to look after the view. A new render of each reader. It could publish a version that nobody asked for.
+Extends: D92, D96, D129, D155, D209, D214, D216 and D218.
+Revisit if: LUMEN reads the property of the table in every job. Then the mark is not needed.
+
 ## Open
-- Code lists (D218): how PRISM shows that a model in a domain repository still has the values of an older list, which codes come first, and who in the business agrees on the standard values
+- History in AWS (D219): a new reader whose pull request was opened before the table got history, and merged after it, has no mark until the next publish of the table or of the reader
+- Code lists (D218): which codes come first, and who in the business agrees on the standard values
 - History in base and master tables (D214): which tables keep it first, how long old versions are kept, and which LUMEN release writes them
 - Live marts (D211): which numbers need it, how old they may be, and whether a dashboard may show numbers that are not final
 - Live marts in AWS (D213): which LUMEN release reads waiting rows, whether LUMEN starts a mart after a load, and how old saves of a table that is saved every few minutes are cleaned up

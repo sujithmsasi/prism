@@ -355,11 +355,16 @@ def check_columns(settings: Settings, spec: ModelSpec, types: Mapping[str, str])
                             "this model")
 
 
+def rows_stay(spec: ModelSpec) -> bool:
+    """Whether a run can leave rows in the table that it does not build."""
+    load = spec.load
+    return load is not None and load.pattern != "full" and not (load.pattern == "merge" and load.delete_missing and not spec.keeps_history)
+
+
 def check_links(settings: Settings, spec: ModelSpec, columns: Iterable[str], said: str | None) -> None:
     """Rows that a run does not build keep their links. These must point to the numbers that the other model has now.
     `columns`: of the table, also the ones that only old versions have. `said`: what it says about its keys."""
-    load = spec.load
-    if load is None or load.pattern == "full" or (load.pattern == "merge" and load.delete_missing and not spec.keeps_history):
+    if not rows_stay(spec):
         return
     before, now, stored = _said(said), _said(says(settings, spec)), set(columns)
     for link in spec.links:
@@ -384,20 +389,28 @@ def _result(name: str, status: str, failed: int, message: str) -> dict[str, Any]
     return {"name": name, "kind": "generated", "status": status, "failed_rows": failed, "samples": [], "message": message}
 
 
-def _clash(spec: ModelSpec, own: Mapping[str, str], ask: Callable[[str], list[tuple]]) -> dict[str, Any]:
-    sk, as_text = spec.surrogate_key, spec.surrogate_key_type == "text"
+def _clash_sql(spec: ModelSpec) -> tuple[str, str]:
+    """Two keys with one number: both in the rows of the run, or one of them in the table."""
+    sk = spec.surrogate_key
     texts = [f"COALESCE(CAST({_q(k)} AS VARCHAR), '')" for k in spec.key]
     between = f" || chr({ord(SEPARATOR)}) || "
 
     def rows(table: str) -> str:
         return f"SELECT {sk} AS n, {between.join(texts)} AS k FROM {table}"
 
-    found = ask(f"SELECT MIN(k) AS a, MAX(k) AS b FROM ({rows('__out')}) AS r GROUP BY n HAVING MIN(k) <> MAX(k) LIMIT 1")
+    made = "sha256(t.k)" if spec.surrogate_key_type == "text" else f"{FUNCTION}(t.k)"  # a table that another key built has other numbers
+    return (f"SELECT MIN(k) AS a, MAX(k) AS b FROM ({rows('__out')}) AS r GROUP BY n HAVING MIN(k) <> MAX(k) LIMIT 1",
+            f"SELECT r.k AS a, t.k AS b FROM ({rows('__out')}) AS r JOIN ({rows(OWN)}) AS t ON r.n = t.n "
+            f"WHERE r.k <> t.k AND t.n = {made} LIMIT 1")
+
+
+def _clash(spec: ModelSpec, own: Mapping[str, str], ask: Callable[[str], list[tuple]]) -> dict[str, Any]:
+    sk, as_text = spec.surrogate_key, spec.surrogate_key_type == "text"
+    in_run, in_table = _clash_sql(spec)
+    found = ask(in_run)
     if not found and own.get(sk) == ("string" if as_text else "bigint") and set(spec.key) <= own.keys() and \
             not _no_text(own, spec.key):
-        made = "sha256(t.k)" if as_text else f"{FUNCTION}(t.k)"  # a table that another key built has other numbers
-        found = ask(f"SELECT r.k AS a, t.k AS b FROM ({rows('__out')}) AS r JOIN ({rows(OWN)}) AS t ON r.n = t.n "
-                    f"WHERE r.k <> t.k AND t.n = {made} LIMIT 1")
+        found = ask(in_table)
     name = f"{sk}_no_clash"
     if found:
         a, b = (", ".join(p or "blank" for p in str(k).split(SEPARATOR)) for k in found[0])
@@ -406,20 +419,51 @@ def _clash(spec: ModelSpec, own: Mapping[str, str], ask: Callable[[str], list[tu
     return _result(name, "passed", 0, f"each key has its own {'text' if as_text else 'number'} in {sk}")
 
 
+def _blank_link(link: Link) -> str:
+    return " OR ".join(f"{_q(c)} IS NULL OR CAST({_q(c)} AS VARCHAR) = ''" for c in link.on.values())
+
+
+def _missing_sql(settings: Settings, spec: ModelSpec, link: Link, n: int) -> tuple[str, str]:
+    """The keys of the other table, and the count of the rows that find none."""
+    key = target(settings, spec.domain, link).spec.surrogate_key
+    first = f", MIN({settings.scd2('effective_from')}) AS since" if link.as_of else ""
+    keys = f"SELECT {key} AS n{first} FROM {OTHER}{n} GROUP BY {key}"
+    return keys, (f"SELECT COUNT(*) AS n FROM __out AS o LEFT JOIN ({keys}) AS t ON o.{_q(link.column)} = t.n "
+                  f"WHERE t.n IS NULL AND NOT ({_blank_link(link)})")
+
+
+def sql_checks(settings: Settings, spec: ModelSpec) -> list[dict[str, Any]]:
+    """The same checks for a job in AWS, each as SQL that gives the number `failed_rows`."""
+    out = []
+    if spec.surrogate_key:
+        kinds = {c.name: c.type for c in spec.columns}
+        kinds[spec.surrogate_key] = "string" if spec.surrogate_key_type == "text" else "bigint"
+        own = {"name": OWN, "table": f"{spec.layer}.{spec.table_name}", "columns": {c: kinds.get(c) for c in (*spec.key, spec.surrogate_key)}}
+        for name, sql, tables in zip(("no_clash", "no_clash_with_table"), _clash_sql(spec), ([], [own])):
+            out.append({"name": f"{spec.surrogate_key}_{name}", "on_failure": "fail", "tables": tables,
+                        "sql": f"SELECT COUNT(*) AS failed_rows FROM ({sql}) AS c"})
+    for n, link in enumerate(spec.links):
+        to = target(settings, spec.domain, link)
+        needs = {to.spec.surrogate_key: "string" if to.as_text else "bigint",
+                 **({settings.scd2("effective_from"): "timestamp"} if link.as_of else {})}
+        out.append({"name": f"{link.column}_match", "on_failure": link.no_match,
+                    "tables": [{"name": f"{OTHER}{n}", "table": to.table, "columns": needs}],
+                    "sql": f"SELECT n AS failed_rows FROM ({_missing_sql(settings, spec, link, n)[1]}) AS c"})
+    return out
+
+
 def _match(settings: Settings, spec: ModelSpec, link: Link, n: int, there: Mapping[str, str], ask: Callable[[str], list[tuple]]
            ) -> dict[str, Any]:
     to, name, here = target(settings, spec.domain, link), f"{link.column}_match", _q(link.column)
     if not ask("SELECT COUNT(*) AS n FROM __out")[0][0]:
         return _result(name, "passed", 0, "this run built no row")
-    empty = " OR ".join(f"{_q(c)} IS NULL OR CAST({_q(c)} AS VARCHAR) = ''" for c in link.on.values())
+    empty = _blank_link(link)
     blank = ask(f"SELECT COUNT(*) AS n FROM __out WHERE {empty}")[0][0]
     said = [f"{_rows(blank, 'has', 'have')} no value to look for"] if blank else []
-    key = to.spec.surrogate_key
     if not there:
         return _result(name, "passed", 0, ". ".join([f"{to.table} has no table yet, so PRISM did not look for rows without a match", *said]))
-    start = settings.scd2("effective_from")
-    keys = f"SELECT {key} AS n{f', MIN({start}) AS since' if link.as_of else ''} FROM {OTHER}{n} GROUP BY {key}"
-    missing = ask(f"SELECT COUNT(*) AS n FROM __out AS o LEFT JOIN ({keys}) AS t ON o.{here} = t.n WHERE t.n IS NULL AND NOT ({empty})")[0][0]
+    keys, unmatched = _missing_sql(settings, spec, link, n)
+    missing = ask(unmatched)[0][0]
     said.insert(0, f"{_rows(missing, 'has', 'have')} no match in {to.table}" if missing else
                 f"every {'other ' if blank else ''}row has a match in {to.table}")
     if link.as_of:

@@ -157,15 +157,14 @@ links:
   published. A list can have at most 2,000 codes. A larger one is a table, and is loaded as one.
 
 ### Part 5: AWS
-- **The job config** carries the history settings, the split, and the SQL for links and code lists. Links without `as_of`,
-  code lists and the filter for latest rows are plain SQL, so the model runner should need no change for them. This
-  was not tried in LUMEN.
+- **The job config** carries the history settings, the split, and the checks of keys, links and code lists as SQL. The columns
+  themselves are plain SQL, so the model runner should need no change for them. This was not tried in LUMEN.
 - **The merge with versions is new work for LUMEN.** Publish is refused until a release names `spec_field:model_history`.
-- **All readers move together.** A published model that reads the table must get the filter for latest rows first, or it
-  counts old versions too. PRISM puts the new job configs of all readers in the domain into the same pull request (as in
-  D92).
-- **Ask to LUMEN:** the merge, the checks and the split. 0.14.0 is proposed. Filling the past in AWS is a second ask. Until
-  then, history in AWS starts with the first run.
+- **All readers move together.** A published model that reads the table must read only its latest rows, or it counts old versions
+  too. PRISM puts a mark, `rows: latest`, on that input in the job configs of all readers, in the same pull request (as in
+  D92). LUMEN does what the mark says when the table keeps versions. A reader that cannot move stops the publish.
+- **Ask to LUMEN:** the merge, the checks, the split and the mark. 0.14.0 is proposed. Filling the past in AWS is a second ask.
+  Until then, history in AWS starts with the first run.
 
 ## Acceptance
 

@@ -17,7 +17,7 @@ from typing import Any
 
 import yaml
 
-from prism.core import catalog, domain_repos, job_bundle, lifecycle, lumen_pins, table_format
+from prism.core import catalog, code_lists, domain_repos, history_job, job_bundle, lifecycle, lumen_pins, model_history, table_format
 from prism.core.config import Settings
 from prism.core.github_client import GitHubError, blob_sha, workflow_refusal
 from prism.core.repo_link import DomainRepo, DomainRepository
@@ -350,11 +350,11 @@ def _format_text(bundle) -> str:
 def _also_updated(files: list[dict[str, Any]]) -> str:
     """Files this pull request writes to keep other jobs consistent with it (D92, D96), with the reason for each."""
     notes = [f"- `{f['path']}`: {f['note']}" for f in files
-             if f.get("note") and f["status"] in ("new", "changed") and f["kind"] in ("group_job", "job", "infra")]
+             if f.get("note") and f["status"] in ("new", "changed") and f["kind"] in ("group_job", "job", "model_job", "infra")]
     if not notes:
         return ""
     return ("\nAlso updated, so every job in the repository names the spec it runs (LUMEN checks each spec digest "
-            "before it runs) and the LUMEN release prism.lock gives it:\n\n" + "\n".join(notes) + "\n")
+            "before it runs) and the LUMEN release prism.lock gives it, and reads the right rows:\n\n" + "\n".join(notes) + "\n")
 
 
 def _lumen_text(bundle, repo: DomainRepo) -> str:
@@ -697,6 +697,10 @@ def keep_lumen_consistent(settings: Settings, gh, repo: DomainRepo, tree: dict[s
             raise PublishError(f"{job.get('system')}/{job.get('object')} needs LUMEN {since} or later, and this pull "
                                f"request would move it from {have} to {want}. Pin that job to {have} and publish it "
                                "first")
+        if model_history.CAPABILITY in (job.get("requires") or []) and history_job.too_old(settings, want):
+            raise PublishError(f"The job of {job.get('model')} works with old versions, keys or code lists. LUMEN can do this from release "
+                               f"{job_bundle.history_since(settings)}, and this pull request would move the job from {have} to {want}. "
+                               f"Pin that job to {have} and publish it first")
         job["lumen"] = {**(job.get("lumen") or {}), "version": want}
         if isinstance(job.get("resources"), dict):  # the link's current Glue version and workers (D135)
             job["resources"] = job_bundle.glue_resources(job["resources"], repo)
@@ -1160,7 +1164,7 @@ def _model_inputs(settings: Settings, domain: str, spec, repo: DomainRepo) -> li
         else:
             mspec = _published_model(settings, domain, inp.ref)
             item.update(table=f"{mspec.layer}.{mspec.table_name}", spec_path=repo.model_path("spec", inp.ref),
-                        repo=repo.repo)
+                        repo=repo.repo, **history_job.rows_of(inp, mspec))
         if inp.filter and inp.filter.strip():
             item["filter"] = True  # the condition itself is in the spec, and as Spark SQL in `compiled`
         out.append(item)
@@ -1169,6 +1173,11 @@ def _model_inputs(settings: Settings, domain: str, spec, repo: DomainRepo) -> li
 
 def _model_bundle(settings: Settings, domain: str, model: str, adapter: str | None = None,
                   repo_name: str | None = None, reason: str | None = None):
+    with code_lists.as_now():  # the SQL and the names of the copies must be from the same lists
+        return _model_bundle_now(settings, domain, model, adapter, repo_name, reason)
+
+
+def _model_bundle_now(settings: Settings, domain: str, model: str, adapter: str | None, repo_name: str | None, reason: str | None):
     from prism.core import modelling
 
     try:
@@ -1188,7 +1197,7 @@ def _model_bundle(settings: Settings, domain: str, model: str, adapter: str | No
             settings, spec, modelling.dump_model(spec), repo, inputs=_model_inputs(settings, domain, spec, repo),
             compiled=compiled, adapter=adapter or None, picked_by=lifecycle.approver_name(), reason=reason,
             published={"by": meta.get("published_by"), "at": meta.get("published_at")},
-            lumen_version=lumen_pins.override(settings, domain, "models", model))
+            lumen_version=lumen_pins.override(settings, domain, "models", model), code_lists=code_lists.stamps(settings, spec))
     except job_bundle.BundleError as exc:
         raise PublishError(str(exc)) from exc
     return spec, repo, bundle, meta
@@ -1243,11 +1252,13 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
                   repo_name: str | None = None) -> dict[str, Any]:
     spec, repo, bundle, _ = _model_bundle(settings, domain, model, adapter, repo_name)
     tree, repo_error, repo_empty, gh = None, None, False, None
+    readers: list[str] = []
     try:
         gh = domain_repos.client(settings)
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
         bundle = _model_bundle_on_tree(settings, gh, repo, tree, bundle, domain, model, adapter, repo_name)
         keep_lumen_consistent(settings, gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
+        readers = history_job.move_together(settings, gh, repo, tree, bundle, _put)
         add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
@@ -1255,7 +1266,7 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
                      exc_info=not repo_empty)
     files = _compare(bundle, tree)
     writes = [f for f in files if f["status"] in ("new", "changed", "unknown")]
-    held = _model_held(settings, spec, bundle, repo)
+    held = _model_held(settings, spec, bundle, repo) + readers
     token_warning = _workflow_warning(gh, repo.repo, [f["path"] for f in writes])
     latest = model_records(settings, domain, model)
     return {
@@ -1270,7 +1281,7 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
         "phases": bundle.job.get("phases"),
         "files": files,
         "refusal": next(iter(held), None),
-        "warnings": (held + bundle.warnings + _model_warnings(files, tree, bundle, repo)
+        "warnings": (held + bundle.warnings + history_job.notes(bundle.job) + _model_warnings(files, tree, bundle, repo)
                      + _live_mart_notes(settings, domain, model)
                      + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),
         "repo_error": repo_error, "repo_empty": repo_empty, "token_warning": token_warning,
@@ -1319,7 +1330,7 @@ def model_pr_body(bundle: job_bundle.ModelBundle, repo: DomainRepo, files: list[
 | File | Kind | Status |
 | --- | --- | --- |
 {rows}
-{_format_text(bundle)}{_also_updated(files)}{_deploy_file_notes(files)}
+{_format_text(bundle)}{''.join(f"{chr(10)}{n}{chr(10)}" for n in history_job.notes(bundle.job))}{_also_updated(files)}{_deploy_file_notes(files)}
 {after} LUMEN checks the spec digest before it runs.
 
 Generated files: do not edit them in this repository. Change the model in PRISM and publish again.
@@ -1347,6 +1358,8 @@ def open_model_pull_request(settings: Settings, domain: str, model: str, adapter
         tree = gh.tree(repo.repo, base_sha)
         bundle = _model_bundle_on_tree(settings, gh, repo, tree, bundle, domain, model, adapter, repo_name)
         keep_lumen_consistent(settings, gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
+        if readers := history_job.move_together(settings, gh, repo, tree, bundle, _put):
+            raise PublishError(readers[0])
         add_archive_parameter(gh, repo, tree, bundle)
         files = _compare(bundle, tree)
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
@@ -1381,6 +1394,7 @@ def open_model_pull_request(settings: Settings, domain: str, model: str, adapter
         "url": pull.get("html_url"), "adapter": bundle.adapter, "reason": bundle.reason,
         "lumen_version": bundle.lumen_version, "lumen_source": bundle.lumen_source, "files": sorted(writes),
         "deploy_mode": repo.deploy, "opened_by": published_by, "opened_at": _now(),
+        **({"code_lists": bundle.job["code_lists"]} if bundle.job.get("code_lists") else {}),
     }
     _model_append(settings, domain, model, entry)
     return {"publish": entry, "status": model_status(settings, domain, model)}
@@ -1406,9 +1420,10 @@ def model_status(settings: Settings, domain: str, model: str) -> dict[str, Any]:
         return out
     last = _pull_state(settings, dict(history[-1]), out)
     try:
-        current = modelling.load_model(settings, domain, model, prefer_draft=False)[0].spec_version
+        now = modelling.load_model(settings, domain, model, prefer_draft=False)[0]
+        current, last["changed_lists"] = now.spec_version, history_job.changed_lists(settings, now, last.get("code_lists") or [])
     except catalog.NotFound:
-        current = last["version"]
+        current, last["changed_lists"] = last["version"], []
     last["behind"] = current > last["version"]
     last["current_version"] = current
     out["latest"] = last
