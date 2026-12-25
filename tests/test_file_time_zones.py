@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from prism.connectors.file_csv.connector import land_file
-from prism.core import ai_draft, catalog, lifecycle, onboard
+from prism.core import ai_draft, catalog, onboard
 from prism.core.pipeline import run_file
 from prism.core.spec import ObjectSpec
 from prism.core.types import ZONE_CODES, ParseError, parse_value
@@ -86,6 +86,14 @@ def test_each_time_zone_column_goes_to_its_own_time(settings):
                                   "1,2026-01-01 10:00:00,2026-01-02 10:00:00,CET,PST\n")
     assert zones(draft["columns"]) == {"authorisation_date": "authorisation_time_zone",
                                        "transaction_date": "transaction_time_zone"}
+
+
+def test_a_time_with_another_zone_in_its_name_is_not_linked(settings):
+    text = ("Id,Booking Date (AMS),Booking Date,Booking Date TimeZone\n"
+            "1,2026-01-01 19:00:00,2026-01-01 10:00:00,PST\n")
+    assert zones(draft_of(settings, text)[1]["columns"]) == {"booking_date": "booking_date_time_zone"}
+    text = "Id,Payout Start Date,Payout End Date,Amount,Payout TimeZone\n1,2026-01-01 10:00:00,2026-01-02 10:00:00,5,PST\n"
+    assert zones(draft_of(settings, text)[1]["columns"]) == {}
 
 
 def test_a_time_zone_of_something_else_is_left_alone(settings):

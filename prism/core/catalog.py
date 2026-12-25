@@ -1345,6 +1345,10 @@ def _column_changes(old: list[Any], new: list[Any], where: str, breaking: list[s
         a, b = old_cols[name], new_cols[name]
         if a.type != b.type:
             breaking.append(f"{where}column {name} type {a.type} -> {b.type}")
+        if a.time_zone_from != b.time_zone_from:
+            now = f"the time zone in {b.time_zone_from}" if b.time_zone_from else "UTC"
+            breaking.append(f"{where}column {name} is now read with {now}. Rows already loaded keep the time they have, "
+                            "even after Reprocess")
         if b.required and not a.required:
             breaking.append(f"{where}column {name} is now required")
         if (a.source, a.pick) != (b.source, b.pick):

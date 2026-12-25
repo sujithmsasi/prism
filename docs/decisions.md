@@ -1613,7 +1613,20 @@ Why: small batches reach the datalake in the same Lambda run, so most live marts
 Extends: D97 and D113 (Lambda staging), D155 (compiled SQL), D210 (end of day check in AWS), D211, D212.
 Revisit if: LUMEN gives the clock or the views other names, or can start a mart after a load.
 
+## D220. A time in a file is read with the file's own time zone column, and the suggested name pattern fits the next file
+- **The draft links the time and its time zone.** A plain `TimeZone` column belongs to the time just before it, and `Transaction TimeZone` to `Transaction Date` (`onboard.link_time_zones`). When it is not clear which time is meant, nothing is linked. The spec field is `time_zone_from`, which was there already but was always blank in a new object. An AI draft keeps the link, also when it renames the columns.
+- **The form shows it.** Each time column of a file object has a choice under its type: UTC, or the time zone in a text column. A note says when a time zone column is not used while a time is read as UTC.
+- **Zone codes.** `CEST`, `BST`, `EDT`, `PDT` and other common codes are fixed offsets (`types.ZONE_CODES`), and offsets such as `+02:00` work too. `CST`, `EST`, `MST` and `PST` are the North American zones, as in the email standard (RFC 5322). `CET` and names such as `Europe/Amsterdam` still come from the time zone database. `IST` stops the load with a message, because three countries use it for different times.
+- **A change of the time zone is a breaking change.** Before this it was not seen as a change, so it could not be approved. Rows already loaded keep the time they have, even after Reprocess, because the text in the file is the same and so is the record hash. To correct them, the object is deleted and loaded again.
+- **File names.** A date anywhere in the name becomes `*`: `2026-12-08`, `2026_12_08`, `20261208`, a month, or a range of dates. The id of eight letters and digits after a date or a batch number goes too. The suggested object name leaves out the same parts.
+- A REST API object keeps its own time zone setting (D176).
+Why: 13:00 in CET was stored as 13:00 UTC and no check failed. Wrong times go into every table that is built from them. A pattern with last month's date in it finds no file, and the run only says that there is nothing to load.
+Alternatives: guess one meaning for `IST`. A wrong guess moves a time by hours, and nothing shows it. Link every time in the file to the only time zone column. It can be the time zone of a shop or a customer.
+Extends: D29 (AI draft), D130 (names from a sample file).
+Revisit if: a source sends local times without a time zone column. Then a column needs a fixed time zone of its own.
+
 ## Open
+- Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS
 - Live marts (D211): which numbers need it, how old they may be, and whether a dashboard may show numbers that are not final
 - Live marts in AWS (D213): which LUMEN release reads waiting rows, whether LUMEN starts a mart after a load, and how old saves of a table that is saved every few minutes are cleaned up
 - End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too
