@@ -13,6 +13,7 @@ import {
   removeColumn,
   toggleGenerated,
   toggleKey,
+  unusedTimeZones,
   updateBusinessTest,
   updateColumn,
 } from "./model";
@@ -125,5 +126,30 @@ describe("pullsRecords (D120)", () => {
     expect(pullsRecords("rest_api")).toBe(true);
     expect(pullsRecords("appflow")).toBe(false);
     expect(pullsRecords("pubsub_api")).toBe(false);
+  });
+});
+
+describe("time zones (D220)", () => {
+  const zoned: ObjectSpec = {
+    ...spec,
+    columns: [col("a"), { ...col("booked_at"), type: "timestamp", time_zone_from: "zone" }, col("zone"), col("other_time_zone")],
+    key: ["a"],
+  };
+
+  it("follows a renamed time zone column, and forgets a removed one", () => {
+    expect(updateColumn(zoned, 2, { name: "zone_code" }).columns[1].time_zone_from).toBe("zone_code");
+    expect(removeColumn(zoned, 2).columns[1].time_zone_from).toBeNull();
+  });
+
+  it("forgets the time zone when the column is no longer a time", () => {
+    expect(updateColumn(zoned, 1, { type: "string" }).columns[1].time_zone_from).toBeNull();
+  });
+
+  it("names a time zone column that no time uses", () => {
+    expect(unusedTimeZones(zoned)).toEqual([]); // one time zone is in use, so somebody has looked at it
+    const open = updateColumn(zoned, 1, { time_zone_from: null });
+    expect(unusedTimeZones(open)).toEqual(["other_time_zone"]);
+    expect(unusedTimeZones({ ...open, columns: [col("a"), col("time_zone")] })).toEqual([]); // no time in the file
+    expect(unusedTimeZones({ ...open, source: { ...open.source, connector: "rest_api" } })).toEqual([]);
   });
 });
