@@ -138,6 +138,8 @@ describe("time zones (D220)", () => {
 
   it("follows a renamed time zone column, and forgets a removed one", () => {
     expect(updateColumn(zoned, 2, { name: "zone_code" }).columns[1].time_zone_from).toBe("zone_code");
+    const cleared = updateColumn(zoned, 2, { name: "" }); // the name box is emptied, then typed in again
+    expect(updateColumn(cleared, 2, { name: "z" }).columns[1].time_zone_from).toBe("z");
     expect(removeColumn(zoned, 2).columns[1].time_zone_from).toBeNull();
   });
 
@@ -150,6 +152,8 @@ describe("time zones (D220)", () => {
     const open = updateColumn(zoned, 1, { time_zone_from: null });
     expect(unusedTimeZones(open)).toEqual(["other_time_zone"]);
     expect(unusedTimeZones({ ...open, columns: [col("a"), col("time_zone")] })).toEqual([]); // no time in the file
+    const inUtc = { ...open, columns: [{ ...col("created_at_utc"), type: "timestamp" }, col("time_zone")] };
+    expect(unusedTimeZones(inUtc)).toEqual([]); // the name says that the time is in UTC
     expect(unusedTimeZones({ ...open, source: { ...open.source, connector: "rest_api" } })).toEqual([]);
   });
 });

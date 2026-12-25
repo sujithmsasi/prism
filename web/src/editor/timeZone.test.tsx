@@ -2,8 +2,8 @@
 // The time zone of a time column is set in the form, not only in YAML (D220).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { Column } from "@/api";
-import { TimeZoneSelect } from "./TimeZone";
+import type { Column, ObjectSpec } from "@/api";
+import { TimeZoneSelect, UnusedTimeZone } from "./TimeZone";
 
 const column = (name: string, type = "string"): Column => ({ name, source: name, type, required: false, pattern: null, time_zone_from: null, description: null });
 const COLUMNS = [column("booked_at", "timestamp"), column("time_zone"), column("amount", "decimal(18,2)")];
@@ -27,8 +27,22 @@ describe("TimeZoneSelect", () => {
     expect(onChange).toHaveBeenCalledWith(null);
   });
 
+  it("shows a chosen column that is no longer text", () => {
+    const columns = [{ ...COLUMNS[0], time_zone_from: "amount" }, ...COLUMNS.slice(1)];
+    render(<TimeZoneSelect column={columns[0]} columns={columns} label="zone" onChange={vi.fn()} />);
+    expect((screen.getByLabelText("zone") as HTMLSelectElement).value).toBe("amount");
+  });
+
   it("is not there for a column that is no time", () => {
     const { container } = render(<TimeZoneSelect column={COLUMNS[1]} columns={COLUMNS} label="zone" onChange={vi.fn()} />);
     expect(container.innerHTML).toBe("");
+  });
+});
+
+describe("UnusedTimeZone", () => {
+  it("names the time zone column that no time uses", () => {
+    const spec = { source: { connector: "file_csv" }, columns: COLUMNS } as unknown as ObjectSpec;
+    render(<UnusedTimeZone spec={spec} />);
+    expect(screen.getByText("No time column uses time_zone")).toBeTruthy();
   });
 });

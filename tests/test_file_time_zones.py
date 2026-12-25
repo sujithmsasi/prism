@@ -40,7 +40,7 @@ def utc(*parts):
 
 @pytest.mark.parametrize("code,hour", [
     ("CEST", 10), ("BST", 11), ("EDT", 16), ("CDT", 17), ("MDT", 18), ("PDT", 19), ("AEST", 2), ("JST", 3), ("SGT", 4),
-    ("cest", 10), (" CEST ", 10), ("+02:00", 10), ("UTC+2", 10), ("GMT-0530", 17), ("CET", 10), ("Europe/Amsterdam", 10),
+    ("cest", 10), (" CEST ", 10), ("cet", 10), ("utc", 12), ("+02:00", 10), ("UTC+2", 10), ("GMT-0530", 17), ("CET", 10), ("Europe/Amsterdam", 10),
 ])
 def test_a_zone_code_gives_the_utc_time(code, hour):
     value = parse_value("2026-07-01 12:00:00", "timestamp", code)
@@ -70,6 +70,11 @@ def test_a_code_with_more_than_one_meaning_is_not_guessed():
         parse_value("2026-07-01 12:00:00", "timestamp", "+25:00")
 
 
+def test_a_time_that_no_calendar_has_in_utc_says_so():
+    with pytest.raises(ParseError, match="9999-12-31"):
+        parse_value("9999-12-31 23:59:59", "timestamp", "PST")
+
+
 def test_a_time_with_its_own_offset_does_not_need_the_zone():
     assert parse_value("2026-07-01T12:00:00+00:00", "timestamp", "CEST") == utc(2026, 7, 1, 12)
 
@@ -92,6 +97,13 @@ def test_a_time_with_another_zone_in_its_name_is_not_linked(settings):
     text = ("Id,Booking Date (AMS),Booking Date,Booking Date TimeZone\n"
             "1,2026-01-01 19:00:00,2026-01-01 10:00:00,PST\n")
     assert zones(draft_of(settings, text)[1]["columns"]) == {"booking_date": "booking_date_time_zone"}
+    for header, own in [("Created At UTC,TimeZone", None), ("Booking Date (AMS),Booking Date TimeZone", None),
+                        ("Creation Date,Creation Date UTC,TimeZone", "creation_date"),
+                        ("Transaction Date,Transaction Updated At UTC,Transaction TimeZone", "transaction_date")]:
+        names = header.split(",")
+        row = ["2026-01-01 10:00:00"] * (len(names) - 1) + ["PST"]
+        linked = zones(draft_of(settings, f"{header}\n{','.join(row)}\n")[1]["columns"])
+        assert list(linked) == ([own] if own else []), header
     text = "Id,Payout Start Date,Payout End Date,Amount,Payout TimeZone\n1,2026-01-01 10:00:00,2026-01-02 10:00:00,5,PST\n"
     assert zones(draft_of(settings, text)[1]["columns"]) == {}
 
@@ -134,6 +146,21 @@ def test_a_change_of_the_time_zone_needs_a_confirmation(settings):
     assert any("booking_date" in line and "already loaded keep" in line for line in change["breaking"])
 
 
+def test_a_time_in_the_key_is_warned_about_rows_loaded_twice(settings):
+    _, draft = draft_of(settings)
+    draft["key"] = ["psp_reference", "booking_date"]
+    live = ObjectSpec.model_validate({**draft, "columns": [{**c, "time_zone_from": None} for c in draft["columns"]]})
+    said = " ".join(catalog.classify_change(live, ObjectSpec.model_validate(draft))["breaking"])
+    assert "a second time" in said and "keep the time" not in said
+
+
+def test_a_time_that_becomes_text_says_only_that(settings):
+    _, draft = draft_of(settings)
+    text = [{**c, "time_zone_from": None, "type": "string" if c["name"] == "booking_date" else c["type"]} for c in draft["columns"]]
+    change = catalog.classify_change(ObjectSpec.model_validate(draft), ObjectSpec.model_validate({**draft, "columns": text}))
+    assert change["breaking"] == ["column booking_date type timestamp -> string"]
+
+
 # File names ---------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("first,following,obj", [
@@ -147,6 +174,10 @@ def test_a_change_of_the_time_zone_needs_a_confirmation(settings):
     ("20260114_sales.csv", "20260115_sales.csv", "adyen_sales"),
     ("sales_2026-01-14_EUR.csv", "sales_2026-01-15_EUR.csv", "adyen_sales_eur"),
     ("statement_2023_12.csv", "statement_2024_01.csv", "adyen_statement"),
+    ("sales_2026-12-08_09-00-00.csv", "sales_2026-12-09_10-30-00.csv", "adyen_sales"),
+    ("sales_2026-12-08_part1.csv", "sales_2026-12-08_part2.csv", "adyen_sales"),
+    ("sales_20261208_090000_2.csv", "sales_20261209_090000_1.csv", "adyen_sales"),
+    ("settlement_batch_101_2026-01-14.csv", "settlement_batch_102_2026-01-15.csv", "adyen_settlement"),
     ("sales_20261208_090000.csv", "sales_20270101_100000.csv", "adyen_sales"),
     ("sales_20261208090000.csv", "sales_20270101100000.csv", "adyen_sales"),
 ])
@@ -162,4 +193,5 @@ def test_the_pattern_keeps_what_does_not_change():
         "payments_accounting_report_filtered_*.csv"
     assert onboard.suggest_file_pattern("sales_2026-01-14_EUR.csv") == "sales_*_EUR.csv"
     assert onboard.suggest_file_pattern("sales_2026-01-14_complete.csv") == "sales_*_complete.csv"  # a word, not an id
+    assert onboard.suggest_file_pattern("sales_2026-01-14_region01.csv") == "sales_*_region*.csv"
     assert onboard.suggest_file_pattern("settlement_detail_report_batch_101_AB12CD34.csv") == "settlement_detail_report_batch_*.csv"
