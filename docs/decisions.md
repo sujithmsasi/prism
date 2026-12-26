@@ -1730,7 +1730,24 @@ Alternatives: guess one meaning for `IST`. A wrong guess moves a time by hours, 
 Extends: D29 (AI draft), D130 (names from a sample file).
 Revisit if: a source sends local times without a time zone column. Then a column needs a fixed time zone of its own.
 
+## D221. A skill says in plain words what it is for, and the page shows it before the agent runs
+- The Build step of a model has one **Skill** list in place of a card for each skill. Each entry has the title and one line.
+- Under the list the page shows the chosen skill: when to use it, what tables it needs, what the draft will have, and an example. "Use this example" puts the example in the box, as long as the person has typed nothing there. "Show what the agent is told" opens the instructions.
+- These texts are fields of the skill file (`use_when`, `needs`, `gives`, `example`), beside `min_inputs` and `order`. The page holds no skill text of its own. A file without one of them stops the list with a message that names the file and the field.
+- The body of a skill is still the only part that goes to the model. The bodies of the five earlier skills are the same, word for word.
+- A note says when the model has fewer tables than the skill needs. It stops nothing.
+- **Eleven more skills.** Base: clean one source, header with its lines. Base and master: stack similar sources, list rows with problems. Master: one row per transaction with all its steps, find the same thing entered twice. Mart: totals by day or month, compare with the period before, running total, top rows in each group, one wide table for a report. A base table has seven skills, a master six and a mart six.
+- Each new skill has one query in `tests/test_model_skills.py`, written the way the skill says. It runs on DuckDB with a key that has no blank and no repeat, and it turns into Spark SQL.
+- There is no skill for code lists, for the value of a past day or for a number as key. A model has settings for these (D214, D216, D218), and SQL from the agent would do the same thing in a second way.
+- A request is still built with the first skill of its layer, and its spec names the five earlier skills only (`request_agent.SPEC_SKILLS`).
+- A model that was drafted before opens with its skill. When that skill is gone, or is of another layer, the first skill of the layer is chosen.
+Why: a card with one line does not say if a skill fits, so the first one is taken for every table. A skill that fits tells the model the right pattern, such as rows one below the other and never a join. More cards would push the box for the person's words off the screen.
+Alternatives: a card for each skill, in rows. Sixteen cards take more room than the rest of the step. Let the agent choose the skill from the person's words. The person then cannot see what was chosen, or why the draft has the shape it has. Keep the texts in the page. A new skill would then need a change in two places.
+Extends: D52 (skills), D132 (agent first), D142 (plain language).
+Revisit if: domains need skills of their own, or a request must choose its skill.
+
 ## Open
+- Model skills (D221): a first live AI test run of the eleven new skills, and whether a request chooses its skill
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader
 - Code lists (D218): which codes come first, and who in the business agrees on the standard values
