@@ -1765,6 +1765,7 @@ class SparkIcebergEngine(TableSchemas):
         if layer == "datalake":  # not loaded since a standard column got a new name: read it under that name
             for old, new in standard_columns.earlier_names(self.settings, df.columns).items():
                 df = df.withColumnRenamed(old, new)
+            df = spark_versions.lake_at(self.settings, df, self.as_of) if self.as_of is not None else df
         elif versions or self.table_says(layer, name) is not None:
             df = self._model_rows(ident, df, versions)
         return df if self._has_rows(ident) else None
@@ -1934,6 +1935,20 @@ class SparkIcebergEngine(TableSchemas):
         """Rebuild a model's output table in full, from rows in Python. `says`: what the table says about its keys (D216)."""
         self._replace(layer, name, self.frame_from_arrow(data), one_row_per_key=False, says=says)
         log(f"Wrote {data.num_rows} rows to {self.cat}.{layer}.{name}")
+
+    def take_place_of(self, layer: str, name: str, other: str, wanted: int, join: Any) -> None:
+        """The table gets the rows of another one that keeps history, and what it says about them, in one save (D217). `join` (past_join)
+        adds what only the table knows."""
+        ident, old = f"{self.cat}.{layer}.{other}", self.table_frame(layer, name, versions=True)
+        rows, says = self.spark.table(ident), {k: self._property(ident, k) or "" for k in model_history.SAYS}
+        if old is not None and "key_hash" in old.columns:
+            rows, extra = join.in_spark(rows, old)
+            says[model_history.LEFT_COLUMNS] = ",".join(extra)
+        self._replace(layer, name, rows, one_row_per_key=False, hashed_key=self._property(ident, HASHED_KEY) or "",
+                      wanted=wanted, split_by=model_history.names(self.settings)[2], says=says)
+
+    def drop_table(self, layer: str, name: str) -> None:
+        self.spark.sql(f"DROP TABLE IF EXISTS {self.cat}.{layer}.{name} PURGE")
 
     def _replace(self, layer: str, name: str, df, one_row_per_key: bool, hashed_key: str = "",
                  wanted: int = table_format.DEFAULT, split_by: str | None = None, says: dict[str, str] | None = None) -> None:

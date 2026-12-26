@@ -37,6 +37,7 @@ PROPERTY = "prism.versions"
 LEFT_COLUMNS = "prism.left-columns"
 VERSION_NUMBER = "prism.version-number"
 KEYS = "prism.keys"  # also of a table without history
+SAYS = (PROPERTY, LEFT_COLUMNS, VERSION_NUMBER, KEYS)
 IDS = ("effective_from", "effective_to", "is_current")
 SINCE = "0.14.0"  # the first LUMEN release that keeps versions, proposed
 CAPABILITY = "spec_field:model_history"
@@ -100,6 +101,19 @@ def as_versions(settings: Settings, table: pa.Table) -> pa.Table:
     since = table["updated_ts"] if "updated_ts" in table.column_names else pa.array([datetime.now(UTC)] * n, ts)
     return table.append_column(start, since).append_column(end, pa.array([settings.scd2_open_end] * n, ts)) \
         .append_column(flag, pa.array([settings.scd2_flags["current"]] * n, pa.string()))
+
+
+def lake_at(settings: Settings, table: pa.Table, at: datetime) -> pa.Table:
+    """A datalake table as it was at a time in the past: a version that started later is not there, and one that ended later is
+    still the latest (D217)."""
+    start, end, flag = names(settings)
+    ts, flags = pa.timestamp("us", tz="UTC"), settings.scd2_flags
+    now = pa.scalar(at, ts)
+    table = table.filter(pc.less_equal(table[start].cast(ts), now))
+    open_ = pc.fill_null(pc.greater(table[end].cast(ts), now), True)
+    until = pc.if_else(open_, pa.scalar(settings.scd2_open_end, ts), table[end].cast(ts)).cast(table.schema.field(end).type)
+    return table.set_column(table.column_names.index(end), end, until).set_column(
+        table.column_names.index(flag), flag, pc.if_else(open_, flags["current"], flags["expired"]))
 
 
 def fields(settings: Settings) -> list[pa.Field]:
@@ -356,7 +370,7 @@ class Local:
             old = pa.concat_tables([self.old.take(self.closed).select(stored.names).cast(stored), old])
         if self.keep.key in old.column_names:
             old = old.drop_columns([self.keep.key])  # it can have the other type
-        table = pa.concat_tables([_fit(old, schema), rows])
+        table = pa.concat_tables([fit(old, schema), rows])
         check_order(self.keep.settings, table)
         return self._numbered(table)
 
@@ -375,7 +389,7 @@ class Local:
         return self.keep.says(c for c in self.extra if c in table.column_names)
 
 
-def _fit(old: pa.Table, schema: pa.Schema) -> pa.Table:
+def fit(old: pa.Table, schema: pa.Schema) -> pa.Table:
     """Old versions with the columns and the types the table has now."""
     out = []
     for f in schema:

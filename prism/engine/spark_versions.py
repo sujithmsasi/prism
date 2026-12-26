@@ -31,6 +31,17 @@ def every_version(settings: Any, df: Any) -> Any:
     return df.withColumns({start: F.col("updated_ts"), end: _open_end(settings), flag: F.lit(settings.scd2_flags["current"])})
 
 
+def lake_at(settings: Any, df: Any, at: Any) -> Any:
+    """model_history.lake_at with Spark."""
+    from pyspark.sql import functions as F
+
+    start, end, flag = names(settings)
+    now, open_ = F.lit(at).cast("timestamp"), F.coalesce(F.col(end) > F.lit(at).cast("timestamp"), F.lit(True))
+    return df.where(F.col(start) <= now).withColumns({
+        end: F.when(open_, _open_end(settings)).otherwise(F.col(end)),
+        flag: F.when(open_, settings.scd2_flags["current"]).otherwise(settings.scd2_flags["expired"])})
+
+
 def is_latest(settings: Any) -> Any:
     from pyspark.sql import functions as F
 

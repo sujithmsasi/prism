@@ -7,6 +7,7 @@ by load date; or append-only), base.<table> (SCD1 or SCD2 MERGE).
 from __future__ import annotations
 
 import os
+import shutil
 import warnings
 from collections import defaultdict
 from collections.abc import Callable, Iterator
@@ -62,6 +63,9 @@ class TableSchemas:
     """Table layouts shared by every engine: business, landing and SCD2 columns, names from config (D58)."""
 
     settings: Settings
+    # While the past is filled (D217):
+    as_of: datetime | None = None  # reads of the datalake give the rows of this time in the past
+    from_inputs: bool = False  # a model behind another one is worked out from its inputs, because its table has only the rows of now
 
     # Schemas ---------------------------------------------------------------------------------
     @property
@@ -962,10 +966,16 @@ class LocalIcebergEngine(TableSchemas):
         if tbl is None:
             return None
         data = standard_columns.arrange(self.settings, layer, tbl.scan(snapshot_id=save).to_arrow())
+        if layer == "datalake" and self.as_of is not None:
+            return model_history.lake_at(self.settings, data, self.as_of)
         if not model_history.keeps(tbl.properties):
             return data
         return model_history.every_version(self.settings, data) if versions else \
             model_history.latest(self.settings, data, tbl.properties)
+
+    def stored(self, layer: str, name: str) -> Any:
+        """The Iceberg table, or None when it does not exist."""
+        return self._found(layer, name)
 
     def table_says(self, layer: str, name: str, what: str = model_history.PROPERTY) -> str | None:
         """A property of model_history that a model's table has: the print of the logic behind its latest versions, or another
@@ -976,6 +986,23 @@ class LocalIcebergEngine(TableSchemas):
     def count_versions(self, layer: str, name: str) -> tuple[int, int | None] | None:
         tbl = self._found(layer, name)
         return model_history.count(self.settings, tbl) if tbl is not None else None
+
+    def take_place_of(self, layer: str, name: str, other: str, wanted: int, join: Any) -> None:
+        """The table gets the rows of another one that keeps history, and what it says about them, in one save (D217). `join` (past_join)
+        adds what only the table knows."""
+        tbl, old = self._found(layer, other), self.load_arrow(layer, name, versions=True)
+        rows, says = tbl.scan().to_arrow(), {k: tbl.properties.get(k, "") for k in model_history.SAYS}
+        if old is not None and old.num_rows and "key_hash" in old.column_names:
+            rows, extra = join.local(rows, old)
+            says[model_history.LEFT_COLUMNS] = ",".join(extra)
+        self.replace_table(layer, name, rows, says=says)
+
+    def drop_table(self, layer: str, name: str) -> None:
+        """The table and its files."""
+        for n in (name, f"{name}__new"):
+            with suppress(NoSuchTableError):
+                self.catalog.drop_table(f"{layer}.{n}")
+        shutil.rmtree(self.settings.warehouse / layer / name, ignore_errors=True)
 
     def versions_of(self, layer: str, name: str, key_hash: str) -> pa.Table | None:
         tbl = self._found(layer, name)

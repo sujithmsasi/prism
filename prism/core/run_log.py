@@ -2,7 +2,8 @@
 
 While a run is going, lines collect in memory under the log id the caller chose, so the UI can poll them and show
 a live log. When a file's run finishes, its lines are also written to `warehouse/_prism/logs/<batch_id>.log`, so
-"View log" works afterwards. Runs take turns (one at a time), so one active log at a time is enough.
+"View log" works afterwards. Runs take turns (one at a time), so one active log at a time is enough. Only a fill of the past
+goes on beside other runs, and its thread has a log of its own (D217).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ _SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
 _lock = threading.Lock()
 _logs: dict[str, dict[str, Any]] = {}
 _active: str | None = None
+_own = threading.local()  # the log of a thread that works beside the runs
 _app_log = logging.getLogger("prism.run")
 _LEVELS = {"info": logging.INFO, "warn": logging.WARNING, "error": logging.ERROR, "spark": logging.DEBUG}
 
@@ -31,34 +33,35 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%H:%M:%S")
 
 
+def _current() -> str | None:
+    return getattr(_own, "id", None) or _active
+
+
 def log(text: str, level: str = "info") -> None:
     """Add a line to the active run's log (no-op when nothing is running). Every line also goes to the app log
     (D89), with Spark's own lines at DEBUG."""
     _app_log.log(_LEVELS.get(level, logging.INFO), "%s", text)
     with _lock:
-        if _active is None or _active not in _logs:
+        if (active := _current()) not in _logs:
             return
-        _logs[_active]["lines"].append({"time": _now(), "level": level, "text": text})
+        _logs[active]["lines"].append({"time": _now(), "level": level, "text": text})
 
 
 def mark() -> int:
     """The number of lines so far, to save one file's part of the log later."""
     with _lock:
-        if _active is None or _active not in _logs:
-            return 0
-        return len(_logs[_active]["lines"])
+        return len(_logs[active]["lines"]) if (active := _current()) in _logs else 0
 
 
 def lines_since(start: int) -> list[dict[str, str]]:
     with _lock:
-        if _active is None or _active not in _logs:
-            return []
-        return list(_logs[_active]["lines"][start:])
+        return list(_logs[active]["lines"][start:]) if (active := _current()) in _logs else []
 
 
 @contextmanager
-def capture(log_id: str | None) -> Iterator[None]:
-    """Collect the lines of one Run now under log_id; mark the log done at the end, failed on an exception."""
+def capture(log_id: str | None, own: bool = False) -> Iterator[None]:
+    """Collect the lines of one Run now under log_id; mark the log done at the end, failed on an exception. `own`: only the lines
+    of this thread, which works beside the runs."""
     global _active
     if not log_id or not _SAFE_ID.match(log_id):
         yield
@@ -66,8 +69,11 @@ def capture(log_id: str | None) -> Iterator[None]:
     with _lock:
         _logs[log_id] = {"lines": [], "done": False, "failed": False, "started": time.time()}
         while len(_logs) > MAX_LOGS:
-            _logs.pop(next(iter(_logs)))
-        _active = log_id
+            _logs.pop(next((k for k, v in _logs.items() if v["done"]), next(iter(_logs))))
+        if own:
+            _own.id = log_id
+        else:
+            _active = log_id
     try:
         yield
     except Exception as exc:
@@ -81,7 +87,9 @@ def capture(log_id: str | None) -> Iterator[None]:
     finally:
         with _lock:
             _logs[log_id]["done"] = True
-            if _active == log_id:
+            if own:
+                _own.id = None
+            elif _active == log_id:
                 _active = None
 
 

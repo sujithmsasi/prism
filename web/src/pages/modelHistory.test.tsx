@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import type { HistoryAbout, ModelSpec } from "@/api";
 import { KeepHistory, MasterTypeField, ModelRows } from "@/components/KeepHistory";
+import { FillHistory } from "@/components/FillHistory";
 import { ReadChoice } from "@/components/LiveMart";
 import { ModelDesigner } from "./ModelDesigner";
 import { LoadForm } from "./ModelSteps";
@@ -246,5 +247,57 @@ describe("turning history on for a table with rows", () => {
     await waitFor(() => expect(saves(calls)).toHaveLength(1));
     expect(saves(calls)[0].body).not.toHaveProperty("keep_versions");
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("filling the past", () => {
+  const PLAN = { why: null, earliest: "2026-11-02", first: "2026-11-02", every: "day", builds: 40, seconds: 300, engine: "local", notes: [], first_build: "2026-11-02", every_day: false };
+  const shown = (over: Partial<Parameters<typeof FillHistory>[0]> = {}) =>
+    wrap(<FillHistory domain="fin" model="payment_card" engine="local" oldVersions={0} onDone={() => {}} {...over} />);
+
+  it("shows the number of builds and the time first, then how far it is, and tells the page at the end", async () => {
+    // A17
+    const routes: Record<string, unknown> = { "/fill-history": PLAN, "/progress": { running: null } };
+    const calls = server(routes);
+    const done = vi.fn();
+    shown({ onDone: done });
+    expect(calls.some((c) => c.url.includes("/fill-history?"))).toBe(false); // the datalake is read only when a person asks
+    fireEvent.click(screen.getByRole("button", { name: "Fill history" }));
+    await screen.findByText("40 builds");
+    expect(screen.getByText(/about 5 minutes/)).toBeTruthy();
+    expect((screen.getByLabelText("First day") as HTMLInputElement).value).toBe("2026-11-02");
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+
+    routes["/fill-history"] = { ...PLAN, every: "month", builds: 3, first_build: "2026-11-30", every_day: true };
+    expect(screen.getByText(/Days without a change in the datalake are left out/)).toBeTruthy();
+    choose("Build the rows of", "month");
+    const go = await screen.findByRole("button", { name: "Start 3 builds" });
+    await waitFor(() => expect((go as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByText(/The first build is for 2026-11-30. The model uses a value of the run/)).toBeTruthy();
+    routes["/progress"] = { running: { done: 1, builds: 3, day: "2026-11-30", stopping: false } };
+    fireEvent.click(go);
+    await screen.findByText(/build 2 of 3 \(2026-11-30\)/);
+    expect(calls.find((c) => c.method === "POST")!.body).toEqual({ engine: "local", first: null, every: "month" });
+    expect(done).not.toHaveBeenCalled();
+    routes["/progress"] = { running: null };
+    await waitFor(() => expect(done).toHaveBeenCalledTimes(1), { timeout: 4000 });
+  });
+
+  it("says why it cannot, and is not there when the table has old versions", async () => {
+    server({ "/fill-history": { ...PLAN, builds: 0, why: "card uses the clock (now()), so each past day would get the date of today." }, "/progress": { running: null } });
+    shown();
+    fireEvent.click(screen.getByRole("button", { name: "Fill history" }));
+    await screen.findByText(/uses the clock/);
+    expect((screen.getByRole("button", { name: "Start" }) as HTMLButtonElement).disabled).toBe(true);
+    cleanup();
+    shown({ oldVersions: 5 });
+    expect(screen.queryByText("The past of this table")).toBeNull();
+  });
+
+  it("can be stopped", async () => {
+    const calls = server({ "/progress": { running: { done: 0, builds: 3, day: "2026-11-02", stopping: false } } });
+    shown();
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
   });
 });

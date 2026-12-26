@@ -1734,6 +1734,23 @@ export interface LinkOptions {
   models: { model: string; layer: string; surrogate_key: string | null; keeps_history: boolean; on: Record<string, string>; fits: Record<string, string[]> }[];
 }
 
+/** Fill history (D217): what it will do, or why it cannot, and how far it is. */
+export interface FillPlan {
+  why: string | null;
+  earliest: string | null; // the first day on which the datalake has all inputs
+  first: string | null;
+  every: "day" | "month";
+  builds: number;
+  seconds: number | null; // a guess from the last run
+  engine: string;
+  notes: string[];
+  first_build: string | null;
+  every_day: boolean; // a value of the run goes into the rows, so no day is left out
+}
+export interface FillProgress {
+  running: { done: number; builds: number; day: string | null; stopping: boolean } | null;
+}
+
 /** A model's table now, and the columns that PRISM proposes to leave out of the versions (D214). */
 export interface HistoryAbout {
   readers: string[];
@@ -2741,6 +2758,16 @@ export const api = {
     request<{ columns: string[]; history: string[]; rows: Record<string, unknown>[] }>(
       `/api/domains/${domain}/models/${model}/versions-of-row${query({ key_hash: keyHash, engine })}`,
     ),
+  fillPlan: (domain: string, model: string, engine: string, first: string, every: string) =>
+    request<FillPlan>(`/api/domains/${domain}/models/${model}/fill-history${query({ engine, first: first || undefined, every })}`),
+  fillProgress: (domain: string, model: string) =>
+    request<FillProgress>(`/api/domains/${domain}/models/${model}/fill-history/progress`),
+  fillStart: (domain: string, model: string, engine: string, first: string, every: string) =>
+    request<FillProgress>(`/api/domains/${domain}/models/${model}/fill-history`, {
+      method: "POST", body: JSON.stringify({ engine, first: first || null, every }),
+    }),
+  fillStop: (domain: string, model: string) =>
+    request<FillProgress>(`/api/domains/${domain}/models/${model}/fill-history`, { method: "DELETE" }),
   sqlParts: (domain: string, spec: Pick<ModelSpec, "inputs" | "build" | "params">, edit?: SqlEdit) =>
     request<SqlParts>(`/api/domains/${domain}/models/sql-parts`, { method: "POST", body: JSON.stringify({ spec, edit: edit ?? null }) }),
   changedRows: (domain: string, spec: ModelSpec) =>

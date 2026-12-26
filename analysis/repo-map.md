@@ -156,6 +156,10 @@ Core (`prism/core/`):
   `modelling.with_keys` gives the model as it runs, and `live_model.expand` calls it. The version numbers are written by
   `model_history.Local` and `spark_versions.Write`. Web: `KeysAndLinks.tsx`. Risky: the number must stay the same on each engine
   and in each release, or links find nothing. Tests: `tests/test_model_links.py`.
+- Fill the past (D217): `fill_history` (the plan, the days, the builds in the background), `past_join` (the end: the filled versions
+  and what only the table knows, as one SQL for both engines). An engine with `as_of` gives the
+  datalake rows of that time, and the build code stays the same. The rows go to `<model>__fill`, which takes the place of the
+  table at the end. Web: `FillHistory.tsx`. Risky: a new way to read an input must know `as_of`. Tests: `tests/test_fill_history.py`.
 - Lineage (D193): `sql_lineage` (follows the columns of one query to its inputs), `lineage` (the graph of a domain from
   the published specs: map, table, column, impact of a spec change, CSV and JSON export). Worked out on request, not
   stored. Web: `LineagePage.tsx`, `LineageMap.tsx`, `ImpactList.tsx` (in the spec editor).

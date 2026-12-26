@@ -82,7 +82,7 @@ class _Now:
 
 def _now(settings: Settings, spec: ModelSpec, engine: str | None) -> _Now:
     with catalog._run_lock:  # noqa: SLF001 - wait for a load that is running
-        runs = modelling._runs(settings, spec.domain, spec.model)  # noqa: SLF001 - newest first
+        runs = modelling.table_runs(settings, spec.domain, spec.model)  # newest first
         built = [r for r in runs if r.get("status") == "passed" and engine in (None, r.get("engine"))]
         if not built:
             raise CannotCheck("This model has not run yet. Run it, then check.")
@@ -118,7 +118,7 @@ def _live_behind(settings: Settings, spec: ModelSpec, engine: str, run: dict[str
             return
         seen.add(ref)
         model = live_model.followed(settings, spec.domain, ref)
-        runs = [r for r in modelling._runs(settings, spec.domain, ref) if r.get("engine") == engine]  # noqa: SLF001
+        runs = [r for r in modelling.table_runs(settings, spec.domain, ref) if r.get("engine") == engine]
         built = next((r for r in runs if r.get("status") == "passed"), None)
         if built is None:
             out.append(f"{ref} has not run yet. Run {ref}, then check.")
@@ -746,7 +746,7 @@ def propose(settings: Settings, data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _engine(settings: Settings, spec: ModelSpec) -> str:
-    runs = modelling._runs(settings, spec.domain, spec.model)  # noqa: SLF001
+    runs = modelling.table_runs(settings, spec.domain, spec.model)
     return next((r["engine"] for r in runs if r.get("engine")), None) or catalog.resolve_engine(settings)
 
 
