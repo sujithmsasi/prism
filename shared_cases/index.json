@@ -167,7 +167,7 @@
         "load:incremental_file",
         "source:cdc"
       ],
-      "digest": "ca2c9b5145d94f98263c58b790195fa629d58c00b7d4ae316d93af9c183f92f6"
+      "digest": "4965e4407f7b2be828323c1186c66e926ce6bc981236e35f81c61132af9dfb66"
     },
     {
       "name": "qlik_two_days_by_arrival",
@@ -178,7 +178,7 @@
         "load:incremental_file",
         "source:cdc"
       ],
-      "digest": "f9f5e56d1b3217ea7d73241c15ec39e84a5d25397858a0a951d6b5d35e0c6afd"
+      "digest": "cd28802c7f353a1dc0b20acc4e6ed5df48aa18e418bd3062a20b4629ebe5eaf7"
     },
     {
       "name": "qlik_older_file_comes_again",
@@ -190,7 +190,7 @@
         "load:incremental_file",
         "source:cdc"
       ],
-      "digest": "7613ed5736802d5ced27a720e81bca775fec4555fca763aa233e9af17ca378ad"
+      "digest": "f6e5cfa88be826bf453e392e39d4d87915cf1475b8d83a0bbe3a852a3d7b658e"
     },
     {
       "name": "qlik_update_and_delete_in_one_file",
