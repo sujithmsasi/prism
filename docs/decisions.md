@@ -1761,6 +1761,18 @@ Alternatives: a suggestion that maps no column. A copy of the primary input is t
 Extends: D50 (visual mapping), D223.
 Revisit if: inputs with hundreds of columns make the lists slow.
 
+## D225. A join of a visual mapping can compare with a fixed value or with another sign
+- **A pair of a join has a sign.** `op` is `=`, `<>`, `<`, `<=`, `>` or `>=`, and `=` when it is left out. The pair reads `left op joined.right`, so a range is two pairs: `txn.paid_at >= rate.valid_from` and `txn.paid_at < rate.valid_to`.
+- **A pair can compare with a fixed value.** `value` takes the place of `left`: a number, a text in quotes, a date such as `DATE '2026-01-31'`, a parameter such as `:business_date`, true or false. Core refuses anything else, so no other SQL gets into a join this way. An empty value is not one of them, because it never matches.
+- A spec with neither field is written as before: `op` is left out while it is `=`.
+- **The join notes of Verify use the same condition** (`Join.condition`), so "rows with no match" counts what the join really does.
+- **A new primary input** (D221) turns the sign round with the join: `<` becomes `>`. A fixed value of a turned join compares a column of the input that is now read first, so it cannot stay in a join. It becomes a filter, where the person sees it.
+- On the page, the left list of a pair ends with "A fixed value", and a box for the value shows. A typed text gets its quotes when the box is left. A small list between the two sides has the sign.
+Why: two usual joins could not be made on the Visual tab. One is a lookup with a condition, such as only the active card, or only rows of one record type. The other is a range, such as the rate that was valid on the day of the payment. Both needed the Steps tab or SQL.
+Alternatives: a free SQL condition on each join. It is the most open, but the page could no longer offer columns, turn a join round, or keep other SQL out. A `within` range as in the join step (D115). It covers ranges only, and only with both ends inside.
+Extends: D50, D221; answers the "Revisit if" of D221.
+Revisit if: a join needs a worked-out value on one side, such as `upper(a.code) = b.code`. That is the join step today.
+
 ## Open
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader

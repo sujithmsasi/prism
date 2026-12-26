@@ -72,14 +72,30 @@ class ModelInput(_Quiet):
         return v or None
 
 
-class JoinKey(_Model):
-    left: str = Field(description="alias.column of an input already in the query")
+JoinOp = Literal["=", "<>", "<", "<=", ">", ">="]
+# What a pair of a join can compare a column with (D225): a number, a text in quotes, a date, a parameter, true or
+# false. An empty value never matches, so it is not one of them. The page has the same rule (modelEdit.ts).
+JOIN_VALUE = re.compile(r"^(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|(date|timestamp) '[^']*'|:[a-z_][a-z0-9_]*|true|false)$",
+                        re.IGNORECASE)
+
+
+class JoinKey(_Quiet):
+    """One comparison of a join: a column joined before, or a fixed value, with a column of the joined input."""
+
+    left: str | None = Field(None, description="alias.column of an input already in the query")
     right: str = Field(description="column of the joined input")
+    op: JoinOp = Field("=", description="How the two are compared (D225): left op right, as in txn.paid_at >= rate.valid_from")
+    value: str | None = Field(None, description="A fixed value in place of left (D225): a number, a text in quotes, a "
+                                                "date, a parameter, true or false")
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        return ("op",)
 
     @field_validator("left")
     @classmethod
-    def _left(cls, v: str) -> str:
-        if not QUALIFIED.match(v):
+    def _left(cls, v: str | None) -> str | None:
+        if v is not None and not QUALIFIED.match(v):
             raise ValueError(f"join key {v!r} must be written alias.column")
         return v
 
@@ -88,11 +104,33 @@ class JoinKey(_Model):
     def _right(cls, v: str) -> str:
         return _check_snake(v, "join column")
 
+    @field_validator("value")
+    @classmethod
+    def _value(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if not JOIN_VALUE.match(v.strip()):
+            raise ValueError(f"{v!r} is not a fixed value. Give a number, a text in single quotes, a date, a parameter "
+                             "such as :business_date, true or false")
+        return v.strip()
+
+    @model_validator(mode="after")
+    def _one_side(self) -> "JoinKey":
+        if (self.left is None) == (self.value is None):
+            raise ValueError(f"the join pair of {self.right} needs a column or a fixed value to compare with, and not both")
+        return self
+
+    def sql(self, joined: str) -> str:
+        return f"{self.left if self.value is None else self.value} {self.op} {joined}.{self.right}"
+
 
 class Join(_Model):
     input: str = Field(description="alias of the joined input")
     how: Literal["left", "inner"] = "left"
     on: list[JoinKey] = Field(min_length=1)
+
+    def condition(self) -> str:
+        return " AND ".join(k.sql(self.input) for k in self.on)
 
 
 Total = Literal["sum", "count", "count_distinct", "min", "max", "avg", "own"]
@@ -757,6 +795,8 @@ class ModelSpec(_Quiet):
                 if j.input in seen:
                     raise ValueError(f"input {j.input!r} is joined twice")
                 for k in j.on:
+                    if k.left is None:
+                        continue
                     left_alias = k.left.split(".", 1)[0]
                     if left_alias not in seen:
                         raise ValueError(f"join key {k.left!r} must name an input joined before {j.input!r}")
@@ -924,8 +964,7 @@ def compile_mapping(m: Mapping) -> str:
     cols = ",\n  ".join(f"{TOTAL_SQL[c.total].format(c.expr) if c.total else c.expr} AS {c.name}" for c in m.columns)
     sql = f"SELECT\n  {cols}\nFROM {m.primary}"
     for j in m.joins:
-        cond = " AND ".join(f"{k.left} = {j.input}.{k.right}" for k in j.on)
-        sql += f"\n{'LEFT JOIN' if j.how == 'left' else 'JOIN'} {j.input} ON {cond}"
+        sql += f"\n{'LEFT JOIN' if j.how == 'left' else 'JOIN'} {j.input} ON {j.condition()}"
     if m.filters:
         sql += "\nWHERE " + "\n  AND ".join(f"({f})" for f in m.filters)
     if groups := group_by(m):

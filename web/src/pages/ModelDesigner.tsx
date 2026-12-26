@@ -5,6 +5,7 @@ import {
   api,
   type EngineOption,
   type HistoryAbout,
+  type JoinOp,
   type LogLine,
   type ModelAgentResult,
   type ModelPreview,
@@ -42,7 +43,7 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { BUILD_NAME, TOTAL_CHOICES, addInput, aliasProblem, bringBack, compileMapping, emptySpec, groupColumns, hasBuild, keepsHistory, type CheckChange, leftColumns, nextPair, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, setPrimary, setTotal, toSql, totalChoice, type TotalChoice, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
+import { BUILD_NAME, JOIN_OPS, TOTAL_CHOICES, addInput, asJoinValue, aliasProblem, bringBack, compileMapping, emptySpec, groupColumns, hasBuild, keepsHistory, type CheckChange, leftColumns, nextPair, pairWithLeft, pairWithOp, pairWithValue, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, setPrimary, setTotal, toSql, totalChoice, type TotalChoice, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
 import { ColumnTicks } from "./ColumnTicks";
 import { ModelDayCheck } from "./ModelDayCheck";
@@ -201,6 +202,22 @@ function InputTray({
 
 // Build: visual mapping ----------------------------------------------------------------------------
 
+/** The fixed value of a join pair (D225). It is saved when the person leaves the box. A typed text gets its quotes. */
+function JoinValueInput({ value, onCommit }: { value: string; onCommit: (value: string) => void }) {
+  const [text, setText] = useState(value);
+  useEffect(() => setText(value), [value]);
+  const save = () => {
+    const made = asJoinValue(text);
+    setText(made);
+    if (made !== value) onCommit(made);
+  };
+  return (
+    <Input value={text} onChange={(e) => setText(e.target.value)} onBlur={save} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      placeholder="sale, 100 or :business_date" title="A text, a number, a date such as DATE '2026-01-31', or a parameter such as :business_date. PRISM puts a text in quotes."
+      className="h-8 w-48 font-mono text-xs" aria-label="Fixed value" />
+  );
+}
+
 function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting }: {
   spec: ModelSpec;
   setSpec: (s: ModelSpec) => void;
@@ -252,23 +269,32 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
                   <Trash2 />
                 </Button>
               </div>
-              {j.on.map((k, ki) => (
-                <div key={ki} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-                  <span className="w-6 text-xs text-muted-foreground">{ki === 0 ? "on" : "and"}</span>
-                  <NativeSelect value={k.left} onChange={(e) => setJoin({ on: j.on.map((x, y) => (y === ki ? { ...x, left: e.target.value } : x)) })} className="h-8 w-60 font-mono text-xs" aria-label="Column in the primary input">
-                    {!lefts.includes(k.left) && <option value={k.left}>{k.left}</option>}
-                    {lefts.map((c) => <option key={c} value={c}>{c}</option>)}
-                  </NativeSelect>
-                  <span>=</span>
-                  <NativeSelect value={k.right} onChange={(e) => setJoin({ on: j.on.map((x, y) => (y === ki ? { ...x, right: e.target.value } : x)) })} className="h-8 w-56 font-mono text-xs" aria-label="Column in the joined input">
-                    {!columnsOf(ref).includes(k.right) && <option value={k.right}>{k.right}</option>}
-                    {columnsOf(ref).map((c) => <option key={c} value={c}>{j.input}.{c}</option>)}
-                  </NativeSelect>
-                  {j.on.length > 1 && (
-                    <Button size="icon" variant="ghost" onClick={() => setJoin({ on: j.on.filter((_, y) => y !== ki) })} aria-label="Remove key pair"><X /></Button>
-                  )}
-                </div>
-              ))}
+              {j.on.map((k, ki) => {
+                const setPair = (pair: typeof k) => setJoin({ on: j.on.map((x, y) => (y === ki ? pair : x)) });
+                const fixed = k.value != null;
+                return (
+                  <div key={ki} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                    <span className="w-6 text-xs text-muted-foreground">{ki === 0 ? "on" : "and"}</span>
+                    <NativeSelect value={fixed ? "" : k.left ?? ""} onChange={(e) => setPair(e.target.value ? pairWithLeft(k, e.target.value) : pairWithValue(k, ""))} className="h-8 w-60 font-mono text-xs" aria-label="Column in the primary input">
+                      {!fixed && k.left && !lefts.includes(k.left) && <option value={k.left}>{k.left}</option>}
+                      {lefts.map((c) => <option key={c} value={c}>{c}</option>)}
+                      <option value="">A fixed value…</option>
+                    </NativeSelect>
+                    {fixed && <JoinValueInput value={k.value ?? ""} onCommit={(value) => setPair(pairWithValue(k, value))} />}
+                    <NativeSelect value={k.op ?? "="} onChange={(e) => setPair(pairWithOp(k, e.target.value as JoinOp))} className="h-8 w-16" aria-label="How the two are compared"
+                      title="= the same. ≠ not the same. < smaller or earlier. ≤ smaller or the same. > larger or later. ≥ larger or the same.">
+                      {JOIN_OPS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </NativeSelect>
+                    <NativeSelect value={k.right} onChange={(e) => setPair({ ...k, right: e.target.value })} className="h-8 w-56 font-mono text-xs" aria-label="Column in the joined input">
+                      {!columnsOf(ref).includes(k.right) && <option value={k.right}>{k.right}</option>}
+                      {columnsOf(ref).map((c) => <option key={c} value={c}>{j.input}.{c}</option>)}
+                    </NativeSelect>
+                    {j.on.length > 1 && (
+                      <Button size="icon" variant="ghost" onClick={() => setJoin({ on: j.on.filter((_, y) => y !== ki) })} aria-label="Remove key pair"><X /></Button>
+                    )}
+                  </div>
+                );
+              })}
               <Button size="sm" variant="ghost" className="mt-1" onClick={() => setJoin({ on: [...j.on, nextPair(spec, j.input, j.on, columnsOf, keyOf)] })}>
                 <Plus /> Key pair
               </Button>

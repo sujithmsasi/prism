@@ -1949,7 +1949,7 @@ def _join_warnings(con, spec: ModelSpec, live: str = "", params: dict[str, Any] 
 
     before = count(f"SELECT count(*) {frm}")
     for j in m.joins:
-        cond = " AND ".join(f"{k.left} = {j.input}.{k.right}" for k in j.on)
+        cond = j.condition()
         unmatched = count(f"SELECT count(*) {frm} LEFT JOIN (SELECT *, 1 AS __m FROM {j.input}) AS {j.input} ON {cond} "
                           f"WHERE {j.input}.__m IS NULL")
         frm += f" {'LEFT JOIN' if j.how == 'left' else 'JOIN'} {j.input} ON {cond}"

@@ -1621,9 +1621,14 @@ export interface StepPreview {
   suggestions?: { keep: StepKeep; message: string }[];
 }
 
+export type JoinOp = "=" | "<>" | "<" | "<=" | ">" | ">=";
+
+/** One comparison of a join: `left op input.right`, or `value op input.right` with a fixed value (D225). */
 export interface JoinKey {
-  left: string;
+  left?: string | null;
   right: string;
+  op?: JoinOp;
+  value?: string | null;
 }
 
 export interface ModelJoin {
