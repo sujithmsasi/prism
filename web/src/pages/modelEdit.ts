@@ -1,7 +1,11 @@
 // Pure helpers for the model designer. Core validates and runs everything; these only edit the draft.
 import type { CheckRewrite, CodeColumn, LinkOptions, ModelExample, ModelInput, ModelLink, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType } from "@/api";
 
-const RESERVED = new Set(["as", "by", "do", "if", "in", "is", "of", "on", "or", "to", "all", "and", "end", "for", "not", "set", "from", "join", "left", "case", "when", "with", "select", "where", "order", "group"]);
+// The same words as RESERVED in core's modelling.py: an input with one of these as its short name breaks the SQL.
+const RESERVED = new Set(["as", "at", "by", "do", "if", "in", "is", "of", "on", "or", "to", "all", "and", "any", "asc", "end",
+  "for", "not", "set", "top", "use", "desc", "from", "full", "into", "join", "left", "like", "null",
+  "only", "over", "some", "then", "true", "case", "cast", "else", "when", "with", "false", "group",
+  "inner", "limit", "order", "outer", "right", "table", "union", "using", "where", "select"]);
 
 /** Short alias from a name's initials (gl_journal_line -> gjl), unique among the taken ones. Mirrors core. */
 export function aliasFor(ref: string, taken: string[]): string {
@@ -43,19 +47,23 @@ function checksOf(spec: ModelSpec, inputs: ModelInput[]): ModelSpec["day_check"]
 
 /** Why an input cannot have this short name, in words for the page; null when it can. */
 export function aliasProblem(spec: ModelSpec, index: number, alias: string): string | null {
-  if (!/^[a-z_][a-z0-9_]*$/.test(alias)) return "Use small letters, digits and underscores. Start with a letter.";
+  if (!/^[a-z][a-z0-9_]*$/.test(alias)) return "Use small letters, digits and underscores. Start with a letter.";
   if (RESERVED.has(alias)) return "This word has a meaning in SQL. Choose another.";
   const other = spec.inputs.find((x, i) => i !== index && x.alias === alias);
   return other ? `${other.ref} already uses this short name.` : null;
 }
 
-/** Another name for an input, also where the visual mapping (D221) and the end of day check read it. A model written
- *  in SQL or in steps keeps its text: the person changes the name there. */
+/** Another name for an input, also where the visual mapping (D221), the worked examples and the end of day check read
+ *  it. A model written in SQL or in steps keeps its text: the person changes the name there. */
 export function renameInput(spec: ModelSpec, index: number, alias: string): ModelSpec {
   const old = spec.inputs[index].alias;
   const inputs = spec.inputs.map((x, i) => (i === index ? { ...x, alias } : x));
   const sql = (text: string) => text.replace(new RegExp(`\\b${old}\\.`, "g"), `${alias}.`);
   const next = { ...spec, inputs };
+  if (spec.tests.examples?.some((e) => e.inputs && old in e.inputs)) {
+    const examples = spec.tests.examples.map((e) => (!e.inputs ? e : { ...e, inputs: Object.fromEntries(Object.entries(e.inputs).map(([a, rows]) => [a === old ? alias : a, rows])) }));
+    next.tests = { ...spec.tests, examples };
+  }
   const m = spec.build.mapping;
   if (spec.build.mode === "mapping" && m && old) {
     next.build = { ...spec.build, mapping: {
@@ -189,7 +197,8 @@ const leftAlias = (k: JoinPair) => k.left.split(".")[0];
 /** Another primary input, with every join still right (D221). The join that brought the new one in is turned round, and
  *  so is each join on the way back to the old primary input: `a.x = b.y` with b joined becomes `b.y = a.x` with a
  *  joined. When the new one was not joined, or by columns of two inputs, the old primary input is joined to it by the
- *  columns with the same name. A join that still reads an input after it is left for core to name. */
+ *  columns with the same name, or by the first columns when no name is the same: a join needs one pair, and the person
+ *  sees it and sets it right. A join that still reads an input after it is left for core to name. */
 export function setPrimary(spec: ModelSpec, alias: string, columnsOf: ColumnsOf, keyOf: ColumnsOf): ModelSpec {
   const m = spec.build.mapping;
   if (!m || m.primary === alias) return spec;

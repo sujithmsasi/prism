@@ -183,7 +183,7 @@ function InputTray({
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <label className="flex items-center gap-1.5">
-                alias
+                short name
                 <AliasInput value={inp.alias} label={`Alias of ${inp.ref}`} problem={(alias) => aliasProblem(spec, i, alias)} onCommit={(alias) => onAlias(i, alias)} />
               </label>
               <ReadChoice spec={spec} index={i} setSpec={setSpec} hasVersions={pick?.keeps_history} />

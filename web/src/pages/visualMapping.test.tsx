@@ -66,12 +66,20 @@ describe("another short name for an input", () => {
     expect(renameInput(sql, 0, "t").build).toEqual(sql.build);
   });
 
+  it("goes into the worked examples, which name their rows by input", () => {
+    const start = mapped();
+    start.tests = { ...start.tests, examples: [{ name: "one sale", inputs: { txn: [{ amount: 5 }], card: [] }, expect: [{ transaction_id: 1 }] } as never] };
+    expect(Object.keys(renameInput(start, 0, "t").tests.examples![0].inputs!)).toEqual(["t", "card"]);
+  });
+
   it("is refused when it is taken, not a name, or a word of SQL", () => {
     const s = mapped();
     expect(aliasProblem(s, 0, "card")).toBe("card already uses this short name.");
     expect(aliasProblem(s, 0, "My Txn")).toMatch(/^Use small letters/);
     expect(aliasProblem(s, 0, "")).toMatch(/^Use small letters/);
+    expect(aliasProblem(s, 0, "_txn")).toMatch(/^Use small letters/); // core refuses it on save
     expect(aliasProblem(s, 0, "select")).toBe("This word has a meaning in SQL. Choose another.");
+    expect(aliasProblem(s, 0, "right")).toBe("This word has a meaning in SQL. Choose another."); // LEFT JOIN right ON ...
     expect(aliasProblem(s, 0, "txn")).toBeNull();
     expect(aliasProblem(s, 0, "t")).toBeNull();
   });
@@ -107,6 +115,14 @@ describe("another primary input", () => {
       { input: "txn", how: "left", on: [{ left: "settleme.merchant_account", right: "merchant_account" }] },
       { input: "card", how: "left", on: [{ left: "txn.pan_id", right: "pan_id" }] },
     ]);
+  });
+
+  it("joins the old primary input by the first columns when no name is the same, for the person to set right", () => {
+    const start = mapped();
+    start.build.mapping!.joins = [];
+    expect(setPrimary(start, "batch", columnsOf, keyOf).build.mapping).toMatchObject({
+      primary: "batch", joins: [{ input: "txn", how: "left", on: [{ left: "batch.batch_number", right: "transaction_id" }] }],
+    });
   });
 
   it("changes nothing when it is the same input", () => {
