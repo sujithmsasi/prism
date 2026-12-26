@@ -1,4 +1,5 @@
 // Pure helpers for the model designer. Core validates and runs everything; these only edit the draft.
+import { joinNotes, type FlowNode } from "@/components/SqlFlow";
 import type { CheckRewrite, CodeColumn, ColumnTotal, JoinOp, LinkOptions, ModelExample, ModelInput, ModelLink, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType, TargetColumn } from "@/api";
 
 // The same words as RESERVED in core's modelling.py: an input with one of these as its short name breaks the SQL.
@@ -344,6 +345,51 @@ export function setPrimary(spec: ModelSpec, alias: string, columnsOf: ColumnsOf,
   const old = { input: m.primary, how: "left" as const, on: [pairOf(lefts, columnsOf(ref(m.primary)), keyOf(ref(m.primary)), [])] };
   const own = (m.joins.find((j) => j.input === alias)?.on ?? []).filter((k) => !k.left).map((k) => pairSql(k, alias));
   return { ...spec, build: { ...spec.build, mapping: { ...m, primary: alias, joins: [old, ...rest], filters: [...m.filters, ...own] } } };
+}
+
+// The flow picture of a visual mapping (D226) ----------------------------------------------------------
+
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** The boxes of the flow picture, from the mapping itself: each input with the columns it is joined on, and the
+ *  result. No call to core, so the picture is there before the first column, and the joins can be made in it. */
+export function mappingNodes(spec: ModelSpec): FlowNode[] {
+  const m = spec.build.mapping;
+  if (!m) return [];
+  const join = (alias: string) => m.joins.find((j) => j.input === alias);
+  const does = [
+    ...(m.joins.length ? [`Joins ${count(m.joins.length + 1, "table")}`] : []),
+    ...(m.filters.length ? [count(m.filters.length, "filter")] : []),
+    ...(m.columns.some((c) => c.total) ? ["groups rows"] : []),
+    m.columns.length ? count(m.columns.length, "column") : "No column yet",
+  ].join(" · ");
+  return [
+    ...spec.inputs.map((i): FlowNode => ({
+      id: `input:${i.alias}`, title: i.alias, kind: "input", reads: [],
+      detail: i.alias === m.primary ? `${i.ref} · primary input` : join(i.alias) ? i.ref : `${i.ref} · not joined`,
+      notes: joinNotes((join(i.alias)?.on ?? []).map((k) => pairSql(k, i.alias))),
+    })),
+    {
+      id: "result", title: spec.model || "Result", kind: "result", detail: does[0].toUpperCase() + does.slice(1),
+      reads: [m.primary, ...m.joins.map((j) => j.input)].filter((a) => spec.inputs.some((i) => i.alias === a))
+        .map((a, n) => ({ id: `input:${a}`, role: n ? "join" : "from" })),
+    },
+  ];
+}
+
+/** A line drawn between two inputs in the flow picture: the one that is not in the mapping yet is joined to the other,
+ *  on the columns the two have with the same name. Gives the reason in plain words when no join can be made. */
+export function joinByLine(spec: ModelSpec, a: string, b: string, columnsOf: ColumnsOf, keyOf: ColumnsOf): ModelSpec | string {
+  const m = spec.build.mapping;
+  if (!m || a === b) return spec;
+  const inside = (alias: string) => alias === m.primary || m.joins.some((j) => j.input === alias);
+  if (inside(a) && inside(b)) return `${b === m.primary ? a : b} is joined already. Change its join in the list of joins.`;
+  if (!inside(a) && !inside(b)) return `Join ${a} or ${b} to ${m.primary} first. A join starts from an input that is in the mapping.`;
+  const [from, to] = inside(a) ? [a, b] : [b, a];
+  const ref = (alias: string) => spec.inputs.find((i) => i.alias === alias)?.ref ?? "";
+  const lefts = columnsOf(ref(from)).map((c) => `${from}.${c}`);
+  const on = [pairOf(lefts, columnsOf(ref(to)), keyOf(ref(to)), [])];
+  return { ...spec, build: { ...spec.build, mapping: { ...m, joins: [...m.joins, { input: to, how: "left", on }] } } };
 }
 
 export function parseKey(text: string): string[] {

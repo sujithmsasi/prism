@@ -1,6 +1,6 @@
 // The Visual tab for a model written in SQL (D197). Core cuts the SQL into parts and writes each edit back into the same
 // SQL, so the SQL and the Visual tab are two views of one text and opening one never changes the other.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Plus, Trash2, Wand2, X } from "lucide-react";
 import { api, type ModelSpec, type SqlBlockView, type SqlCondition, type SqlEdit, type SqlPart } from "@/api";
@@ -10,20 +10,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { plainError } from "@/format";
+import { mappingNodes } from "./modelEdit";
 
 type Commit = (edit: SqlEdit) => Promise<void>;
 
 const partsKey = (domain: string, spec: ModelSpec) => ["sql-parts", domain, spec.build, spec.inputs, spec.params ?? []];
-
-/** The value once it has stayed the same for a moment, so that typing does not send a call for each letter. */
-function useSettled<T>(value: T, ms = 400): T {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), ms);
-    return () => clearTimeout(timer);
-  }, [value, ms]);
-  return settled;
-}
 
 function useParts(domain: string, spec: ModelSpec) {
   return useQuery({
@@ -322,14 +313,18 @@ function BlockPanel({ block, title, ...rest }: { block: SqlBlockView; title: str
 
 const LEGEND = "Rows go from left to right. A dashed line means the table is only looked up in a condition or an expression.";
 
-/** Only the diagram, for a model with its own form below it. */
-export function ModelFlow({ domain, spec }: { domain: string; spec: ModelSpec }) {
-  const parts = useParts(domain, useSettled(spec));
-  if (!parts.data?.blocks.length) return null;
+/** The picture of a visual mapping, above its form (D226). It is drawn from the mapping, so it is there at once. A
+ *  line pulled from one input to another makes a join, or says why it cannot. */
+export function ModelFlow({ spec, onLink }: { spec: ModelSpec; onLink: (from: string, to: string) => string | null }) {
+  const [refused, setRefused] = useState<string | null>(null);
+  const nodes = useMemo(() => mappingNodes(spec), [spec]);
+  if (!spec.inputs.length || !nodes.length) return null;
   return (
     <div className="space-y-1.5">
       <div className="text-sm font-medium">Flow</div>
-      <SqlFlow nodes={flowNodes(spec.inputs, parts.data.blocks, spec.model)} />
+      <SqlFlow nodes={nodes} label="Flow of the model" onLink={(from, to) => setRefused(onLink(from, to))} />
+      {refused && <p className="text-xs text-danger" role="alert">{refused}</p>}
+      <p className="text-xs text-muted-foreground">Rows go from left to right. To join two inputs, pull a line from the dot of one to the other. A box can be moved to make room.</p>
     </div>
   );
 }

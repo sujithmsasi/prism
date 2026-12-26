@@ -1773,6 +1773,17 @@ Alternatives: a free SQL condition on each join. It is the most open, but the pa
 Extends: D50, D221; answers the "Revisit if" of D221.
 Revisit if: a join needs a worked-out value on one side, such as `upper(a.code) = b.code`. That is the join step today. Or the model runner of LUMEN refuses a spec with `op` or `value` (it runs the compiled SQL).
 
+## D226. The flow picture names the join columns, shows names in full, and makes a join from a drawn line
+- **A box names what its table is joined on.** A joined input has one line for each condition, "on" for the first and "and" for the others. Past three lines, the last one counts the rest, and the hover text has them all. A model written in SQL gets the same lines from the parts that core reads (D197).
+- **The size of a box comes from its text.** All boxes of a picture are as wide as the longest name needs, between 178 and 340 px. A box with join lines is taller. Nothing is measured on the page, so the layout is the same in a test and in a browser.
+- **A box can be moved** with the mouse. Its lines follow. "Put the boxes back" shows once a box has moved. The places are kept only while the picture has the same boxes, and they are not saved with the model.
+- **On the Visual tab the picture is drawn from the mapping itself** (`mappingNodes`), with no call to core. It shows as soon as the model has inputs, before the first target column.
+- **A line pulled from the dot of one input to another makes a join** (`joinByLine`). The input that is not in the mapping yet is joined to the other one, as a left join on the columns with the same name, the same start as a join added by hand (D221). A click on the dot and then on the other input does the same, for a person who does not drag. When both inputs are in the mapping, or neither is, no join is made and the page says why.
+Why: the picture showed that tables were joined but not on what, so a reader still had to read the list of joins. Long table names were cut in a box of a fixed size. A picture with many inputs could not be put in order. A join had to be made in a form below the picture, and the picture came only after the first column.
+Alternatives: a graph library with drag and connect built in. It is a new dependency for one picture, and the layout is small. Saving the places of the boxes with the model. A spec would then carry the look of a page, and every engine reads the spec. A line that changes a join that is there already. A wrong pull would then change a join without a word; the list of joins stays the one place for that.
+Extends: D197, D221, D225.
+Revisit if: people want the places of the boxes kept between visits (then keep them in the browser, not in the spec). Or a picture has so many inputs that it needs zoom.
+
 ## Open
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader

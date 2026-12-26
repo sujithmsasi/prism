@@ -176,6 +176,8 @@ Core (`prism/core/`):
   `sql_text` (where each piece is in the text, and changes made right there; a wrong place would change other SQL, so change
   it only with `tests/test_sql_view.py`),
   `modelling.sql_parts`, and the kept earlier build (`earlier.yaml`). Web: `SqlVisual.tsx`, `SqlFlow.tsx` (the diagram).
+- Flow picture (D197, D226): `SqlFlow.tsx` lays out the boxes from their text, moves them, and draws a join line. A
+  SQL model gets its boxes from `flowNodes`, a visual mapping from `mappingNodes` and `joinByLine` in `modelEdit.ts`.
 - Glossary (D195): `glossary` (rules of each column, inherited through `lineage`, and the terms; one JSON file for each
   domain), `term_names` (naming rules), `glossary_agent` (drafts, no table values), `glossary_sheet` and `xlsx` (the Excel
   sheet). Web: `GlossaryPage.tsx`, `TermForm.tsx`. The rules people follow are in `skills/business-glossary`.

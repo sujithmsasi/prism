@@ -43,7 +43,7 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { BUILD_NAME, JOIN_OPS, TOTAL_CHOICES, addInput, asJoinValue, aliasProblem, bringBack, compileMapping, emptySpec, groupColumns, hasBuild, keepsHistory, type CheckChange, leftColumns, nextPair, pairWithLeft, pairWithOp, pairWithValue, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, setPrimary, setTotal, toSql, totalChoice, type TotalChoice, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
+import { BUILD_NAME, JOIN_OPS, TOTAL_CHOICES, addInput, asJoinValue, aliasProblem, bringBack, compileMapping, emptySpec, groupColumns, hasBuild, joinByLine, keepsHistory, type CheckChange, leftColumns, nextPair, pairWithLeft, pairWithOp, pairWithValue, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, setPrimary, setTotal, toSql, totalChoice, type TotalChoice, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
 import { ColumnTicks } from "./ColumnTicks";
 import { ModelDayCheck } from "./ModelDayCheck";
@@ -1085,7 +1085,11 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             <TabsContent value="visual" className="pt-4">
               {spec.build.mode === "mapping" ? (
                 <div className="space-y-5">
-                  <ModelFlow domain={domain} spec={spec} />
+                  <ModelFlow spec={spec} onLink={(from, to) => {
+                    const made = joinByLine(spec, from, to, columnsOf, (ref) => pickOf(ref)?.key ?? []);
+                    if (typeof made !== "string") setSpec(made);
+                    return typeof made === "string" ? made : null;
+                  }} />
                   <VisualBuilder spec={spec} setSpec={setSpec} columnsOf={columnsOf} keyOf={(ref) => pickOf(ref)?.key ?? []} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending} />
                 </div>
               ) : (
