@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200); live marts 2026-12-24 (D211); history in models 2026-12-24 (D214); code lists 2026-12-25 (D218); history in AWS 2026-12-25 (D219). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200); live marts 2026-12-24 (D211); history in models 2026-12-24 (D214); code lists 2026-12-25 (D218); history in AWS 2026-12-25 (D219); shared test cases 2026-12-26 (D221). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -14,11 +14,11 @@ runs the jobs in AWS and IRIS gates releases; both are separate repositories.
 | `prism/engine/` | Engines behind one interface: local PyIceberg, Spark |
 | `prism/connectors/` | `file_csv` (land, read, hash, schema change), `file_json` (split a large JSON file, D178), `jdbc` (drivers, vendors, extract) and `salesforce` (OAuth sign-in, REST metadata, REST and Bulk API 2.0 queries, demo org) |
 | `prism/api/app.py` | FastAPI routes (thin, ~1,100 lines); serves `web/dist` |
-| `prism/cli.py` | `python -m prism ...`: validate, fmt, schema, generate, land, run, json-split, json-sample, show, demo, engines, runs, lineage, glossary, serve |
+| `prism/cli.py` | `python -m prism ...`: validate, fmt, schema, generate, land, run, json-split, json-sample, show, demo, engines, runs, cases, lineage, glossary, serve |
 | `prism/mcp/`, `prism/agents/onboard/` | Placeholders for the MCP server and agent; empty today |
 | `web/src/` | React app: `pages/` (one file per screen), `editor/` (spec editor), `assistant/`, `components/`, `tour/` (the guided tour, D200), `api.ts` |
 | `specs/finance_accounting/` | `_domain.yaml`, objects per system (`adyen`, `aps`, `bank_gateway`, `customer_mdm`, `fin`, `treasury`), `models/` |
-| `data/synthetic/` | Generators: `catalog_seed` (seeded specs), `generate` (Adyen), `qlik_cdc`, `dms_cdc`, `mdm_json` (customer export of any size), `sample_db`, `payouts` |
+| `data/synthetic/` | Generators: `catalog_seed` (seeded specs), `generate` (Adyen), `qlik_cdc`, `dms_cdc`, `mdm_json` (customer export of any size), `sample_db`, `payouts`, `change_stories` and `shared_cases` (inputs of the shared test cases, D221) |
 | `skills/` | Runtime skills the AI drafter and assistant read (Adyen report, file CSV, platform standards, business glossary, data governance, data classification) |
 | `prism/core/model_skills/` | Modelling agent skills (latest record, conform and join, reconcile, golden record) |
 | `.claude/skills/`, `.claude/agents/` | Development standards, reviewer and verifier (D105) |
@@ -123,6 +123,9 @@ Core (`prism/core/`):
 - Models: `model_spec`, `modelling`, `model_steps` (multi-step models: step compiler and parameters, D115),
   `legacy_import` (Import existing job: script to draft multi-step model, D116), `import_sources` (script from a Glue job or a linked repo, D118), `model_agent`, `sample_data`.
 - Hashes on model tables: `row_hash` (key and record hash; the Spark engine makes the same text in Spark SQL, D191).
+- Shared test cases (D221): `shared_cases` (read, run, compare and write the pack in `shared_cases/`), `case_rules` (the rule ids
+  of a spec). Each case is a spec, files in order and the rows after each file; both engines must give them. Command
+  `prism cases write|check`. Guide `docs/shared-cases.md`. Tests: `tests/test_shared_cases.py`.
 - Change list (D187): `change_list` (table, columns, what counts as a change, recent changes by load). Both engines write
   it before the datalake save (`_list_changes`, `_listed`). Web: `ChangeList.tsx`.
 - Models that build only the changed rows (D192): `sql_reach` (which keys a change in an input reaches, from the SQL),
