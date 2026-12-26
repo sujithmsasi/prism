@@ -6,3 +6,5 @@
 # Windows Hadoop helpers (tools/hadoop/bin): binary, never converted or diffed
 *.exe binary
 *.dll binary
+# The shared test cases are compared byte for byte, and each has a checksum: keep the line ends as they are (D221)
+shared_cases/** -text

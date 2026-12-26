@@ -7,11 +7,11 @@ from pathlib import Path
 import pytest
 
 from data.synthetic import shared_cases as inputs
+from data.synthetic.change_stories import STORIES
 from prism import cli
 from prism.core import case_rules, shared_cases
 from prism.core.spec_io import parse_object_spec
 from prism.engine.spark_iceberg import spark_status
-from tests.test_change_order import STORIES
 
 PACK = Path(__file__).resolve().parents[1] / "shared_cases"
 NAMES = [c.name for c in shared_cases.read_pack(PACK).cases] if (PACK / shared_cases.INDEX).exists() else []
@@ -60,9 +60,9 @@ def test_the_change_stories_end_with_the_value_each_story_names():
 
 def test_an_update_and_its_delete_leave_no_row():
     name = "qlik_update_and_delete_in_one_file"
-    assert [r["payment_id"] for r in _rows(name, 1, "base")] == [1, 2]
-    assert [r["payment_id"] for r in _rows(name, 2, "base")] == [2]
-    assert [r["payment_id"] for r in _rows(name, 2, "datalake") if r["latest_row_indicator"] == "Y"] == [2]
+    assert [r["payment_id"] for r in _rows(name, 1, "base")] == [0, 1, 2]
+    assert [r["payment_id"] for r in _rows(name, 2, "base")] == [0, 2]
+    assert [r["payment_id"] for r in _rows(name, 2, "datalake") if r["latest_row_indicator"] == "Y"] == [0, 2]
 
 
 def test_a_full_file_closes_the_missing_key_in_base_history():
@@ -82,7 +82,7 @@ def test_a_changed_row_is_named(tmp_path):
     name = "qlik_update_and_delete_in_one_file"
     shutil.copytree(PACK, tmp_path / "pack")
     path = tmp_path / "pack" / "cases" / name / _case(name).steps[1].tables["base"]
-    path.write_text(path.read_text(encoding="utf-8").replace('"transit_status":"initiated"', '"transit_status":"settled"'),
+    path.write_text(path.read_text(encoding="utf-8").replace('"transit_status":"a"', '"transit_status":"settled"'),
                     encoding="utf-8")
     pack = shared_cases.read_pack(tmp_path / "pack")
     found = shared_cases.check_case(pack, pack.cases[NAMES.index(name)], "local", tmp_path / "work")
@@ -109,10 +109,12 @@ def test_every_rule_of_the_seeded_file_and_change_objects_has_a_case(settings):
 
 
 def test_the_rules_of_a_spec(spec):
-    assert case_rules.rules_of(spec) == ["datalake:scd2", "load:incremental_file", "source:file_csv"]
+    assert case_rules.rules_of(spec) == ["base:scd1", "datalake:scd2", "load:incremental_file", "source:file_csv",
+                                         "time_zone:column"]
     with_base = spec.model_copy(update={"base": spec.base.model_copy(update={"enabled": True, "history": "scd2"}),
                                         "load_mode": "full_file"})
-    assert case_rules.rules_of(with_base) == ["base:scd2", "datalake:scd2", "load:full_file", "source:file_csv"]
+    assert case_rules.rules_of(with_base) == ["base:scd2", "datalake:scd2", "load:full_file", "source:file_csv",
+                                              "time_zone:column"]
 
 
 def test_the_command_checks_the_pack(capsys):
@@ -134,3 +136,30 @@ def test_the_command_says_what_differs(tmp_path, capsys):
 def test_the_command_writes_the_pack(tmp_path, capsys):
     assert cli.main(["cases", "write", "--folder", str(tmp_path / "pack")]) == 0
     assert (tmp_path / "pack" / shared_cases.INDEX).read_bytes() == (PACK / shared_cases.INDEX).read_bytes()
+
+
+def test_the_pack_uses_the_column_names_of_a_job_config(settings):
+    from prism.core import job_bundle
+
+    assert shared_cases.read_pack(PACK).settings == shared_cases.column_settings() == job_bundle.column_settings(settings)
+
+
+def test_a_pack_of_another_contract_is_refused(tmp_path):
+    index = json.loads((PACK / shared_cases.INDEX).read_text(encoding="utf-8"))
+    (tmp_path / shared_cases.INDEX).write_text(json.dumps({**index, "contract": "prism-shared-cases/v2", "cases": []}),
+                                               encoding="utf-8")
+    with pytest.raises(shared_cases.PackError, match="contract is 'prism-shared-cases/v2'"):
+        shared_cases.read_pack(tmp_path)
+
+
+def test_a_missing_pack_says_how_to_write_it(tmp_path, capsys):
+    assert cli.main(["cases", "check", "--folder", str(tmp_path)]) == 2
+    assert "python -m prism cases write" in capsys.readouterr().err
+
+
+def test_an_unknown_field_in_a_case_is_named(tmp_path):
+    shutil.copytree(PACK, tmp_path / "pack")
+    path = tmp_path / "pack" / "cases" / NAMES[0] / "case.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "engine": "spark"}), encoding="utf-8")
+    with pytest.raises(shared_cases.PackError, match="case.json: engine"):
+        shared_cases.read_pack(tmp_path / "pack")
