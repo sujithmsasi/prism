@@ -1,7 +1,7 @@
 """The modelling agent: drafts a model's requirements, SQL, key and rules from a skill and a prompt (D52).
 
 A skill is a markdown file in prism/core/model_skills/ (front matter: name, title, layers, description, and what
-a person reads before choosing it: use_when, needs, gives, example, D221; body: instructions for the model).
+a person reads before choosing it: use_when, needs, gives, example, D223; body: instructions for the model).
 The agent sees the inputs' columns, types, keys and descriptions and a few rows
 of each input as the local engine sees them (synthetic data only), within the context budget (D145). Core runs the proposed SQL on the inputs
 with DuckDB and sends any error back, at most three tries. Without an LLM connection the caller gets the
@@ -68,14 +68,14 @@ class SkillFileError(ValueError):
 
 
 def list_skills() -> list[dict[str, Any]]:
-    """Every skill, in the order of the list on the page: by `order`, then by title (D221)."""
+    """Every skill, in the order of the list on the page: by `order`, then by title (D223)."""
     out = [_skill(path) for path in sorted(SKILLS_DIR.glob("*.md"))]
     return sorted(out, key=lambda s: (s["order"], s["title"]))
 
 
 def _skill(path: Path) -> dict[str, Any]:
     """One skill file as the API gives it. The page shows `use_when`, `needs`, `gives` and `example` before the
-    agent runs, so a file without them is refused here and not shown half empty (D221)."""
+    agent runs, so a file without them is refused here and not shown half empty (D223)."""
     meta, body = _parse(path)
 
     def wrong(field: str, why: str) -> SkillFileError:

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The Skill list on the "Ask the agent" tab, and what it shows about the chosen skill (D221).
+// The Skill list on the "Ask the agent" tab, and what it shows about the chosen skill (D223).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

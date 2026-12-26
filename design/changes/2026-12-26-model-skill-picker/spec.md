@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (draft; reviewed with the pull request)
 - Status: draft; reviewed with the pull request
-- Decisions: adds D221; relies on D52, D132, D142, D166
+- Decisions: adds D223; relies on D52, D132, D142, D166
 
 ## Design
 - Spec fields: none. `agent.skill` on a model is the name of the chosen skill, as before.
@@ -59,7 +59,7 @@
 - thin-front-ends: the page shows what `GET /api/model-skills` returns. No skill text lives in the browser.
 - tests-and-verify: the bodies of the five earlier skills do not change, so their answers do not change. The new
   skills have no live AI test run yet (see the test record).
-- decisions-log: D221.
+- decisions-log: D223.
 - company-free: examples use the public settlement report and plain words such as merchant and payment.
 
 ## Risks and rollback

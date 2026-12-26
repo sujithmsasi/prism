@@ -1730,7 +1730,24 @@ Alternatives: guess one meaning for `IST`. A wrong guess moves a time by hours, 
 Extends: D29 (AI draft), D130 (names from a sample file).
 Revisit if: a source sends local times without a time zone column. Then a column needs a fixed time zone of its own.
 
-## D221. A skill says in plain words what it is for, and the page shows it before the agent runs
+## D221. The visual mapping stays right when an input gets another short name or another input becomes primary
+- **Another short name for an input.** The name goes into the joins, the filters and the column expressions of the visual mapping, and into the worked examples (`modelEdit.renameInput`). It is saved when the person leaves the box, so half a typed name never reaches the model. A name that another input has, a word of SQL, or text that is not a name stays in the box with the reason (`aliasProblem`). The words of SQL are the list core has for the names it makes itself. A model written in SQL or in steps keeps its text, and the name is changed there by hand.
+- **Another primary input.** The join that brought the new one in is turned round: `a.x = b.y` with `b` joined becomes `b.y = a.x` with `a` joined. When the new one was joined through other inputs, each join on the way back is turned round too. The other joins stay. When the new one had no join, the old primary input is joined to it by the columns with the same name (`setPrimary`). With no shared name the join starts on the first columns, and the person sets it right.
+- **A join added by hand** starts on the columns with the same name on both sides, the key of the joined input first. One more key pair takes the next such column. With no shared name it starts on the first columns, as before (`nextPair`).
+- The join type box shows its full text on the Visual tab and in a join step. The hint in the Filters box uses a column of the model's own primary input.
+Why: a model with three inputs was built on the Visual tab, saved and run. Two edits a person is likely to try next broke it. A new short name left the old one in every join and column, so the model no longer built. A new primary input left its own join in place, and the message was "input is joined twice". A join added by hand started on `transaction_id = pan_id`, which is never right.
+Alternatives: change the name on each key press. A half typed name that another input has would mix the two for good. Refuse a new primary input while there are joins. The person would have to remove every join and make it again.
+Extends: D50 (visual mapping), D197 (the Visual tab reads SQL).
+Revisit if: the visual mapping gets join conditions that are not `column = column`. Turning a join round then needs a rule for them.
+
+## D222. On the Inputs step of a model, the list to pick from is on the left and the picked inputs on the right
+- The Catalog list (search and Add) is the left half. The Selected list (alias, what to read, Remove) is the right half.
+- On a narrow window the two stack in the same order: the list first, the picked inputs below it.
+- Each half is a named group ("Catalog", "Selected (n)"), so a screen reader says which list it is in.
+Why: a person reads from left to right, so the place to choose from comes first and the result after it. This is the order of a transfer list in the common design systems, and of a shop page with its cart on the right. With the picked inputs on the left, the page opened on an empty box and the first thing to press was at the far side.
+Revisit if: PRISM is shown in a right-to-left language; then the halves swap with the reading direction.
+
+## D223. A skill says in plain words what it is for, and the page shows it before the agent runs
 - The Build step of a model has one **Skill** list in place of a card for each skill. Each entry has the title and one line.
 - Under the list the page shows the chosen skill: when to use it, what tables it needs, what the draft will have, and an example. "Use this example" puts the example in the box, as long as the person has typed nothing there. "Show what the agent is told" opens the instructions.
 - These texts are fields of the skill file (`use_when`, `needs`, `gives`, `example`), beside `min_inputs` and `order`. The page holds no skill text of its own. A file without one of them stops the list with a message that names the file and the field.
@@ -1749,7 +1766,7 @@ Extends: D52 (skills), D132 (agent first), D142 (plain language).
 Revisit if: domains need skills of their own, or a request must choose its skill.
 
 ## Open
-- Model skills (D221): a first live AI test run of the eleven new skills, golden cases for them (a case cannot name its skill yet), and whether a request chooses its skill
+- Model skills (D223): a first live AI test run of the eleven new skills, golden cases for them (a case cannot name its skill yet), and whether a request chooses its skill
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader
 - Code lists (D218): which codes come first, and who in the business agrees on the standard values

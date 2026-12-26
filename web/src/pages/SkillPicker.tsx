@@ -16,7 +16,7 @@ export const skillsFor = (skills: ModelSkill[], layer: string) => skills.filter(
 /** The example as plain words for the box: the page shows a name between backticks as code, and the box cannot. */
 export const exampleText = (skill: ModelSkill) => skill.example.replaceAll("`", "");
 
-/** The example may go into the box while the person has typed nothing there: it is empty, or holds an example still (D221). */
+/** The example may go into the box while the person has typed nothing there: it is empty, or holds an example still (D223). */
 export const canTakeExample = (prompt: string, skills: ModelSkill[]) =>
   !prompt.trim() || skills.some((s) => exampleText(s) === prompt.trim());
 
@@ -28,7 +28,7 @@ function withNames(text: string): ReactNode[] {
 /** The instructions as paragraphs. A skill file breaks its lines for the editor, and the page wraps them itself. */
 const paragraphs = (text: string) => text.split(/\n\s*\n/).map((p) => p.replace(/\s*\n\s*/g, " ").trim()).filter(Boolean);
 
-/** One list of skills, and under it what the chosen skill is for and what the draft will have (D221).
+/** One list of skills, and under it what the chosen skill is for and what the draft will have (D223).
  *  All text comes from the skill file, through `GET /api/model-skills`. */
 export function SkillPicker({ skills, value, onChange, layer, tables, onUseExample }: {
   skills: ModelSkill[];

@@ -2189,7 +2189,7 @@ export interface ModelSkill {
   title: string;
   layers: string[];
   description: string;
-  /** What a person reads before choosing the skill (D221). */
+  /** What a person reads before choosing the skill (D223). */
   use_when: string;
   needs: string;
   gives: string[];

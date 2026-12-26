@@ -67,7 +67,7 @@ GRAIN_OPTIONS = {
 }
 LAYER_SKILL = {"base": "conform_and_join", "master": "master_golden_record", "mart": "star_schema"}
 # The skills a request's spec may name as a standard. A request is built with LAYER_SKILL, so the skills that
-# only the model page offers are not listed here, and the prompt stays the same when a skill is added (D221).
+# only the model page offers are not listed here, and the prompt stays the same when a skill is added (D223).
 SPEC_SKILLS = ("conform_and_join", "latest_record", "master_golden_record", "reconcile", "star_schema")
 
 BRAINSTORM_SYSTEM = """You are the requirements analyst inside PRISM, an AI-native data platform. An originator \

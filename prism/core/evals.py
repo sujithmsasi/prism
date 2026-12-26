@@ -761,7 +761,7 @@ def prompt_fingerprints() -> dict[str, str]:
     from prism.core import ai_draft, assistant, check_rewrite, glossary_agent, model_agent, request_delivery
     from prism.core.plain_language import WRITING_RULES
 
-    # What the model is told by each skill. The fields that only the page shows are not part of a prompt (D221).
+    # What the model is told by each skill. The fields that only the page shows are not part of a prompt (D223).
     skills = "".join(f"{s['name']}\n{s['title']}\n{s['instructions']}\n"
                      for s in sorted(model_agent.list_skills(), key=lambda s: s["name"]))
     parts = {"object_draft": ai_draft.SYSTEM_PROMPT,
