@@ -314,16 +314,15 @@ function BlockPanel({ block, title, ...rest }: { block: SqlBlockView; title: str
 const LEGEND = "Rows go from left to right. A dashed line means the table is only looked up in a condition or an expression.";
 
 /** The picture of a visual mapping, above its form (D226). It is drawn from the mapping, so it is there at once. A
- *  line pulled from one input to another makes a join, or says why it cannot. */
-export function ModelFlow({ spec, onLink }: { spec: ModelSpec; onLink: (from: string, to: string) => string | null }) {
-  const [refused, setRefused] = useState<string | null>(null);
+ *  line pulled from one input to another asks for a join. `says` is the answer of the page: why not, or what to check. */
+export function ModelFlow({ spec, says, onLink }: { spec: ModelSpec; says: { text: string; bad: boolean } | null; onLink: (from: string, to: string) => void }) {
   const nodes = useMemo(() => mappingNodes(spec), [spec]);
   if (!spec.inputs.length || !nodes.length) return null;
   return (
     <div className="space-y-1.5">
       <div className="text-sm font-medium">Flow</div>
-      <SqlFlow nodes={nodes} label="Flow of the model" onLink={(from, to) => setRefused(onLink(from, to))} />
-      {refused && <p className="text-xs text-danger" role="alert">{refused}</p>}
+      <SqlFlow nodes={nodes} label="Flow of the model" onLink={onLink} />
+      {says && <p className={says.bad ? "text-xs text-danger" : "text-xs text-warning"} role={says.bad ? "alert" : "status"}>{says.text}</p>}
       <p className="text-xs text-muted-foreground">Rows go from left to right. To join two inputs, pull a line from the dot of one to the other. A box can be moved to make room.</p>
     </div>
   );

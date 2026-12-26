@@ -388,11 +388,24 @@ export function joinByLine(spec: ModelSpec, a: string, b: string, columnsOf: Col
   const [from, to] = inside(a) ? [a, b] : [b, a];
   const ref = (alias: string) => spec.inputs.find((i) => i.alias === alias)?.ref ?? "";
   const lefts = columnsOf(ref(from)).map((c) => `${from}.${c}`);
-  // Every key column of the new input that has the same name on the other side: a join on a part of the key gives more
-  // rows than it should. With no such column, the one pair a join added by hand starts on (D221).
+  // Every key column of the new input that has the same name on the other side, so that a join on the whole key comes
+  // from one line. With no such column, the one pair a join added by hand starts on (D221). `lineJoinNote` says when the
+  // result is not the whole key.
   const keyed = keyOf(ref(to)).filter((c) => lefts.includes(`${from}.${c}`)).map((c) => ({ left: `${from}.${c}`, right: c }));
   const on = keyed.length ? keyed : [pairOf(lefts, columnsOf(ref(to)), keyOf(ref(to)), [])];
   return { ...spec, build: { ...spec.build, mapping: { ...m, joins: [...m.joins, { input: to, how: "left", on }] } } };
+}
+
+/** What to tell the person after a line made the join of `alias`: nothing when the join has the whole key of that
+ *  input. A join on a part of the key, or on columns that only happen to come first, is theirs to check. */
+export function lineJoinNote(spec: ModelSpec, alias: string, keyOf: ColumnsOf): string | null {
+  const join = spec.build.mapping?.joins.find((j) => j.input === alias);
+  if (!join?.on.length) return null;
+  const key = keyOf(spec.inputs.find((i) => i.alias === alias)?.ref ?? "");
+  if (!join.on.some((k) => (k.left ?? "").split(".")[1] === k.right))
+    return `No key column of ${alias} has the same name as a column of ${leftAlias(join.on[0])}. Choose the right columns in the join below.`;
+  const held = key.filter((c) => join.on.some((k) => k.right === c)).length;
+  return held < key.length ? `${alias} is joined on ${held} of its ${key.length} key columns. Check the join below: it can give more rows than it should.` : null;
 }
 
 export function parseKey(text: string): string[] {
