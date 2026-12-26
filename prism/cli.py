@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import argparse
+import json
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -435,6 +436,25 @@ def cmd_glossary(args, settings: Settings) -> int:
     return 0
 
 
+def cmd_knowledge(args, settings: Settings) -> int:
+    from prism.core import knowledge
+
+    if args.action == "list":
+        for note in knowledge.overview(settings)["notes"]:
+            print(f"{note['status']:<9} {note['id']}  {note['title']}")
+        return 0
+    hits = knowledge.search(settings, " ".join(args.words), systems=args.system or [], objects=args.object or [],
+                            columns=args.column or [], limit=args.limit)
+    if args.json:
+        print(json.dumps(hits, indent=2))
+    elif not hits:
+        print("No approved note fits these words.")
+    for hit in [] if args.json else hits:
+        source = hit["source"]
+        print(f"{hit['id']}  {hit['title']}\n  {hit['excerpt']}\n  Source: {source['title']} {source['link'] or ''}".rstrip())
+    return 0 if hits else 1
+
+
 def cmd_lineage(args, settings: Settings) -> int:
     from prism.core import lineage
 
@@ -588,6 +608,16 @@ def build_parser() -> argparse.ArgumentParser:
                                                     "(repeat for more)")
     s.add_argument("--out", required=True, help="the .xlsx file to write")
     s.set_defaults(func=cmd_glossary)
+
+    s = sub.add_parser("knowledge", help="list the knowledge notes, or search the approved ones")
+    s.add_argument("action", choices=["list", "search"])
+    s.add_argument("words", nargs="*", help="search: the words to look for")
+    s.add_argument("--system", action="append", help="search: notes about this source system first (repeat for more)")
+    s.add_argument("--object", action="append", help="search: notes about this object first")
+    s.add_argument("--column", action="append", help="search: notes about this column first")
+    s.add_argument("--limit", type=int, default=5, help="search: how many notes at most")
+    s.add_argument("--json", action="store_true", help="search: print the notes as JSON")
+    s.set_defaults(func=cmd_knowledge)
 
     s = sub.add_parser("eval", help="score the AI features on the golden set (stand-in AI unless --live)")
     s.add_argument("--live", action="store_true", help="use the AI provider in Settings > LLM connection (costs money)")
