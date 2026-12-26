@@ -1754,6 +1754,12 @@ def clock_reasons(settings: Settings, job: dict[str, Any]) -> list[str]:
     return [live_job.object_reason(job["object"], every, since, version)]
 
 
+def history_since(settings: Settings) -> str:
+    """The first LUMEN release that keeps versions in a model's table (D214). runtime.model_history_since wins."""
+    return str((_config(settings).get("runtime") or {}).get("model_history_since")
+               or lumen_releases.since(settings, model_history.CAPABILITY, model_history.SINCE))
+
+
 def model_requires(spec: Any, adapter: str, live: bool = False) -> list[str]:
     """Capability ids the model needs from its LUMEN release (D90), so a catalogue gate can refuse one it lacks."""
     out = {f"runner:{adapter}", "model_runner"}
@@ -1793,8 +1799,7 @@ def model_reasons(settings: Settings, spec: Any, lumen_version: str, repo: Domai
         out.append(f"This model builds only its changed rows. LUMEN can do this from release {since}, and this job uses "
                    f"{lumen_version}. So it cannot be published yet. It still runs in PRISM. To publish now, set Rebuild "
                    "to \"All rows\".")
-    since = str((_config(settings).get("runtime") or {}).get("model_history_since")
-                or lumen_releases.since(settings, model_history.CAPABILITY, model_history.SINCE))
+    since = history_since(settings)
     if lumen_release(lumen_version) < lumen_release(since):
         can = f"LUMEN can do this from release {since}, and this job uses {lumen_version}. So it cannot be published yet. It still runs in PRISM"
         every = [i.ref for i in spec.inputs if i.kind == "model" and i.read == "history"]
@@ -1831,7 +1836,7 @@ def model_phases(spec: Any, adapter: str) -> list[dict[str, Any]] | None:
 
 def model_job_config(settings: Settings, spec: Any, repo: DomainRepo, *, spec_path: str, infra_path: str | None, digest: str,
                      adapter: str, reason: str, inputs: list[dict[str, Any]], published: dict[str, Any],
-                     compiled: dict[str, Any], lumen_version: str | None = None) -> dict[str, Any]:
+                     compiled: dict[str, Any], lumen_version: str | None = None, code_lists: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     stack = resource_name(spec.domain, "model", spec.model)
     if adapter == "glue_spark":
         deploy: dict[str, Any] = {"iac": repo.iac, "template": infra_path, "stack": stack, "resource_name": stack}
@@ -1860,6 +1865,7 @@ def model_job_config(settings: Settings, spec: Any, repo: DomainRepo, *, spec_pa
         **({"phases": phases} if phases else {}),
         # The Spark SQL LUMEN runs, compiled by PRISM with its own digest (D155).
         "compiled": with_digest(compiled),
+        **({"code_lists": code_lists} if code_lists else {}),  # the copies whose values are in the SQL (D219)
         **day_check_block(day_check_job.model_block(settings, spec)),
         "load": spec.load.model_dump(mode="json") if spec.load is not None else {"pattern": "rebuild"},
         "params": [p.model_dump(mode="json", exclude_none=True) for p in spec.params],
@@ -1951,7 +1957,8 @@ def model_notes(settings: Settings, bundle: ModelBundle, repo: DomainRepo) -> li
 
 def render_model(settings: Settings, spec: Any, spec_text: str, repo: DomainRepo, *, inputs: list[dict[str, Any]],
                  compiled: dict[str, Any], adapter: str | None = None, picked_by: str | None = None, reason: str | None = None,
-                 published: dict[str, Any] | None = None, lumen_version: str | None = None) -> ModelBundle:
+                 published: dict[str, Any] | None = None, lumen_version: str | None = None,
+                 code_lists: list[dict[str, Any]] | None = None) -> ModelBundle:
     """The files a model adds to a domain repository: its spec, a prism-model/v1 job config, a Glue job template
     (none on EMR Serverless), plus prism.lock, the checks and the deploy files as for an object."""
     chosen, why = route_model(adapter, picked_by)
@@ -1963,7 +1970,7 @@ def render_model(settings: Settings, spec: Any, spec_text: str, repo: DomainRepo
     job = model_job_config(settings, spec, repo, spec_path=spec_path, infra_path=infra_path, digest=digest,
                            adapter=chosen, reason=reason, inputs=inputs,
                            published=published or {"by": None, "at": None}, compiled=compiled,
-                           lumen_version=lumen_version)
+                           lumen_version=lumen_version, code_lists=code_lists)
     bundle = ModelBundle(domain=spec.domain, model=spec.model, layer=spec.layer, version=spec.spec_version,
                          digest=digest, adapter=chosen, reason=reason, lumen_version=job["lumen"]["version"], job=job,
                          lumen_source="job" if lumen_version else "domain")

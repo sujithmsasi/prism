@@ -142,7 +142,7 @@ JOIN master.payment_card c ON c.payment_card_sk_version = p.payment_card_sk_vers
   asks for another name for the link.
 - A model that others link to cannot be deleted, and cannot lose its surrogate key. A draft of it changes no link.
 - **With "Only the changed rows"** a new version in the other table does not build old rows again. The next build of all rows does.
-- In AWS, publish waits for the same LUMEN release as history.
+- In AWS, publish waits for the same LUMEN release as history. The checks of keys and links go into the job as SQL.
 
 ## Fill the past
 A table that starts to keep history has only the rows of now. The datalake keeps every version of an object, so PRISM can build
@@ -185,6 +185,28 @@ PRISM refuses, and says why, when:
 
 It works on your computer only. In AWS a table starts with its first run.
 
+## In AWS
+Publish the model to the domain repository as always. This needs a LUMEN release that can keep versions
+(`spec_field:model_history`, 0.14.0 proposed). Until then PRISM refuses the publish, and says which release it needs.
+
+**The models that read the table move with it.** If they went on as before, they would count the old versions too, and their
+totals would be too high. So PRISM looks at each model job in the repositories of the domain:
+- A job in the same repository goes into the same pull request. It gets one mark, `rows: latest`. Nothing else in it changes,
+  also not its version.
+- A job in another repository of the domain stops the publish. Publish that model again first.
+- A job on an older LUMEN release stops the publish too. Move it to the newer release first.
+- A reader whose pull request is still open stops the publish. Merge or close that pull request first.
+- If PRISM cannot read a repository of the domain, it stops as well.
+
+The jobs can be deployed in any order. A reader with the mark gets all rows until the table keeps versions, and from then on only
+the latest rows, without the history columns.
+
+**Reports and queries outside PRISM** are not in the repositories, so PRISM cannot change them. They must take only the rows
+where `latest_row_indicator` is `Y`. The publish preview and the pull request say this. Tell the owners before the first run.
+
+A table that has rows in AWS already keeps them. They become the latest versions, from the time they were last written.
+The past cannot be filled in AWS yet.
+
 ## What cannot be undone
 Turning history off is refused, because the old versions would be lost. For the same reason, a master with old versions
 cannot become a gold master.
@@ -195,4 +217,4 @@ cannot become a gold master.
 - If a row changes twice between two runs, the table gets only the last values. The datalake still has both.
 - It needs the load pattern `merge`.
 - Old versions are never removed.
-- In AWS, publish waits for a LUMEN release that can keep versions (`spec_field:model_history`, 0.14.0 proposed).
+- In AWS, see "In AWS" above. PRISM made and tested the job configs. No LUMEN release has run them yet.

@@ -72,3 +72,5 @@ A new version of a list is a change in the logic of each model that uses it. Run
 - A live mart does not warn about unknown codes in the models behind it. Their own runs do.
 - Deleting a list is refused while a model uses it. A list that is a file in the repository is removed with a pull request.
 - In AWS, publish waits for a LUMEN release that names `spec_field:model_history`, as for history and links.
+- A job in AWS has the values of the list in its SQL. When the list changes, publish each model that uses it to the domain
+  repository again. The page of the model says so.

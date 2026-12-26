@@ -1139,8 +1139,14 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
     Spark phase reads them by name, as the scratch tables the Athena phase writes (D103). Raises ModelError when
     any part does not compile. A live input (D211) is already SQL here, so the job reads only objects and saved tables.
     `key_tests` counts the keys that a model behind it gives more than once, and `live` has the SQL for rows that wait in
-    staging (D213)."""
-    spec, _, repeats = live_model.expand(settings, spec)
+    staging (D213). `history`, `keys` and `checks` are for a model that keeps versions or has columns that PRISM adds (D219)."""
+    from prism.core import history_job  # it imports job_bundle, which must not need this module first
+
+    try:
+        written, (spec, _, repeats) = spec, live_model.expand(settings, spec)
+        added = history_job.compiled(settings, written)
+    except surrogate_keys.LinkError as exc:
+        raise ModelError(str(exc)) from exc
     try:
         params = model_steps.resolve_params(spec)
     except model_steps.StepError as exc:
@@ -1194,7 +1200,7 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
     return {"dialect": "spark", "sql": text, "sql_params": places, "steps": steps, "stages": stages,
             "inputs": inputs, "rules": rules, "params": {name: types[name] for name in sorted(used)},
             **({"key_tests": key_tests} if key_tests else {}), **({"live": live} if live else {}),
-            **({"changed_rows": _spark_changed_rows(settings, spec)} if spec.load and spec.load.rebuild == "changed" else {})}
+            **({"changed_rows": _spark_changed_rows(settings, spec)} if spec.load and spec.load.rebuild == "changed" else {}), **added}
 
 
 def _spark_changed_rows(settings: Settings, spec: ModelSpec) -> dict[str, Any]:

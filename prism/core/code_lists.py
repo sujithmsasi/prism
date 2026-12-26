@@ -10,6 +10,7 @@ with the published list only.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -242,6 +243,18 @@ def _published(settings: Settings, domain: str, name: str) -> CodeList:
     if name in names(settings, domain):
         raise CodeListError(f"The code list {name} is not published yet. Publish it on the Code lists page first")
     raise CodeListError(f"{domain} has no code list {name}. Make it on the Code lists page, or remove it from this model")
+
+
+def stamps(settings: Settings, spec: ModelSpec, only: str | None = None) -> list[dict[str, Any]]:
+    """Which copy of each list a job of this model has: the version, None for one that came with the repository, and a digest of the
+    values that the model takes from it."""
+    out = []
+    for name in dict.fromkeys(use.list for use in spec.codes if only in (None, use.list)):
+        made = _versions(_paths(settings, spec.domain, name)["versions"])
+        taken = [[use.system, _values(settings, spec, use)] for use in spec.codes if use.list == name]
+        out.append({"list": name, "version": made[-1]["version"] if made else None,
+                    "digest": "sha256:" + hashlib.sha256(json.dumps(taken).encode()).hexdigest()})
+    return out
 
 
 # The page -----------------------------------------------------------------------------------------------------------
@@ -497,12 +510,24 @@ def check_columns(settings: Settings, spec: ModelSpec, types: Mapping[str, str])
                                 "Codes must be texts, dates or numbers with up to 6 places. Change the type of this column in the SQL")
 
 
+def _unknown(use: CodeColumn) -> str:
+    """The codes in the rows of a run that are not in their list, with their counts."""
+    code = _text("o", use.from_column)
+    return f"SELECT {code} AS code, COUNT(*) AS n FROM __out AS o WHERE o.{use.column} IS NULL AND {code} <> '' GROUP BY 1"
+
+
+def sql_checks(spec: ModelSpec) -> list[dict[str, Any]]:
+    """The same check for a job in AWS (D219). `examples` gives the codes that a person has to add."""
+    return [{"name": f"{use.column}_codes", "on_failure": "warn",
+             "sql": f"SELECT COALESCE(SUM(n), 0) AS failed_rows FROM ({_unknown(use)}) AS u",
+             "examples": f"SELECT code, n FROM ({_unknown(use)}) AS u ORDER BY n DESC, code LIMIT {SHOWN}"} for use in spec.codes]
+
+
 def tests(spec: ModelSpec, ask: Callable[[str], list[tuple]]) -> list[dict[str, Any]]:
     """The codes in the rows of this run that are not in their list, with their counts. `ask` runs SQL over `__out`."""
     out = []
     for use in spec.codes:
-        code = _text("o", use.from_column)
-        unknown = f"SELECT {code} AS code, COUNT(*) AS n FROM __out AS o WHERE o.{use.column} IS NULL AND {code} <> '' GROUP BY 1"
+        unknown = _unknown(use)
         kinds, rows = ask(f"SELECT COUNT(*) AS kinds, COALESCE(SUM(n), 0) AS n FROM ({unknown}) AS u")[0]
         name, said = f"{use.column}_codes", f"every code is in the list {use.list}"
         if kinds:

@@ -340,6 +340,21 @@ To hand to the LUMEN project. These names are the contract; changing one is a ne
 
 At run time LUMEN: reads the job config; resolves `spec.path` against the same `DomainArtifactUri`; checks `spec.digest`; refuses a `contract` major it does not know; loads the object with the load pattern the spec implies (file, CDC, JDBC, SCD2 datalake, optional base) using the names in `settings`; and writes its own run state where the control service decides (D83). Nothing comes back to PRISM.
 
+### History, keys and code lists in a model's job (D219)
+A `prism-model/v1` job has these fields only when the model uses them. They need `spec_field:model_history`. No LUMEN release has run
+them yet. The names of the history columns, the flags and the open end are in `settings.scd2`.
+
+| Field | What LUMEN does |
+| --- | --- |
+| `inputs[].rows: latest`, also in `day_check.inputs` | Look at the table. If it has the property `prism.versions`, give the job only the latest rows. Leave out the history columns, and the columns that `prism.version-number` and `prism.left-columns` name. If it does not have the property, give all rows |
+| `inputs[].read: history` of a model | Give every version, with the history columns |
+| `compiled.history` | Write versions. `starts`: `run`, or the column with the start. `not_for`: a change only in these columns starts no version. `new_logic`: what to do when `properties.logic` is not the value in the table: `correct` the latest versions, or `new_version` for each row that differs. `end_missing_keys`: end the versions of keys that did not come. `split_by`: the column that splits the table. `shortest_ms`: the shortest time that a version lasts. `version_number`: the column with the number of a version, and its SQL. `properties`: what the table says after the run |
+| `compiled.keys` | Write `value` into the property `property` with the rows. For each link in `same_as_before`: if the table has this column, and its entry in the property is another one, stop before the write. A table with history keeps the entries `<column>=link-…` of links that the model no longer has. Without `compiled.keys`, take the property away |
+| `compiled.checks` | Run each `sql` before the write. It gives one row with `failed_rows`. If it is not 0, stop (`on_failure: fail`) or warn (`warn`). `examples` gives values for the message |
+| `compiled.checks[].tables` | Views for the check, beside `__out`, the rows of the run. `rows`: `latest`, or `all` versions. Leave the check out when the table is not there yet, or does not have the `columns`. When a column has another type, `other_types` says `skip` the check, or `fail` the run |
+| `code_lists` | Nothing. It says which lists are in the SQL, for people and for PRISM |
+| `day_check.table_rows: latest` | Compare only the latest rows of the table |
+
 ## The domain repository: deploy with AWS CodePipeline (default)
 
 Many organisations already deploy through AWS CodePipeline connected to GitHub (a CodeStar connection), so this is the default deploy mode. PRISM adds two starter files, only when the repository has none, and never changes them after:

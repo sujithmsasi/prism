@@ -2580,6 +2580,10 @@ export interface DomainPublishStatus {
         deploy?: CheckSummary | null;
         behind: boolean;
         current_version: number;
+        /** Code lists of a model that changed after this publish */
+        changed_lists?: string[];
+        /** Links whose job looks for the old keys of the other model */
+        changed_links?: string[];
       })
     | null;
   error: string | null;

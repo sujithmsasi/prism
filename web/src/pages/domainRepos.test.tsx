@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { DomainPublishStatus, DomainReposView, PublishPreview } from "../api";
-import { DomainRepoPanel, fileStatusLabel, prState, PublishDialog } from "../components/DomainRepoPublish";
+import { DomainRepoPanel, fileStatusLabel, ModelDomainRepoPanel, prState, PublishDialog } from "../components/DomainRepoPublish";
 import {
   archiveHint,
   glueWorkerHint,
@@ -249,6 +249,17 @@ describe("Publish to domain repo", () => {
     expect(await screen.findByText("Merged · deployed")).toBeTruthy();
     expect(screen.getByText(/#7 · version 2/)).toBeTruthy();
     expect(screen.getByText(/The live spec is version 3/)).toBeTruthy();
+  });
+
+  it("panel says when a code list or a linked key has changed", async () => {
+    mockFetch(() => ({
+      configured: true, repo: "example-org/fin-aws", history: [record], error: null,
+      latest: { ...record, state: "merged", merged_at: "2026-12-04T06:00:00Z", merged_by: "reviewer", deploy: null, behind: false, current_version: 2,
+        changed_lists: ["transaction_type"], changed_links: ["payment_card_sk"] },
+    }));
+    wrap(<ModelDomainRepoPanel domain="finance_accounting" model="settlement_entry" publishable />);
+    expect(await screen.findByText(/older values of the code list transaction_type/)).toBeTruthy();
+    expect(screen.getByText(/payment_card_sk finds no rows/)).toBeTruthy();
   });
 });
 

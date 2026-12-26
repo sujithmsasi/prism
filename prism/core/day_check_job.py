@@ -98,7 +98,8 @@ def model_block(settings: Settings, spec: ModelSpec) -> dict[str, Any] | None:
         return None
     out: dict[str, Any] = {
         "contract": CONTRACT, "kind": "model", "table": f"{spec.layer}.{spec.table_name}",
-        "table_rows": "last_run" if spec.load is not None and spec.load.pattern == "append" else "all",
+        "table_rows": "last_run" if spec.load is not None and spec.load.pattern == "append" else
+                      "latest" if spec.keeps_history else "all",
         "max_groups": day_check.MAX_GROUPS, "lines": [], "params": {}, "notes": []}
     try:
         facts = day_check_models._Facts(settings, published=True)  # noqa: SLF001 - the same rules as the check in PRISM
@@ -153,7 +154,7 @@ def _saved_inputs(settings: Settings, spec: ModelSpec) -> list[dict[str, Any]]:
             where = None
             if inp.filter:
                 where = modelling._spark_condition(spec, inp.filter, f"input {inp.alias}: filter")  # noqa: SLF001
-            out.append({"alias": inp.alias, "table": f"{of.layer}.{of.table_name}", "filter": where,
+            out.append({"alias": inp.alias, "table": f"{of.layer}.{of.table_name}", **({"rows": "latest"} if of.keeps_history else {}), "filter": where,
                         "filter_params": modelling._places(where or "", inp.filter or "")})  # noqa: SLF001
     return out
 
