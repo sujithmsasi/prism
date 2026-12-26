@@ -21,7 +21,8 @@
 - Core. `model_agent.list_skills` reads the new fields and sorts by `order`, then by title. A skill file with a
   wrong field stops the list with a message that names the file.
 - Requests. `request_agent.draft_spec` lists the five skills it listed before (`SPEC_SKILLS`), so the prompt of a
-  request's spec is the same text. A request is still built with one skill for each layer (`LAYER_SKILL`).
+  request's spec does not grow. One line of it changes: the description of `star_schema` no longer says "grain",
+  because the page shows it. A request is still built with one skill for each layer (`LAYER_SKILL`).
 - API and CLI. `GET /api/model-skills` returns the new fields. No new route.
 - UI. `web/src/pages/SkillPicker.tsx`, used by the "Ask the agent" tab in `ModelDesigner.tsx`:
   - one "Skill" list with the skills of the model's layer, each with its one-line description;
