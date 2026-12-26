@@ -1,5 +1,5 @@
 // Pure helpers for the model designer. Core validates and runs everything; these only edit the draft.
-import type { CheckRewrite, CodeColumn, LinkOptions, ModelExample, ModelInput, ModelLink, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType } from "@/api";
+import type { CheckRewrite, CodeColumn, ColumnTotal, LinkOptions, ModelExample, ModelInput, ModelLink, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType, TargetColumn } from "@/api";
 
 // The same words as RESERVED in core's modelling.py: an input with one of these as its short name breaks the SQL.
 const RESERVED = new Set(["as", "at", "by", "do", "if", "in", "is", "of", "on", "or", "to", "all", "and", "any", "asc", "end",
@@ -105,15 +105,96 @@ export function removeInput(spec: ModelSpec, alias: string): ModelSpec {
   return { ...spec, inputs, build: { ...spec.build, mapping }, key: spec.key.filter((k) => mapping.columns.some((c) => c.name === k)) };
 }
 
+// Totals for each group (D223). The same table and rules as core's model_spec.py.
+const TOTAL_SQL: Record<ColumnTotal, (expr: string) => string> = {
+  sum: (e) => `SUM(${e})`, count: (e) => `COUNT(${e})`, count_distinct: (e) => `COUNT(DISTINCT ${e})`, min: (e) => `MIN(${e})`,
+  max: (e) => `MAX(${e})`, avg: (e) => `AVG(${e})`, own: (e) => e,
+};
+const FIXED_VALUE = /^[ \t\r\n]*(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|:[a-z_][a-z0-9_]*|null|true|false)[ \t\r\n]*$/i;
+
+/** What a person picks under Total. `rows` counts the rows of a group, so it has no expression to type. */
+export type TotalChoice = ColumnTotal | "rows" | "";
+export const TOTAL_CHOICES: { value: Exclude<TotalChoice, "">; label: string }[] = [
+  { value: "sum", label: "Sum" },
+  { value: "rows", label: "Count of rows" },
+  { value: "count", label: "Count of values" },
+  { value: "count_distinct", label: "Count of different values" },
+  { value: "min", label: "Smallest" },
+  { value: "max", label: "Largest" },
+  { value: "avg", label: "Average" },
+  { value: "own", label: "Own formula with totals" },
+];
+
+export const totalChoice = (c: TargetColumn): TotalChoice => (c.total === "count" && c.expr.trim() === "*" ? "rows" : c.total ?? "");
+
+/** The expressions a mapping with totals is grouped by; null for a mapping with no total. */
+function groupBy(m: ModelMapping): string[] | null {
+  if (!m.columns.some((c) => c.total)) return null;
+  return [...new Set(m.columns.filter((c) => !c.total && !FIXED_VALUE.test(c.expr)).map((c) => c.expr.trim()))];
+}
+
+/** The columns that say what one row of a mapping with totals is; null for a mapping with no total. */
+export function groupColumns(m: ModelMapping): string[] | null {
+  if (!m.columns.some((c) => c.total)) return null;
+  return m.columns.filter((c) => c.name && !c.total && !FIXED_VALUE.test(c.expr)).map((c) => c.name);
+}
+
+/** Make a target column a total, or a plain value again. A total is never a key column. */
+export function setTotal(spec: ModelSpec, index: number, choice: TotalChoice): ModelSpec {
+  const m = spec.build.mapping;
+  if (!m) return spec;
+  const columns = m.columns.map((c, i) => {
+    if (i !== index) return c;
+    const { total: _was, ...plain } = c;
+    const expr = choice === "rows" ? "*" : c.expr.trim() === "*" ? "" : c.expr;
+    return choice ? { ...plain, expr, total: choice === "rows" ? "count" as const : choice } : { ...plain, expr };
+  });
+  const key = choice ? spec.key.filter((k) => k !== m.columns[index].name) : spec.key;
+  return { ...spec, key, build: { ...spec.build, mapping: { ...m, columns } } };
+}
+
+// The tick list of columns (D224) ---------------------------------------------------------------------
+
+const copies = (c: TargetColumn, alias: string, column: string) => !c.total && c.expr.trim() === `${alias}.${column}`;
+
+/** Whether a column of an input is a target column as it is: not worked out, and not a total. */
+export const isTicked = (m: ModelMapping, alias: string, column: string): boolean => m.columns.some((c) => copies(c, alias, column));
+
+function ticked(spec: ModelSpec, alias: string, columns: string[], on: boolean): ModelSpec {
+  const m = spec.build.mapping;
+  if (!m) return spec;
+  if (!on) {
+    const gone = m.columns.filter((c) => columns.some((col) => copies(c, alias, col)));
+    if (!gone.length) return spec;
+    const left = m.columns.filter((c) => !gone.includes(c));
+    return { ...spec, key: spec.key.filter((k) => !gone.some((c) => c.name === k)), build: { ...spec.build, mapping: { ...m, columns: left } } };
+  }
+  const added = [...m.columns];
+  for (const column of columns.filter((col) => !isTicked(m, alias, col))) {
+    const taken = added.map((c) => c.name);
+    added.push({ name: taken.includes(column) ? uniqueName(`${alias}_${column}`, taken) : column, expr: `${alias}.${column}` });
+  }
+  return added.length === m.columns.length ? spec : { ...spec, build: { ...spec.build, mapping: { ...m, columns: added } } };
+}
+
+/** A tick on a column of an input: the column becomes a target column, under the name of the input when another
+ *  column has its name. Without the tick it goes, also from the key. A worked-out column and a total stay. */
+export const tickColumn = (spec: ModelSpec, alias: string, column: string, on: boolean): ModelSpec => ticked(spec, alias, [column], on);
+
+/** The same for every column of an input. */
+export const tickAll = (spec: ModelSpec, alias: string, columns: string[], on: boolean): ModelSpec => ticked(spec, alias, columns, on);
+
 /** Same SQL as core's compile_mapping, for "Edit as SQL" without a round trip. */
 export function compileMapping(m: ModelMapping): string {
-  const cols = m.columns.map((c) => `${c.expr} AS ${c.name}`).join(",\n  ");
+  const cols = m.columns.map((c) => `${c.total ? TOTAL_SQL[c.total](c.expr) : c.expr} AS ${c.name}`).join(",\n  ");
   let sql = `SELECT\n  ${cols}\nFROM ${m.primary}`;
   for (const j of m.joins) {
     const cond = j.on.map((k) => `${k.left} = ${j.input}.${k.right}`).join(" AND ");
     sql += `\n${j.how === "left" ? "LEFT JOIN" : "JOIN"} ${j.input} ON ${cond}`;
   }
   if (m.filters.length) sql += "\nWHERE " + m.filters.map((f) => `(${f})`).join("\n  AND ");
+  const groups = groupBy(m);
+  if (groups?.length) sql += "\nGROUP BY\n  " + groups.join(",\n  ");
   return sql;
 }
 

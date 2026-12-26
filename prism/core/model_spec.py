@@ -95,10 +95,23 @@ class Join(_Model):
     on: list[JoinKey] = Field(min_length=1)
 
 
+Total = Literal["sum", "count", "count_distinct", "min", "max", "avg", "own"]
+TOTAL_SQL = {"sum": "SUM({})", "count": "COUNT({})", "count_distinct": "COUNT(DISTINCT {})", "min": "MIN({})",
+             "max": "MAX({})", "avg": "AVG({})", "own": "{}"}
+# A number, a text in quotes, a parameter, or a word for empty, true or false. The page has the same rule (modelEdit.ts).
+FIXED_VALUE = re.compile(r"^[ \t\r\n]*(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|:[a-z_][a-z0-9_]*|null|true|false)[ \t\r\n]*$",
+                         re.IGNORECASE)
+_CALL = re.compile(r"[A-Za-z_]\w*\s*\(")
+
+
 class TargetColumn(_Model):
     name: str
     expr: str = Field(description="SQL expression over the inputs, for example s.gross_currency")
     description: str | None = None
+    total: Total | None = Field(
+        None, description="The column is a total of the rows of each group (D223): the function around expr, or own "
+                          "when expr already holds its total, such as SUM(a) / COUNT(*). With a total in a mapping, the "
+                          "columns without one say what a group is")
 
     @field_validator("name")
     @classmethod
@@ -754,6 +767,9 @@ class ModelSpec(_Quiet):
             missing = [k for k in self.key if k not in names and k not in [c.column for c in self.codes]]
             if missing:
                 raise ValueError(f"key columns {missing} are not target columns")
+            if total := next((c.name for c in m.columns if c.total and c.name in self.key), None):
+                raise ValueError(f"{total} is a total, so it cannot be a key column. The key is made of the columns that "
+                                 "the rows are grouped by")
         for i in self.inputs:
             strange = [k for k in i.touches if k not in self.key] if isinstance(i.touches, dict) else []
             if strange:
@@ -865,15 +881,55 @@ def _why_not_live(spec: ModelSpec) -> str | None:
     return None
 
 
+def group_by(m: Mapping) -> list[str] | None:
+    """The expressions that say what one row of a mapping with totals is (D223); None for a mapping with no total. A
+    fixed value needs no place in it, and the same expression is there once."""
+    if not any(c.total for c in m.columns):
+        return None
+    return list(dict.fromkeys(c.expr.strip() for c in m.columns if not c.total and not FIXED_VALUE.match(c.expr)))
+
+
+def mapping_problem(m: Mapping) -> str | None:
+    """Why this mapping cannot build, in words for the page, where the engine would only give its own error: a column
+    that holds a total such as SUM() and is not marked as one (D223). A running total (OVER) and a total inside a
+    query in brackets are plain values. A mapping of such columns and fixed values only is one row of totals, as it
+    always was."""
+    if any(c.total for c in m.columns):
+        plain = [c for c in m.columns if not c.total]
+    else:
+        plain = list(m.columns)
+    holds = [c for c in plain if _holds_total(c.expr)]
+    if not holds or (len(plain) == len(m.columns) and all(c in holds or FIXED_VALUE.match(c.expr) for c in plain)):
+        return None
+    return (f"The column {holds[0].name} holds a total of many rows, such as SUM() or COUNT(). Under Total, choose "
+            f"\"Own formula with totals\" for it. Or choose Sum, Count or another total there, and leave only "
+            f"the column in the expression.")
+
+
+def _holds_total(expr: str) -> bool:
+    if not _CALL.search(expr):
+        return False
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        tree = sqlglot.parse_one(f"SELECT {expr}", read="duckdb")
+    except Exception:  # noqa: BLE001 - an expression that does not parse is for the engine to explain
+        return False
+    return any(a.find_ancestor(exp.Window) is None and a.find_ancestor(exp.Select) is tree for a in tree.find_all(exp.AggFunc))
+
+
 def compile_mapping(m: Mapping) -> str:
     """Turn a mapping into one plain SELECT (standard SQL, so the Spark engine can run it later)."""
-    cols = ",\n  ".join(f"{c.expr} AS {c.name}" for c in m.columns)
+    cols = ",\n  ".join(f"{TOTAL_SQL[c.total].format(c.expr) if c.total else c.expr} AS {c.name}" for c in m.columns)
     sql = f"SELECT\n  {cols}\nFROM {m.primary}"
     for j in m.joins:
         cond = " AND ".join(f"{k.left} = {j.input}.{k.right}" for k in j.on)
         sql += f"\n{'LEFT JOIN' if j.how == 'left' else 'JOIN'} {j.input} ON {cond}"
     if m.filters:
         sql += "\nWHERE " + "\n  AND ".join(f"({f})" for f in m.filters)
+    if groups := group_by(m):
+        sql += "\nGROUP BY\n  " + ",\n  ".join(groups)
     return sql
 
 
