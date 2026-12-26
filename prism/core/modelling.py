@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from prism.core import activity, asset_locks, catalog, lifecycle, local_overrides
 from prism.core.config import Settings
-from prism.core import (change_list, changed_rows, code_lists, grounding, live_job, live_model, model_history, model_steps, sql_reach, sql_view,
+from prism.core import (change_list, changed_rows, code_lists, grounding, input_rename, live_job, live_model, model_history, model_steps, sql_reach, sql_view,
                         surrogate_keys, table_format, waiting)
 from prism.core.ledger import Ledger
 from prism.core.model_spec import (
@@ -40,6 +40,7 @@ from prism.core.model_spec import (
     ModelSpec,
     OutputColumn,
     compile_mapping,
+    mapping_problem,
     format_sql,
     model_sql,
     reads_live,
@@ -1143,6 +1144,7 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
     from prism.core import history_job  # it imports job_bundle, which must not need this module first
 
     try:
+        _check_mapping(spec)
         written, (spec, _, repeats) = spec, live_model.expand(settings, spec)
         added = history_job.compiled(settings, written)
     except surrogate_keys.LinkError as exc:
@@ -1167,6 +1169,7 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
         sql = model_steps.chain_sql(plan["compiled"], spec.build.output or "", only=steps)
         stages = spark_stages(spec, plan["compiled"], steps)
     else:
+        _check_mapping(spec)
         sql = model_sql(spec)
         try:
             model_steps.check_params(spec, sql)
@@ -1681,12 +1684,20 @@ def _start_build(spec: ModelSpec, params: dict[str, Any] | None, business_date: 
             params = model_steps.resolve_params(spec, business_date=business_date)
         if spec.build.mode == "steps":
             return params, ""
+        _check_mapping(spec)
         sql = model_sql(spec)
         model_steps.check_params(spec, sql)
     except model_steps.StepError as exc:
         raise ModelError(str(exc)) from exc
     check_select(model_steps.to_duckdb_params(sql))
     return params, sql
+
+
+def _check_mapping(spec: ModelSpec) -> None:
+    """Stop a visual mapping that cannot build, with words a person can act on (D223)."""
+    problem = mapping_problem(spec.build.mapping) if spec.build.mode == "mapping" and spec.build.mapping else None
+    if problem:
+        raise ModelError(problem)
 
 
 @contextmanager
@@ -1782,6 +1793,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
     `rebuild` (local engine) keeps only the rows this run builds (D192)."""
     duckdb = _duckdb()
     _check_keys(settings, spec)
+    _check_mapping(spec)
     written, (spec, live, repeats) = spec, live_model.expand(settings, spec)
     steps_mode = spec.build.mode == "steps"
     params, sql = _start_build(spec, params, engine.as_of.date() if engine.as_of is not None else None)
@@ -1891,6 +1903,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
     there. Join warnings and step samples are for Verify, and are not worked out here. `rebuild` keeps only the rows
     this run builds (D192)."""
     _check_keys(settings, spec)
+    _check_mapping(spec)
     written, (spec, _, repeats) = spec, live_model.expand(settings, spec)
     params, sql = _start_build(spec, params)
     views, info = _spark_inputs(settings, engine, spec, 0, params, rebuild)
@@ -1923,12 +1936,32 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
             yield {"frame": frame, "rows": rows, "inputs": info, "tests": tests, "steps": steps, "ops": ops}
 
 
+def _filters_on(m: Mapping, known: set[str]) -> list[str]:
+    """The filters of the mapping that read only these inputs. A filter that names no input before a column, or has a
+    query of its own, cannot be placed before the last join, so it is left out."""
+    import sqlglot
+    from sqlglot import exp
+
+    placed = []
+    for text in m.filters:
+        try:
+            tree = sqlglot.parse_one(f"SELECT 1 WHERE ({model_steps.to_duckdb_params(text)})", read="duckdb")
+        except Exception:  # noqa: BLE001 - the build itself reports a filter that cannot be read
+            continue
+        if len(list(tree.find_all(exp.Select))) == 1 and all(c.table in known for c in tree.find_all(exp.Column)):
+            placed.append(f"({text})")
+    return placed
+
+
 def _join_warnings(con, spec: ModelSpec, live: str = "", params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """Rows without a match, and rows that a join multiplies. `live`: the WITH part that gives the live inputs (D211)."""
+    """Rows without a match, and rows that a join multiplies. `live`: the WITH part that gives the live inputs (D211).
+    The "no match" note counts the rows that pass the filters of the mapping, as far as a filter reads only the inputs
+    joined by then: a row that a filter takes out is not in the table, so it is not counted as one with no match (D228)."""
     m = spec.build.mapping
     assert m is not None
     out = []
     frm = f"FROM {m.primary}"
+    known = {m.primary}
 
     def count(sql: str) -> int:
         duck, bound = model_steps.bind(f"{live}\n{sql}", params or {})
@@ -1936,15 +1969,22 @@ def _join_warnings(con, spec: ModelSpec, live: str = "", params: dict[str, Any] 
 
     before = count(f"SELECT count(*) {frm}")
     for j in m.joins:
-        cond = " AND ".join(f"{k.left} = {j.input}.{k.right}" for k in j.on)
-        unmatched = count(f"SELECT count(*) {frm} LEFT JOIN (SELECT *, 1 AS __m FROM {j.input}) AS {j.input} ON {cond} "
-                          f"WHERE {j.input}.__m IS NULL")
+        cond = j.condition()
+        marked = f"{frm} LEFT JOIN (SELECT *, 1 AS __m FROM {j.input}) AS {j.input} ON {cond} WHERE {j.input}.__m IS NULL"
+        unmatched = count(f"SELECT count(*) {marked}")
+        earlier = _filters_on(m, known)
+        known.add(j.input)
+        passing = _filters_on(m, known)
+        shown, of = unmatched, before
+        if unmatched and passing:
+            shown = count(f"SELECT count(*) {marked} AND {' AND '.join(passing)}")
+            of = count(f"SELECT count(*) {frm} WHERE {' AND '.join(earlier)}") if earlier else before
         frm += f" {'LEFT JOIN' if j.how == 'left' else 'JOIN'} {j.input} ON {cond}"
         after = count(f"SELECT count(*) {frm}")
-        if unmatched:
+        if shown:
             what = "kept with empty columns" if j.how == "left" else "dropped"
             out.append({"kind": "unmatched", "input": j.input,
-                        "message": f"{unmatched} of {before} rows find no match in {j.input} ({what})."})
+                        "message": f"{shown} of {of} rows find no match in {j.input} ({what})."})
         expected = before if j.how == "left" else before - unmatched
         if after > expected:
             out.append({"kind": "fan_out", "input": j.input,
@@ -2868,13 +2908,25 @@ def model_data(settings: Settings, domain: str, model: str, limit: int = PREVIEW
 def default_alias(ref: str, taken: set[str]) -> str:
     """Short readable alias: initials of the name's words (gl_journal_line -> gjl), made unique."""
     words = [w for w in ref.split("_") if w]
-    alias = "".join(w[0] for w in words) if len(words) > 1 else ref[:8]
+    alias = "".join(w[0] for w in words) if len(words) > 1 else (words[0] if words else ref)  # one word is not cut (D228)
     if not alias[0].isalpha():
         alias = "t" + alias
     base, n = alias, 2
     while alias in taken or alias in RESERVED:
         alias, n = f"{base}{n}", n + 1
     return alias
+
+
+def rename_input_from_client(build: dict[str, Any], old: str, new: str) -> dict[str, Any]:
+    """Another short name for an input, carried into the SQL or the steps of a model that the page holds (D228)."""
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", new) or new in RESERVED:
+        raise ModelError(f"{new or 'An empty text'} cannot be a short name. Use small letters, numbers and _, start with "
+                         "a letter, and take no word of SQL.")
+    changed, notes = input_rename.in_build(build, old, new)
+    return {"build": changed, "notes": notes, "changed": changed is not build}
+
+
+rename_input = input_rename.rename_input
 
 
 RESERVED = {"as", "at", "by", "do", "if", "in", "is", "of", "on", "or", "to", "all", "and", "any", "asc", "end",

@@ -1621,9 +1621,14 @@ export interface StepPreview {
   suggestions?: { keep: StepKeep; message: string }[];
 }
 
+export type JoinOp = "=" | "<>" | "<" | "<=" | ">" | ">=";
+
+/** One comparison of a join: `left op input.right`, or `value op input.right` with a fixed value (D225). */
 export interface JoinKey {
-  left: string;
+  left?: string | null;
   right: string;
+  op?: JoinOp;
+  value?: string | null;
 }
 
 export interface ModelJoin {
@@ -1632,10 +1637,14 @@ export interface ModelJoin {
   on: JoinKey[];
 }
 
+/** How a target column of a mapping adds up the rows of a group (D223). `own`: its expression holds the total. */
+export type ColumnTotal = "sum" | "count" | "count_distinct" | "min" | "max" | "avg" | "own";
+
 export interface TargetColumn {
   name: string;
   expr: string;
   description?: string | null;
+  total?: ColumnTotal | null;
 }
 
 export interface ModelMapping {
@@ -2813,6 +2822,9 @@ export const api = {
     request<FillProgress>(`/api/domains/${domain}/models/${model}/fill-history`, { method: "DELETE" }),
   sqlParts: (domain: string, spec: Pick<ModelSpec, "inputs" | "build" | "params">, edit?: SqlEdit) =>
     request<SqlParts>(`/api/domains/${domain}/models/sql-parts`, { method: "POST", body: JSON.stringify({ spec, edit: edit ?? null }) }),
+  /** A new short name of an input, put into the SQL or the steps by core (D228). `notes`: what it could not change. `changed`: is the build another one now? */
+  renameModelInput: (domain: string, build: ModelSpec["build"], old: string, next: string) =>
+    request<{ build: ModelSpec["build"]; notes: string[]; changed: boolean }>(`/api/domains/${domain}/models/rename-input`, { method: "POST", body: JSON.stringify({ build, old, new: next }) }),
   changedRows: (domain: string, spec: ModelSpec) =>
     request<ChangedRowsOptions>(`/api/domains/${domain}/models/changed-rows`, { method: "POST", body: JSON.stringify({ spec }) }),
   dayCheckLines: (domain: string, spec: ModelSpec) =>

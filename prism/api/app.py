@@ -343,6 +343,12 @@ class ModelBody(BaseModel):
     keep_versions: bool = False  # saving: confirmed on the page that old versions stay in the table too (D214)
 
 
+class RenameInputBody(BaseModel):
+    build: dict[str, Any]
+    old: str
+    new: str
+
+
 class SqlPartsBody(BaseModel):
     spec: dict[str, Any]
     edit: dict[str, Any] | None = None  # one change to make in the SQL first, see prism.core.sql_view.change
@@ -1747,6 +1753,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def model_sql_parts(domain: str, req: SqlPartsBody) -> dict[str, Any]:
         """The model's SQL as parts for the Visual tab, after one edit if there is one (D197)."""
         return model_call(modelling.sql_parts, settings, domain, req.spec, req.edit)
+
+    @app.post("/api/domains/{domain}/models/rename-input")
+    def model_rename_input(domain: str, req: RenameInputBody) -> dict[str, Any]:
+        """A new short name of an input, put into the SQL or the steps of the model on the page (D228). Saves nothing."""
+        return model_call(modelling.rename_input_from_client, req.build, req.old, req.new)
 
     @app.post("/api/domains/{domain}/models/rewrite-checks")
     def model_rewrite_checks(domain: str, req: ModelBody) -> dict[str, Any]:
