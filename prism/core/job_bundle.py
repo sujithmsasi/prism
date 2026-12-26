@@ -1172,7 +1172,7 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
         bundle.warnings.append(live_job.no_clock_note(spec.object, clock))
     bundle.warnings.extend(speed_notes(spec))
     bundle.warnings.extend(day_check_notes(settings, [spec], [job.get("day_check")], bundle.lumen_version))
-    if not case_proof.required(settings):  # with the setting they are reasons above, and the object is held back (D222)
+    if not case_proof.required(settings):  # with the setting they are reasons above, and the object is held back (D224)
         bundle.warnings.extend(case_proof.notes(settings, [spec], bundle.lumen_version))
     bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
     return bundle
@@ -1633,7 +1633,7 @@ def render_group(settings: Settings, group: Any, group_text: str, members: list[
     if json_members := [m.object for m in members if m.is_json]:
         bundle.warnings.append(f"The Glue job of a run group cannot open JSON files yet: {', '.join(json_members)}. "
                                "Take them out of the group to publish it.")
-    # Any warning holds a run group back, so the shared test cases are named only when the setting asks for proof (D222)
+    # Any warning holds a run group back, so the shared test cases are named only when the setting asks for proof (D224)
     bundle.warnings += [*spec_reasons(settings, members, job["lumen"]["version"]),
                         *(r for m in members for r in format_3_reasons(settings, m, repo, GROUP_ADAPTER)),
                         *case_proof.reasons(settings, members, job["lumen"]["version"])]

@@ -1,4 +1,4 @@
-"""Shared test cases (D221): input files with the rows that must be in each table after each file.
+"""Shared test cases (D223): input files with the rows that must be in each table after each file.
 
 The pack is a folder of plain files (`shared_cases/`), so any runtime can load the same files and compare. PRISM's
 local engine writes the expected rows (`write_pack`), a person reviews the diff, and both engines are checked against

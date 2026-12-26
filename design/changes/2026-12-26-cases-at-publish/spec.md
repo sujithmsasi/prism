@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-26)
 - Status: approved 2026-12-26
-- Decisions: adds D222; relies on D90, D186, D221
+- Decisions: adds D224; relies on D90, D186, D223
 
 ## Design
 - Spec fields: none.
@@ -10,7 +10,7 @@
   in `lumen-release.json`. `lumen_releases.describe` keeps it as `cases` beside the capabilities. A release without
   the block has `cases: null`.
 - Core: `prism/core/case_proof.py`.
-  - `proof(settings, spec, lumen_version)`: the cases whose rules the spec uses too (D221), the ones the release has
+  - `proof(settings, spec, lumen_version)`: the cases whose rules the spec uses too (D223), the ones the release has
     not passed with the digest of this PRISM's pack, and the rules of the spec that none of those cases has.
   - `notes(settings, specs, lumen_version)`: the same as plain sentences. Nothing when all is proven.
   - `required(settings)`: `runtime.require_cases` in `config.yaml`, off unless set.
@@ -47,7 +47,7 @@
 - thin-front-ends: all logic in core; no route or screen changes.
 - plain-language: notes use common words; a rule is shown in plain words (`case_rules.WORDS`), and a test fails when a
   rule of a case or of a seeded object has none.
-- decisions-log: D222.
+- decisions-log: D224.
 
 ## Risks and rollback
 - Every object publish shows one more note until a LUMEN release lists its cases. The note does not stop a publish.

@@ -1730,7 +1730,7 @@ Alternatives: guess one meaning for `IST`. A wrong guess moves a time by hours, 
 Extends: D29 (AI draft), D130 (names from a sample file).
 Revisit if: a source sends local times without a time zone column. Then a column needs a fixed time zone of its own.
 
-## D221. Shared test cases with known answers are the proof that every runtime gives the same rows
+## D223. Shared test cases with known answers are the proof that every runtime gives the same rows
 - **A pack of cases.** `shared_cases/` holds small loads with a known answer: an object spec, the input files in order, and the rows that must be in the datalake and in base after each file. The contract is `prism-shared-cases/v1`. The guide is `docs/shared-cases.md`, and the folder's `README.md` says how another runtime runs the cases.
 - **The local engine writes the answers.** `python -m prism cases write` loads the inputs in `data/synthetic/shared_cases.py` on the local engine and writes the pack. Nobody types an expected row. A change shows as a diff of the pack, and a person reviews it.
 - **Both engines are checked.** `make verify` runs every case on the local engine, and on Spark where it is installed. It also writes the pack again into an empty folder and fails when one byte differs.
@@ -1743,15 +1743,15 @@ Alternatives: check only the shape of the files that pass between the products. 
 Extends: D61, D64, D205, D214, D220.
 Revisit if: one library runs the loads everywhere. The cases then stay as its tests.
 
-## D222. Publish says when the pinned LUMEN release has not passed the shared test cases of an object
+## D224. Publish says when the pinned LUMEN release has not passed the shared test cases of an object
 - **The release lists what it passed.** A LUMEN release file may carry `shared_cases`: the contract `prism-shared-cases/v1`, the PRISM commit the cases came from, and `passed`, the name of each case with its digest. A case is listed only when every engine of the release gives its rows. PRISM keeps the list with the release (D186).
-- **Which cases count for an object.** The ones whose rules the object uses too (`case_rules.rules_of`, D221). A case with a base copy says nothing about an object without base. Each of them must be passed with the digest of this PRISM's pack. A rule of the object that none of them has is named as not covered.
+- **Which cases count for an object.** The ones whose rules the object uses too (`case_rules.rules_of`, D223). A case with a base copy says nothing about an object without base. Each of them must be passed with the digest of this PRISM's pack. A rule of the object that none of them has is named as not covered.
 - **A note by default.** The publish preview says in plain words what is not shown: the release lists nothing, some cases are not passed, or a setting has no case. The object can still be published.
 - **A stop with a setting.** With `runtime.require_cases: true` in `config.yaml` the same sentences are reasons, and the object is held back like anything else the release cannot do (D90). A run group shows them only then, because any note holds a run group back. The setting also holds back an object with a setting that no case covers yet, such as a database extract, and every object when this PRISM has no pack to compare with.
 - Models get no note: there are no shared cases for models yet. The guide is `docs/shared-cases.md`, "At publish".
 Why: a pack of cases is only a proof when the release that a job is pinned to has run it. Without the check a person publishes on trust. No release lists its cases today, so a stop by default would hold back every publish, and a note still tells the person what has not been shown.
 Alternatives: one capability id for "passed the cases". It cannot say which cases, or which version of them, so one failing case would hold back every object or none. Count every case that shares one rule with the object. A fault in base would then hold back objects that have no base.
-Extends: D90, D186, D221.
+Extends: D90, D186, D223.
 Revisit if: a LUMEN release lists its cases. The stop can then become the default.
 
 ## Open

@@ -1,4 +1,4 @@
-"""Publish says when the pinned LUMEN release has not passed the shared test cases an object needs (D222)."""
+"""Publish says when the pinned LUMEN release has not passed the shared test cases an object needs (D224)."""
 
 import json
 

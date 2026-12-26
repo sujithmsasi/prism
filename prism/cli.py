@@ -423,7 +423,7 @@ def cmd_day_check(args, settings: Settings) -> int:
 
 
 def cmd_cases(args, settings: Settings) -> int:
-    """The shared test cases (D221): write the pack again, or run it on an engine. check ends with 1 when a case fails."""
+    """The shared test cases (D223): write the pack again, or run it on an engine. check ends with 1 when a case fails."""
     import tempfile
 
     from prism.core import shared_cases

@@ -203,7 +203,7 @@ def test_preview_explains_when_files_will_not_move_yet(settings, fake):
     warnings = " ".join(domain_publish.preview(settings, DOMAIN, OBJ)["warnings"])
     assert "LUMEN 0.1.0 does not archive" in warnings
     link(settings, {**REPO, "lumen_version": "0.1.1", "archive_uri": ARCHIVE, "glue_version": "5.1"})  # no Glue 6 note (D135)
-    # The one note left is about the shared test cases, which no release lists yet (D222)
+    # The one note left is about the shared test cases, which no release lists yet (D224)
     assert not [w for w in domain_publish.preview(settings, DOMAIN, OBJ)["warnings"] if "shared test cases" not in w]
     notes = job_bundle.archive_notes(DomainRepo(repo="a/b", lumen_version="0.1.1", archive_uri=ARCHIVE,
                                                 deploy="github_actions"), "lambda_pyiceberg")
