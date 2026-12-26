@@ -23,7 +23,7 @@
 - Requests. `request_agent.draft_spec` lists the five skills it listed before (`SPEC_SKILLS`), so the prompt of a
   request's spec does not grow. One line of it changes: the description of `star_schema` no longer says "grain",
   because the page shows it. A request is still built with one skill for each layer (`LAYER_SKILL`).
-- API and CLI. `GET /api/model-skills` returns the new fields. No new route.
+- API and CLI. `GET /api/model-skills` returns the new fields, and the message of a wrong skill file as a 422. No new route.
 - UI. `web/src/pages/SkillPicker.tsx`, used by the "Ask the agent" tab in `ModelDesigner.tsx`:
   - one "Skill" list with the skills of the model's layer, each with its one-line description;
   - under it, the chosen skill: "Use it when", "It needs", "What you get" and "For example";
@@ -43,15 +43,15 @@
 | A5 | test, ui | a model with one table | a skill that needs two tables is chosen | a note says how many tables it needs and how many are chosen |
 | A6 | test, ui | a master model, then a mart model | Build opens | the list has six skills for each, and only skills of that layer |
 | A7 | test | every skill file | the list is read | each has all the fields, a body, a known layer, and text that passes the plain-language check |
-| A8 | test | each skill | SQL written the way the skill says runs on DuckDB and is turned into Spark SQL | the SQL runs, and its key has no blank and no repeat |
+| A8 | test | each new skill | SQL written the way the skill says runs on DuckDB and is turned into Spark SQL text | it runs, its key has no blank and no repeat, and no amount is a double. Rows with blank or repeated values have tests of their own. Nothing runs on Spark |
 | A9 | test, ui | a model drafted with "Reconcile two sources" | its page opens on "Ask the agent" | that skill is chosen |
 | A10 | test | a request | its spec is drafted | the prompt lists the same five skills as before |
-| A11 | test | a skill file with a missing field | the list is read | an error names the file and the field |
+| A11 | test, ui | a skill file with a missing field | the list is read | an error names the file and the field, and the page shows it |
 
 ## Tests to write first
 - A1, A6, A7, A10, A11: `tests/test_model_skills.py`
-- A8: `tests/test_model_skills.py::test_the_sql_of_each_skill_runs`
-- A1 to A6, A9: `web/src/pages/skillPicker.test.tsx`
+- A8: `tests/test_model_skills.py::test_the_sql_of_each_skill_runs`, and the tests under "Rows that the seeded sample does not have"
+- A1 to A6, A9, A11: `web/src/pages/skillPicker.test.tsx`
 
 ## Standards check
 - plain-language: every field a person reads passes `check_text` in a test. The instructions for the model are
@@ -65,8 +65,10 @@
 ## Risks and rollback
 - A new skill can give a weak draft with a real AI model. PRISM runs the SQL before it shows a draft, and a person
   previews and approves it. The golden cases of the AI tests use the three first skills, which do not change.
-- The fingerprint of the model-build prompt changes, because it covers all skill files. The next AI test run says
-  "prompt changed", which is true.
+- The fingerprint of the model-build prompt changes once, because there are more skills. From now on it covers the
+  name, the title and the instructions of each skill, and not the fields that only the page shows.
+- One skill file with a wrong field stops the whole list, also for a request. The files come with PRISM, and a test
+  reads every one.
 - Rollback: revert the merge. A model keeps `agent.skill` as text; with an unknown name the page chooses the first
   skill of the layer.
 
@@ -74,3 +76,5 @@
 - A skill written from the page, or kept for one domain.
 - A request that chooses its skill.
 - Refusing a skill that does not fit the layer in the API.
+- Golden cases for the new skills. The AI tests build each case with the first skill of its layer
+  (`evals.py`, `LAYER_SKILL`), so a case cannot name a skill yet, and each case needs a reference model.
