@@ -1,7 +1,7 @@
 # Test record: 10 of 11 acceptance lines pass, and one passes in part
 
 - Spec: `./spec.md`
-- Commit: 4e73ce9 on `feature/prism-model-skills`. After it, only this record changed
+- Commit: 33afdb7 on `feature/prism-model-skills`, with `feature/prism-demo` merged in. After it, only this record changed
 - Where: Linux, Python 3.13.18, Node v22.24.0, local engine. PySpark and the AI packages were not installed
 - Recorded by: the author of the change, 2026-12-26. A reviewer agent read the diff. Its two blocking findings and
   six smaller ones are fixed, and each has a test. The verifier agent did not run
@@ -12,13 +12,13 @@ the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 ## make verify
 Run as `python scripts/verify.py`, with the Python tests on four workers.
 ```
-PRISM verify summary: commit 4e73ce9, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+PRISM verify summary: commit 33afdb7, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
 ========================================================================
-PASS          python tests                       3286 passed, 249 skipped, 6 warning [397s]
+PASS          python tests                       3286 passed, 249 skipped, 6 warning [417s]
 NOT OBSERVED  skipped python tests               249 skipped: 234 x Spark engine not available: PySpark is not installed; 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
-PASS          AI evals (stand-in AI)             14 golden cases, score 1.00 [4s]
+PASS          AI evals (stand-in AI)             14 golden cases, score 1.00 [3s]
 PASS          web build (type check + bundle)     [16s]
-PASS          web tests                          655 passed [33s]
+PASS          web tests                          668 passed [34s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
@@ -32,7 +32,7 @@ RESULT: PASS (3 not observed)
 
 ## Acceptance lines
 The app ran on a throwaway root with the seeded specs and synthetic data, walked in Chromium as the data engineer.
-Screenshots are kept outside the repo.
+Screenshots are kept outside the repo. The walk was repeated after the merge of `feature/prism-demo`.
 
 | # | Status | Evidence |
 |---|---|---|
