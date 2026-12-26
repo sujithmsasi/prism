@@ -1,6 +1,6 @@
 """Knowledge notes (D221): plain text files, a person approves them, and only approved notes reach the AI."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +33,16 @@ def ids(hits):
     return [h["id"] for h in hits]
 
 
+def today():
+    return datetime.now(UTC).date().isoformat()
+
+
+def notes_file(settings, name):
+    path = settings.warehouse / "_prism" / "knowledge" / "notes" / "payments" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 # Writing and approving ---------------------------------------------------------------------------------------------
 
 def test_a_new_note_is_a_draft_with_an_id_from_its_title(settings):
@@ -46,7 +56,23 @@ def test_a_draft_is_not_found_when_only_approved_notes_are_asked(settings):
     """A2."""
     draft(settings)
     assert knowledge.search(settings, "entry") == []
-    assert ids(knowledge.search(settings, "entry", drafts=True)) == [ROW_ID]
+    assert ids(knowledge.search(settings, "entry", every_state=True)) == [ROW_ID]
+
+
+@pytest.mark.parametrize("status", ["status: draft\n", ""])
+def test_a_file_put_in_the_notes_folder_without_approval_is_never_used(settings, monkeypatch, status):
+    """A2. A file that somebody copied into the folder by hand."""
+    notes_file(settings, "copied_in.md").write_text(
+        f"---\ntitle: Copied in\n{status}source:\n  title: Nobody\n---\nEach entry is a payment.\n", encoding="utf-8")
+    assert knowledge.search(settings, "entry") == []
+    assert knowledge.search(settings, "entry", every_state=True) == []
+    seen = knowledge.overview(settings)
+    assert seen["notes"] == [] and seen["unreadable"] == ["payments/copied_in.md"]
+    with pytest.raises(knowledge.NoNote):
+        knowledge.view(settings, "payments/copied_in")
+    _, results, _ = _ask(settings, monkeypatch, _tool("search_knowledge", query="entry"),
+                         _tool("read_note", id="payments/copied_in"))
+    assert "no approved note" in results[0]["content"] and results[1]["is_error"] is True
 
 
 def test_approving_writes_who_and_when_and_a_day_to_check_again(settings):
@@ -54,8 +80,8 @@ def test_approving_writes_who_and_when_and_a_day_to_check_again(settings):
     note = seen["note"]
     assert seen["draft"] is None and note["status"] == "approved"
     assert (note["approved_by"], note["written_by"]) == ("Asha", "Ravi")
-    assert note["approved_at"][:10] == date.today().isoformat()
-    assert note["check_again_after"] > date.today().isoformat() and note["check_again"] is False
+    assert note["approved_at"][:10] == today()
+    assert note["check_again_after"] > today() and note["check_again"] is False
     hit = knowledge.search(settings, "what is one row of the report")[0]
     assert (hit["id"], hit["title"], hit["source"], hit["hash"]) == (ROW_ID, ROW["title"], SOURCE, note["hash"])
     assert "journal entry" in hit["excerpt"]
@@ -128,7 +154,10 @@ def test_a_retired_note_is_kept_and_not_found(settings):
         knowledge.retire(settings, ROW_ID, " ", "Asha")
     note = knowledge.retire(settings, ROW_ID, "The report changed.", "Asha")["note"]
     assert (note["status"], note["retire_reason"], note["retired_by"]) == ("retired", "The report changed.", "Asha")
-    assert knowledge.search(settings, "entry", drafts=True) == []
+    assert knowledge.search(settings, "entry") == []
+    assert [h["status"] for h in knowledge.search(settings, "entry", every_state=True)] == ["retired"]  # the page alone
+    with pytest.raises(KnowledgeError, match="retired already"):
+        knowledge.retire(settings, ROW_ID, "Again.", "Asha")
     assert knowledge.overview(settings)["counts"] == {"approved": 0, "draft": 0, "retired": 1}
     # It comes back as a draft, and a person approves it again
     knowledge.save_draft(settings, ROW, ROW_ID, "Ravi")
@@ -176,6 +205,52 @@ def test_a_file_that_cannot_be_read_is_shown_and_skipped(settings):
     assert ids(knowledge.search(settings, "entry")) == [ROW_ID]
 
 
+@pytest.mark.parametrize("fields", [
+    "title: Bad day\nstatus: approved\nsource:\n  read_on: 2026-13-45",       # not a day
+    "title: [not closed\nstatus: approved",                                    # not YAML
+    "- a list\n- not fields",
+])
+def test_a_wrong_file_does_not_stop_the_page_or_the_search(settings, fields):
+    approved(settings)
+    notes_file(settings, "wrong.md").write_text(f"---\n{fields}\n---\nAn entry.\n", encoding="utf-8")
+    notes_file(settings, "bytes.md").write_bytes(b"---\ntitle: caf\xe9\nstatus: approved\n---\nAn entry.\n")
+    assert knowledge.overview(settings)["unreadable"] == ["payments/bytes.md", "payments/wrong.md"]
+    assert ids(knowledge.search(settings, "entry")) == [ROW_ID]
+
+
+def test_a_file_written_by_hand_is_read_with_care(settings):
+    """One name in place of a list, a day as the source, and a link that is not https."""
+    notes_file(settings, "by_hand.md").write_text(
+        "---\ntitle: By hand\nstatus: approved\napplies_to:\n  systems: Adyen\n  objects: 5\n  columns: {a: 1}\n"
+        "terms: shared/payout\nsource:\n  title: 2026-12-26\n  link: 'javascript:alert(1)'\n---\nA payout.\n",
+        encoding="utf-8")
+    note = knowledge.view(settings, "payments/by_hand")["note"]
+    assert note["applies_to"] == {"systems": ["adyen"], "objects": ["5"], "columns": []}
+    assert note["terms"] == ["shared/payout"]
+    assert note["source"] == {"title": "2026-12-26", "link": None, "read_on": None}
+    assert ids(knowledge.search(settings, systems=["adyen"])) == ["payments/by_hand"]
+
+
+def test_a_folder_from_a_variable_that_is_not_set_is_refused(tmp_path, settings, monkeypatch):
+    import dataclasses
+    monkeypatch.delenv("PRISM_NOTES_FOLDER", raising=False)
+    there = dataclasses.replace(settings, knowledge={"folder": "${PRISM_NOTES_FOLDER}"})
+    with pytest.raises(KnowledgeError, match="a variable that is not set"):
+        knowledge.overview(there)
+    monkeypatch.setenv("PRISM_NOTES_FOLDER", str(tmp_path / "kept"))
+    assert knowledge.overview(there)["folder"] == {"path": str(tmp_path / "kept"), "kept": True}
+
+
+def test_a_draft_that_changed_after_it_was_read_is_not_approved(settings):
+    read = draft(settings)["draft"]["hash"]
+    knowledge.save_draft(settings, {**ROW, "text": "Each line is one payment."}, ROW_ID, "Ravi")
+    with pytest.raises(KnowledgeError, match="changed after you opened it"):
+        knowledge.approve(settings, ROW_ID, "Asha", seen=read)
+    assert knowledge.view(settings, ROW_ID)["note"] is None
+    now = knowledge.view(settings, ROW_ID)["draft"]["hash"]
+    assert knowledge.approve(settings, ROW_ID, "Asha", seen=now)["note"]["status"] == "approved"
+
+
 def test_a_note_past_its_day_is_marked_check_again(settings):
     approved(settings)
     row = knowledge.overview(settings, today=date(2030, 1, 1))["notes"][0]
@@ -196,11 +271,30 @@ def test_notes_about_the_system_or_column_come_first(settings):
     assert knowledge.search(settings) == [] and knowledge.search(settings, "the and of") == []
 
 
+def test_a_note_about_the_object_comes_before_a_note_with_more_of_the_words(settings):
+    """A12."""
+    approved(settings, text="Read the type of each line.")
+    approved(settings, title="Payout entry of a payout batch", text="A payout entry closes the payout batch. Entry, payout, batch.",
+             applies_to={"systems": [], "objects": [], "columns": []})
+    hits = ids(knowledge.search(settings, "payout entry batch", objects=["adyen_settlement_detail"]))
+    assert hits == [ROW_ID, "payments/payout_entry_of_a_payout_batch"]
+    assert ids(knowledge.search(settings, "payout entry batch"))[0] == "payments/payout_entry_of_a_payout_batch"
+
+
+def test_a_word_fits_a_whole_word_or_one_part_of_a_name(settings):
+    approved(settings, title="Fees are debits", text="A fee row is a debit. The feed has many rows.",
+             applies_to={"systems": [], "objects": [], "columns": ["journal_type"]})
+    found = lambda text: bool(knowledge.search(settings, text))  # noqa: E731
+    assert found("fee") and found("fees") and found("debit") and found("journal") and found("journal_type")
+    assert not found("deb") and not found("jour") and not found("feeding")
+
+
 def test_search_gives_the_best_notes_first_and_not_too_many(settings):
     for n in range(8):
         approved(settings, title=f"Fee row {n}", text="A fee row is a debit." + (" Fee fee." if n == 3 else ""))
     hits = knowledge.search(settings, "fee", limit=5)
     assert len(hits) == 5 and hits[0]["title"] == "Fee row 3"
+    assert len(knowledge.search(settings, "fee", limit=500)) == 8 and knowledge.MAX_HITS == 50
 
 
 # Starter notes -----------------------------------------------------------------------------------------------------
