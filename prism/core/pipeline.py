@@ -193,7 +193,9 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
     # Landing checks: arrived, not loaded before (unless reprocessing), not empty
     previous = None if given else ledger.loaded_before(ledger_table, file_hash)
     if previous and not force:
-        return finish(SKIPPED, skip_message(spec, previous))
+        if copied := engine.match_base(spec, now, engine.datalake_save(spec)) if spec.base.enabled else 0:
+            result.rows["base_caught_up"] = copied
+        return finish(SKIPPED, f"{skip_message(spec, previous)}{caught_up(result)}")
     waits = [] if given else waiting.batches(settings, spec, result.engine)
     here = next((b for b in waits if b["file_hash"] == file_hash), None)
     if staging_only and here:
@@ -269,7 +271,7 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         stopped = _to_datalake(run, typed.rows, now, last_part=last_part, keys_seen=keys_seen)
         if stopped:
             return stopped
-        return finish(SUCCEEDED, "loaded and reconciled") if given else _loaded(run, file_hash)
+        return finish(SUCCEEDED, f"loaded and reconciled{caught_up(result)}") if given else _loaded(run, file_hash)
     except Exception as exc:  # noqa: BLE001 - recorded in the ledger and shown in the UI
         return run.stopped(exc)
 
@@ -282,6 +284,10 @@ def _to_datalake(run: _Run, rows: list[dict[str, Any]], now: datetime, *, last_p
     batch_id = result.batch_id
     # Datalake: SCD2 by standard (new versions for new and changed rows), or append-only
     log(f"Datalake: {spec.datalake.history} into datalake.{spec.table_name}")
+    # A base table that was off gets the rows it missed first (D215). One whole file has every row itself
+    full = spec.load_mode == "full_file" and keys_seen is None
+    before = engine.datalake_save(spec) if spec.base.enabled else None
+    copied = engine.match_base(spec, now, before) if before is not None and not full else 0
     lake = engine.merge_datalake(spec, rows, now)
     log(f"Datalake: {lake.inserted} new, {lake.updated} changed, {lake.skipped} unchanged, {lake.deleted} closed")
     scd2 = spec.datalake.history == "scd2"
@@ -319,10 +325,11 @@ def _to_datalake(run: _Run, rows: list[dict[str, Any]], now: datetime, *, last_p
     if with_base:
         log(f"Base: {spec.base.history} MERGE into base.{spec.table_name}")
         merge = engine.merge_base(spec, rows, now)
-        if spec.load_mode == "full_file" and keys_seen is None:  # keys that it no longer has, also ones an earlier run missed (D214)
-            engine.close_base(spec, now)
         result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
         log(f"Base: {merge.inserted} inserted, {merge.updated} updated, {merge.skipped} skipped")
+        copied += engine.match_base(spec, now, None if lake.others else before, closes=full)
+        if copied:
+            result.rows["base_caught_up"] = copied
         if controls:
             found = controls(spec, "base", batch_id)
             result.checks += found
@@ -364,8 +371,13 @@ def _loaded(run: _Run, file_hash: str) -> RunResult:
     blanks = _resolve_blank_load(run.ledger, spec, result)
     if result.reprocessed_from:
         return run.finish(SUCCEEDED, f"reprocessed with spec version {spec.spec_version} and reconciled "
-                                     f"(first loaded in batch {result.reprocessed_from}){blanks}")
-    return run.finish(SUCCEEDED, f"loaded and reconciled{blanks}")
+                                     f"(first loaded in batch {result.reprocessed_from}){blanks}{caught_up(result)}")
+    return run.finish(SUCCEEDED, f"loaded and reconciled{blanks}{caught_up(result)}")
+
+
+def caught_up(result: RunResult) -> str:
+    n = result.rows.get("base_caught_up")
+    return f". The 1:1 base table also got {n:,} {'row' if n == 1 else 'rows'} that the datalake had already" if n else ""
 
 
 def load_waiting(settings: Settings, spec: ObjectSpec, engine, upto: str | None = None) -> list[RunResult]:
