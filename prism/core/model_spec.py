@@ -106,11 +106,35 @@ class TargetColumn(_Model):
         return _check_snake(v, "column name")
 
 
+def repeated_names(names: list[Any]) -> dict[str, list[int]]:
+    """Each name that is there more than once, with its places (counted from 0). A blank name is not counted."""
+    places: dict[str, list[int]] = {}
+    for i, name in enumerate(names):
+        if isinstance(name, str) and name.strip():
+            places.setdefault(name, []).append(i)
+    return {name: at for name, at in places.items() if len(at) > 1}
+
+
+def listed(numbers: list[int]) -> str:
+    """2 and 4; 2, 4 and 6."""
+    words = [str(n) for n in numbers]
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
 class Mapping(_Model):
     primary: str
     joins: list[Join] = Field(default_factory=list)
     filters: list[str] = Field(default_factory=list)
     columns: list[TargetColumn] = Field(min_length=1)
+
+    @field_validator("columns")
+    @classmethod
+    def _own_names(cls, v: list[TargetColumn]) -> list[TargetColumn]:
+        again = repeated_names([c.name for c in v])
+        if again:  # the message says where, because a model can have many columns (D223)
+            where = ", ".join(f"{name} (columns {listed([i + 1 for i in at])})" for name, at in again.items())
+            raise ValueError(f"Each target column needs its own name. Used more than once: {where}")
+        return v
 
 
 # Multi-step models (D94, D115) -------------------------------------------------------------------
@@ -749,8 +773,6 @@ class ModelSpec(_Quiet):
                         raise ValueError(f"join key {k.left!r} must name an input joined before {j.input!r}")
                 seen.add(j.input)
             names = [c.name for c in m.columns]
-            if len(set(names)) != len(names):
-                raise ValueError("target column names must be unique")
             missing = [k for k in self.key if k not in names and k not in [c.column for c in self.codes]]
             if missing:
                 raise ValueError(f"key columns {missing} are not target columns")

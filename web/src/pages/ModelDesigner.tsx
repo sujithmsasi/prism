@@ -48,6 +48,7 @@ import { ModelDayCheck } from "./ModelDayCheck";
 import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
 import { ModelFlow, SqlVisual } from "./SqlVisual";
+import { ModelFaults, columnFaults, useModelCheck } from "./ModelCheck";
 
 const TAB_OF: Record<ModelSpec["build"]["mode"], string> = { mapping: "visual", sql: "sql", steps: "steps" };
 
@@ -200,15 +201,39 @@ function InputTray({
 
 // Build: visual mapping ----------------------------------------------------------------------------
 
-function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting }: {
+/** Go to a target column: one row, or the first row with a fault (row null). */
+type Jump = { row: number | null };
+
+function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting, faults = {}, jump = null, onJumped }: {
   spec: ModelSpec;
   setSpec: (s: ModelSpec) => void;
   columnsOf: (ref: string) => string[];
   keyOf: (ref: string) => string[];
   onSuggest: () => void;
   suggesting: boolean;
+  /** What core's check says about a column name, by the place of the row (D223). */
+  faults?: Record<number, string>;
+  jump?: Jump | null;
+  onJumped?: () => void;
 }) {
   const m = spec.build.mapping;
+  const rows = useRef<HTMLTableSectionElement>(null);
+  const faulty = Object.keys(faults).map(Number).filter((i) => i < (m?.columns.length ?? 0)).sort((a, b) => a - b);
+  // A model can have many columns, so the row comes into view and the name box gets the cursor.
+  const at = useRef(-1); // the row a person was last in: a click on a button takes the cursor out of the table
+  const goTo = (i: number) => {
+    at.current = i;
+    const box = rows.current?.querySelector<HTMLInputElement>(`tr[data-row="${i}"] input[aria-label="Column name"]`);
+    box?.scrollIntoView?.({ block: "center" });
+    box?.focus({ preventScroll: true });
+  };
+  const goToNext = () => goTo(faulty.find((i) => i > at.current) ?? faulty[0]);
+  useEffect(() => {
+    const row = jump ? (jump.row ?? faulty[0]) : undefined;
+    if (row === undefined) return; // no jump asked, or the check has not answered yet
+    goTo(row);
+    onJumped?.();
+  }, [jump, faulty.join()]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!m) return null;
   const setMapping = (patch: Partial<typeof m>) => setSpec({ ...spec, build: { ...spec.build, mapping: { ...m, ...patch } } });
   const joinable = spec.inputs.filter((i) => i.alias !== m.primary && !m.joins.some((j) => j.input === i.alias));
@@ -301,7 +326,15 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
 
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <div className="text-sm font-medium">Target columns ({m.columns.length})</div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <div className="text-sm font-medium">Target columns ({m.columns.length})</div>
+            {faulty.length > 0 && (
+              <>
+                <span className="text-xs font-medium text-danger">{faulty.length === 1 ? "1 column needs another name" : `${faulty.length} columns need another name`}</span>
+                <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={goToNext}>Show the next one</Button>
+              </>
+            )}
+          </div>
           <Button size="sm" variant="ghost" onClick={() => setMapping({ columns: [...m.columns, { name: "", expr: "" }] })}>
             <Plus /> Column
           </Button>
@@ -310,16 +343,18 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
           <table className="w-full text-sm">
             <thead className="sticky top-0 bg-muted text-xs text-muted-foreground">
               <tr>
+                <th className="px-2 py-1.5 text-left font-medium">No.</th>
                 <th className="px-2 py-1.5 text-left font-medium">Key</th>
                 <th className="px-2 py-1.5 text-left font-medium">Name</th>
                 <th className="px-2 py-1.5 text-left font-medium">Expression</th>
                 <th />
               </tr>
             </thead>
-            <tbody>
+            <tbody ref={rows} onFocus={(e) => { at.current = Number((e.target as HTMLElement).closest<HTMLElement>("tr[data-row]")?.dataset.row ?? -1); }}>
               {m.columns.map((c, i) => (
-                <tr key={i} className="border-t">
-                  <td className="px-2 py-1">
+                <tr key={i} data-row={i} className={cn("border-t align-top", faults[i] && "bg-danger-soft")}>
+                  <td className="px-2 py-2 text-xs tabular-nums text-muted-foreground">{i + 1}</td>
+                  <td className="px-2 py-2">
                     <input
                       type="checkbox"
                       checked={spec.key.includes(c.name)}
@@ -328,7 +363,8 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
                     />
                   </td>
                   <td className="px-2 py-1">
-                    <Input value={c.name} onChange={(e) => setColumn(i, { name: e.target.value })} className="h-7 font-mono text-xs" aria-label="Column name" />
+                    <Input value={c.name} onChange={(e) => setColumn(i, { name: e.target.value })} className="h-7 font-mono text-xs" aria-label="Column name" aria-invalid={faults[i] ? true : undefined} />
+                    {faults[i] && <p className="mt-0.5 text-xs text-danger">{faults[i]}</p>}
                   </td>
                   <td className="px-2 py-1">
                     <Input value={c.expr} onChange={(e) => setColumn(i, { expr: e.target.value })} className="h-7 font-mono text-xs" aria-label="Column expression" />
@@ -712,6 +748,15 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const busy = rewrites.ask.isPending; // the agent rewrites checks: nothing may change the model until it is done
   const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const [testValues, setTestValues] = useState<Record<string, string>>({});
+  // Build shows what stops the model while a person works on it, and a failed Verify can point at the row (D223).
+  const checking = !!spec && hasBuild(spec) && (step === 2 || (step === 3 && !!preview && !preview.ok && preview.errors.length > 0));
+  const check = useModelCheck(domain, checking ? forPreview(spec) : null);
+  const faults = useMemo(() => columnFaults(check?.errors ?? []), [check]);
+  const [jump, setJump] = useState<Jump | null>(null);
+  const faultList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (jump && jump.row === null && check && !Object.keys(faults).length) setJump(null); // no row to go to after all
+  }, [check]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const said = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -881,6 +926,13 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const targets = (dirty ? preview?.target_columns : undefined) ?? (spec.columns?.length ? spec.columns : undefined)
     ?? preview?.target_columns ?? detail.data?.target_columns ?? [];
   const current = WIZARD_STEPS[step];
+  /** Open the Visual tab on a target column: one row, or the first row with a fault. False when no row has a fault. */
+  const showFault = (row: number | null): boolean => {
+    if (spec.build.mode !== "mapping" || (row === null && !Object.keys(faults).length && check)) return false;
+    setTab("visual");
+    setJump({ row });
+    return true;
+  };
 
   return (
     <div className="space-y-5">
@@ -1027,18 +1079,26 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             </Callout>
           )}
           <Tabs value={tab} onValueChange={setTab}>
-            <TabsList>
-              <TabsTrigger value="agent"><Sparkles /> Ask the agent</TabsTrigger>
-              <span className="px-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground" aria-hidden>Review as</span>
-              <TabsTrigger value="visual"><Workflow /> Visual</TabsTrigger>
-              <TabsTrigger value="sql"><Code2 /> SQL</TabsTrigger>
-              <TabsTrigger value="steps"><ListOrdered /> Steps</TabsTrigger>
-            </TabsList>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <TabsList>
+                <TabsTrigger value="agent"><Sparkles /> Ask the agent</TabsTrigger>
+                <span className="px-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground" aria-hidden>Review as</span>
+                <TabsTrigger value="visual"><Workflow /> Visual</TabsTrigger>
+                <TabsTrigger value="sql"><Code2 /> SQL</TabsTrigger>
+                <TabsTrigger value="steps"><ListOrdered /> Steps</TabsTrigger>
+              </TabsList>
+              {check && !check.ok && check.errors.length > 0 && (
+                <Button size="sm" variant="outline" className="border-danger/40 text-danger" onClick={() => (showFault(null) ? undefined : faultList.current?.scrollIntoView?.({ block: "center" }))}>
+                  <XCircle /> Show what stops the build ({check.errors.length})
+                </Button>
+              )}
+            </div>
             <TabsContent value="visual" className="pt-4">
               {spec.build.mode === "mapping" ? (
                 <div className="space-y-5">
                   <ModelFlow domain={domain} spec={spec} />
-                  <VisualBuilder spec={spec} setSpec={setSpec} columnsOf={columnsOf} keyOf={(ref) => pickOf(ref)?.key ?? []} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending} />
+                  <VisualBuilder spec={spec} setSpec={setSpec} columnsOf={columnsOf} keyOf={(ref) => pickOf(ref)?.key ?? []} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending}
+                    faults={faults} jump={jump} onJumped={() => setJump(null)} />
                 </div>
               ) : (
                 <SqlVisual domain={domain} spec={spec} latest={() => latest.current ?? spec} setSpec={setSpec} onEdit={(edit) => { edits.current = edit; }}
@@ -1065,6 +1125,9 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               />
             </TabsContent>
           </Tabs>
+          <div ref={faultList} className="scroll-mt-20">
+            <ModelFaults check={check} names={spec.build.mapping?.columns.map((c) => c.name) ?? []} onShow={showFault} />
+          </div>
           <ErrorState error={suggest.error} />
           {(spec.build.mode === "steps" || (spec.params?.length ?? 0) > 0) && (
             <div className="border-t pt-4"><ParamsEditor spec={spec} setSpec={setSpec} testValues={testValues} setTestValues={setTestValues} /></div>
@@ -1113,7 +1176,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
           {!preview?.ok && undoBox}
           <ErrorState error={runPreview.error} />
           {runPreview.isPending && !preview && <p className="text-sm text-muted-foreground">Running the model on the test data…</p>}
-          {preview && !preview.ok && <PreviewError preview={preview} />}
+          {preview && !preview.ok && <PreviewError preview={preview} onBuild={() => { setStep(2); showFault(null); }} />}
           {preview?.ok && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -1324,9 +1387,11 @@ function EngineSelect({
   );
 }
 
-function PreviewError({ preview }: { preview: ModelPreview }) {
+function PreviewError({ preview, onBuild }: { preview: ModelPreview; onBuild: () => void }) {
+  // What the model itself says wrong is corrected in Build, which marks the place (D223).
+  const action = preview.errors.length > 0 && <Button size="sm" variant="outline" onClick={onBuild}><ArrowLeft /> Show in Build</Button>;
   return (
-    <Callout tone="bad" icon={<XCircle />} title="The model does not build">
+    <Callout tone="bad" icon={<XCircle />} title="The model does not build" action={action || undefined}>
       {preview.error}
       {preview.errors.length > 0 && (
         <ul className="mt-1 list-disc pl-4">{preview.errors.map((e) => <li key={e.path + e.message}><Mono>{e.path}</Mono>: {e.message}</li>)}</ul>

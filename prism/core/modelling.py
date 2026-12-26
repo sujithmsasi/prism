@@ -41,8 +41,10 @@ from prism.core.model_spec import (
     OutputColumn,
     compile_mapping,
     format_sql,
+    listed,
     model_sql,
     reads_live,
+    repeated_names,
 )
 from prism.core.row_hash import MODEL_COLUMNS, key_hash, record_hash, repeated_keys
 from prism.core.run_log import log
@@ -2258,6 +2260,41 @@ def _preview(settings: Settings, domain: str, data: dict[str, Any], limit: int, 
             "rows": _rows(out.slice(0, limit)), "row_count": out.num_rows,
             "warnings": built["warnings"], "tests": built["tests"], "yaml": dump_model(spec), "engine": name,
             "engine_sql": built["engine_sql"], "steps": built["steps"], "params": built["params"]}
+
+
+COLUMNS_PATH = "build.mapping.columns"
+
+
+def _repeated_rows(data: dict[str, Any]) -> list[dict[str, str]]:
+    """One line for each target column whose name another column has too, with the numbers of the others."""
+    build = data.get("build") if isinstance(data.get("build"), dict) else {}
+    mapping = build.get("mapping") if isinstance(build.get("mapping"), dict) else {}
+    columns = mapping.get("columns") if isinstance(mapping.get("columns"), list) else []
+    if build.get("mode") != "mapping":
+        return []
+    names = [c.get("name") if isinstance(c, dict) else None for c in columns]
+    lines: dict[int, str] = {}
+    for at in repeated_names(names).values():
+        for i in at:
+            others = [j + 1 for j in at if j != i]
+            start = f"Columns {listed(others)} have" if len(others) > 1 else f"Column {others[0]} has"
+            lines[i] = f"{start} the same name. Give each column its own name."
+    return [{"path": f"{COLUMNS_PATH}.{i}.name", "message": lines[i]} for i in sorted(lines)]
+
+
+def check(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
+    """What is wrong with a model as it stands, by field path. Nothing is built, so it is quick enough to run
+    while a person types (D223). A repeated column name gives one line for each row that has it."""
+    catalog.load_domain(settings, domain)
+    try:
+        ModelSpec.model_validate({**data, "domain": domain})
+        errors = []
+    except ValidationError as exc:
+        errors = validation_errors(exc)
+    rows = _repeated_rows(data)
+    if rows:  # the rows say more than the one line for the whole list
+        errors = rows + [e for e in errors if e["path"] != COLUMNS_PATH]
+    return {"ok": not errors, "errors": errors}
 
 
 @contextmanager
