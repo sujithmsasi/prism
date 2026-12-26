@@ -42,7 +42,7 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, keepsHistory, type CheckChange, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, toSql, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
+import { BUILD_NAME, addInput, aliasProblem, bringBack, compileMapping, emptySpec, hasBuild, keepsHistory, type CheckChange, leftColumns, nextPair, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, setPrimary, toSql, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
 import { ModelDayCheck } from "./ModelDayCheck";
 import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
@@ -124,6 +124,30 @@ function InputPicker({ picks, spec, onAdd }: { picks: PickableInput[]; spec: Mod
   );
 }
 
+/** The short name of an input. It is saved when the person leaves the box, so half a name never reaches the model, and
+ *  a name PRISM refuses stays in the box with the reason (D221). */
+function AliasInput({ value, label, problem, onCommit }: { value: string; label: string; problem: (alias: string) => string | null; onCommit: (alias: string) => void }) {
+  const [text, setText] = useState(value);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setText(value);
+    setError(null);
+  }, [value]);
+  const save = () => {
+    const alias = text.trim();
+    const why = alias === value ? null : problem(alias);
+    setError(why);
+    if (!why && alias !== value) onCommit(alias);
+  };
+  return (
+    <>
+      <Input value={text} onChange={(e) => setText(e.target.value)} onBlur={save} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+        className="h-7 w-24 font-mono text-xs" aria-label={label} aria-invalid={!!error} />
+      {error && <span className="text-danger" role="alert">{error}</span>}
+    </>
+  );
+}
+
 function InputTray({
   spec,
   pickOf,
@@ -160,8 +184,8 @@ function InputTray({
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <label className="flex items-center gap-1.5">
-                alias
-                <Input value={inp.alias} onChange={(e) => onAlias(i, e.target.value)} className="h-7 w-24 font-mono text-xs" aria-label={`Alias of ${inp.ref}`} />
+                short name
+                <AliasInput value={inp.alias} label={`Alias of ${inp.ref}`} problem={(alias) => aliasProblem(spec, i, alias)} onCommit={(alias) => onAlias(i, alias)} />
               </label>
               <ReadChoice spec={spec} index={i} setSpec={setSpec} hasVersions={pick?.keeps_history} />
               <span>{pick?.columns.length ?? "?"} columns</span>
@@ -180,13 +204,14 @@ function InputTray({
 /** Go to a target column: one row, or the first row with a fault (row null). */
 type Jump = { row: number | null };
 
-function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting, faults = {}, jump = null, onJumped }: {
+function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting, faults = {}, jump = null, onJumped }: {
   spec: ModelSpec;
   setSpec: (s: ModelSpec) => void;
   columnsOf: (ref: string) => string[];
+  keyOf: (ref: string) => string[];
   onSuggest: () => void;
   suggesting: boolean;
-  /** What core's check says about a column name, by the place of the row (D221). */
+  /** What core's check says about a column name, by the place of the row (D223). */
   faults?: Record<number, string>;
   jump?: Jump | null;
   onJumped?: () => void;
@@ -219,7 +244,7 @@ function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting, faults
       <div className="flex flex-wrap items-end gap-3">
         <div>
           <Label>Primary input (one output row per row of this input)</Label>
-          <NativeSelect value={m.primary} onChange={(e) => setMapping({ primary: e.target.value })} aria-label="Primary input" className="mt-1 w-56">
+          <NativeSelect value={m.primary} onChange={(e) => setSpec(setPrimary(spec, e.target.value, columnsOf, keyOf))} aria-label="Primary input" className="mt-1 w-56">
             {spec.inputs.map((i) => (
               <option key={i.alias} value={i.alias}>{i.alias} ({i.ref})</option>
             ))}
@@ -239,7 +264,7 @@ function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting, faults
           return (
             <div key={j.input} className="rounded-lg border p-3">
               <div className="flex flex-wrap items-center gap-2 text-sm">
-                <NativeSelect value={j.how} onChange={(e) => setJoin({ how: e.target.value as "left" | "inner" })} className="h-8 w-32" aria-label={`Join type for ${j.input}`}>
+                <NativeSelect value={j.how} onChange={(e) => setJoin({ how: e.target.value as "left" | "inner" })} className="h-8 w-96 max-w-full" aria-label={`Join type for ${j.input}`}>
                   <option value="left">Keep all rows, even with no match (left join)</option>
                   <option value="inner">Keep only matching rows (inner join)</option>
                 </NativeSelect>
@@ -266,7 +291,7 @@ function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting, faults
                   )}
                 </div>
               ))}
-              <Button size="sm" variant="ghost" className="mt-1" onClick={() => setJoin({ on: [...j.on, { left: lefts[0] ?? "", right: columnsOf(ref)[0] ?? "" }] })}>
+              <Button size="sm" variant="ghost" className="mt-1" onClick={() => setJoin({ on: [...j.on, nextPair(spec, j.input, j.on, columnsOf, keyOf)] })}>
                 <Plus /> Key pair
               </Button>
             </div>
@@ -277,9 +302,7 @@ function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting, faults
             value=""
             onChange={(e) => {
               const alias = e.target.value;
-              const ref = spec.inputs.find((i) => i.alias === alias)?.ref ?? "";
-              const lefts = leftColumns(spec, "", columnsOf);
-              setMapping({ joins: [...m.joins, { input: alias, how: "left", on: [{ left: lefts[0] ?? "", right: columnsOf(ref)[0] ?? "" }] }] });
+              setMapping({ joins: [...m.joins, { input: alias, how: "left", on: [nextPair(spec, alias, [], columnsOf, keyOf)] }] });
             }}
             className="h-8 w-64"
             aria-label="Add a join"
@@ -295,7 +318,7 @@ function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting, faults
         <Textarea
           value={m.filters.join("\n")}
           onChange={(e) => setMapping({ filters: e.target.value.split("\n").filter((l) => l.trim()) })}
-          placeholder="sd.journal_type <> 'Fee'"
+          placeholder={`${leftColumns(spec, m.joins[0]?.input ?? "", columnsOf)[0] ?? "input.column"} <> 'value'`}
           className="mt-1 font-mono text-xs"
           aria-label="Filters"
         />
@@ -725,7 +748,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const busy = rewrites.ask.isPending; // the agent rewrites checks: nothing may change the model until it is done
   const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const [testValues, setTestValues] = useState<Record<string, string>>({});
-  // Build shows what stops the model while a person works on it, and a failed Verify can point at the row (D221).
+  // Build shows what stops the model while a person works on it, and a failed Verify can point at the row (D223).
   const checking = !!spec && hasBuild(spec) && (step === 2 || (step === 3 && !!preview && !preview.ok && preview.errors.length > 0));
   const check = useModelCheck(domain, checking ? forPreview(spec) : null);
   const faults = useMemo(() => columnFaults(check?.errors ?? []), [check]);
@@ -1014,8 +1037,13 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       {current.id === "inputs" && (
         <Step n={2} title="Inputs" description="Catalog objects from any source system, or other models. The output has one row per row of the first input.">
           <div className="grid gap-5 lg:grid-cols-2">
-            <div className="space-y-2">
-              <div className="text-sm font-medium">Selected ({spec.inputs.length})</div>
+            {/* The list to pick from is on the left and what is picked on the right (D222). */}
+            <div className="space-y-2" role="group" aria-labelledby="inputs-catalog">
+              <div id="inputs-catalog" className="text-sm font-medium">Catalog</div>
+              <InputPicker picks={picks} spec={spec} onAdd={(p) => setSpec(addInput(spec, p))} />
+            </div>
+            <div className="space-y-2" role="group" aria-labelledby="inputs-selected">
+              <div id="inputs-selected" className="text-sm font-medium">Selected ({spec.inputs.length})</div>
               <InputTray
                 spec={spec}
                 pickOf={pickOf}
@@ -1024,10 +1052,6 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 onAlias={(i, alias) => setSpec(renameInput(spec, i, alias))}
                 setSpec={setSpec}
               />
-            </div>
-            <div className="space-y-2">
-              <div className="text-sm font-medium">Catalog</div>
-              <InputPicker picks={picks} spec={spec} onAdd={(p) => setSpec(addInput(spec, p))} />
             </div>
           </div>
         </Step>
@@ -1073,7 +1097,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               {spec.build.mode === "mapping" ? (
                 <div className="space-y-5">
                   <ModelFlow domain={domain} spec={spec} />
-                  <VisualBuilder spec={spec} setSpec={setSpec} columnsOf={columnsOf} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending}
+                  <VisualBuilder spec={spec} setSpec={setSpec} columnsOf={columnsOf} keyOf={(ref) => pickOf(ref)?.key ?? []} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending}
                     faults={faults} jump={jump} onJumped={() => setJump(null)} />
                 </div>
               ) : (
@@ -1364,7 +1388,7 @@ function EngineSelect({
 }
 
 function PreviewError({ preview, onBuild }: { preview: ModelPreview; onBuild: () => void }) {
-  // What the model itself says wrong is corrected in Build, which marks the place (D221).
+  // What the model itself says wrong is corrected in Build, which marks the place (D223).
   const action = preview.errors.length > 0 && <Button size="sm" variant="outline" onClick={onBuild}><ArrowLeft /> Show in Build</Button>;
   return (
     <Callout tone="bad" icon={<XCircle />} title="The model does not build" action={action || undefined}>

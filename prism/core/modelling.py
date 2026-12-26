@@ -2284,7 +2284,7 @@ def _repeated_rows(data: dict[str, Any]) -> list[dict[str, str]]:
 
 def check(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
     """What is wrong with a model as it stands, by field path. Nothing is built, so it is quick enough to run
-    while a person types (D221). A repeated column name gives one line for each row that has it."""
+    while a person types (D223). A repeated column name gives one line for each row that has it."""
     catalog.load_domain(settings, domain)
     try:
         ModelSpec.model_validate({**data, "domain": domain})

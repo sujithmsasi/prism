@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-26)
 - Status: draft; reviewed with the pull request
-- Decisions: adds D221; builds on D10 and D50
+- Decisions: adds D223; builds on D10 and D50
 
 ## Design
 - Spec fields: none. A spec that loaded before loads now.
@@ -39,7 +39,7 @@
 ## Standards check
 - thin-front-ends (D10): core finds the rows. The page reads the paths in the answer.
 - plain-language: "Column 40 has the same name. Give each column its own name."
-- decisions-log: D221.
+- decisions-log: D223.
 
 ## Risks and rollback
 - One small call after each pause in typing. It validates only, and an answer is kept for a minute.

@@ -208,7 +208,7 @@ function StepForm({ spec, index, step, onChange }: { spec: ModelSpec; index: num
             return (
               <div key={ji} className="space-y-2 rounded-lg border p-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <NativeSelect value={j.how} onChange={(e) => setJoin({ how: e.target.value as "left" | "inner" })} className="h-8 w-32" aria-label="Join type">
+                  <NativeSelect value={j.how} onChange={(e) => setJoin({ how: e.target.value as "left" | "inner" })} className="h-8 w-96 max-w-full" aria-label="Join type">
                     <option value="left">Keep all rows, even with no match (left join)</option>
                     <option value="inner">Keep only matching rows (inner join)</option>
                   </NativeSelect>

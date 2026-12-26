@@ -172,7 +172,7 @@ Core (`prism/core/`):
   `sql_text` (where each piece is in the text, and changes made right there; a wrong place would change other SQL, so change
   it only with `tests/test_sql_view.py`),
   `modelling.sql_parts`, and the kept earlier build (`earlier.yaml`). Web: `SqlVisual.tsx`, `SqlFlow.tsx` (the diagram).
-- Faults shown in Build (D221): `modelling.check` (validates a model and builds nothing; a repeated column name gives one
+- Faults shown in Build (D223): `modelling.check` (validates a model and builds nothing; a repeated column name gives one
   error for each row), `model_spec.repeated_names`. Web: `ModelCheck.tsx`, and the marked rows in `ModelDesigner.tsx`.
   Tests: `tests/test_model_check.py`.
 - Glossary (D195): `glossary` (rules of each column, inherited through `lineage`, and the terms; one JSON file for each

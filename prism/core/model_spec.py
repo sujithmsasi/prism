@@ -131,7 +131,7 @@ class Mapping(_Model):
     @classmethod
     def _own_names(cls, v: list[TargetColumn]) -> list[TargetColumn]:
         again = repeated_names([c.name for c in v])
-        if again:  # the message says where, because a model can have many columns (D221)
+        if again:  # the message says where, because a model can have many columns (D223)
             where = ", ".join(f"{name} (columns {listed([i + 1 for i in at])})" for name, at in again.items())
             raise ValueError(f"Each target column needs its own name. Used more than once: {where}")
         return v

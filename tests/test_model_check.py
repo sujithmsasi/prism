@@ -1,4 +1,4 @@
-"""The quick check of a model while it is built: what is wrong, and on which row, with nothing run (D221)."""
+"""The quick check of a model while it is built: what is wrong, and on which row, with nothing run (D223)."""
 
 import pytest
 from fastapi.testclient import TestClient

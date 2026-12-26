@@ -1730,7 +1730,24 @@ Alternatives: guess one meaning for `IST`. A wrong guess moves a time by hours, 
 Extends: D29 (AI draft), D130 (names from a sample file).
 Revisit if: a source sends local times without a time zone column. Then a column needs a fixed time zone of its own.
 
-## D221. Build says what stops a model, and marks the row that has it
+## D221. The visual mapping stays right when an input gets another short name or another input becomes primary
+- **Another short name for an input.** The name goes into the joins, the filters and the column expressions of the visual mapping, and into the worked examples (`modelEdit.renameInput`). It is saved when the person leaves the box, so half a typed name never reaches the model. A name that another input has, a word of SQL, or text that is not a name stays in the box with the reason (`aliasProblem`). The words of SQL are the list core has for the names it makes itself. A model written in SQL or in steps keeps its text, and the name is changed there by hand.
+- **Another primary input.** The join that brought the new one in is turned round: `a.x = b.y` with `b` joined becomes `b.y = a.x` with `a` joined. When the new one was joined through other inputs, each join on the way back is turned round too. The other joins stay. When the new one had no join, the old primary input is joined to it by the columns with the same name (`setPrimary`). With no shared name the join starts on the first columns, and the person sets it right.
+- **A join added by hand** starts on the columns with the same name on both sides, the key of the joined input first. One more key pair takes the next such column. With no shared name it starts on the first columns, as before (`nextPair`).
+- The join type box shows its full text on the Visual tab and in a join step. The hint in the Filters box uses a column of the model's own primary input.
+Why: a model with three inputs was built on the Visual tab, saved and run. Two edits a person is likely to try next broke it. A new short name left the old one in every join and column, so the model no longer built. A new primary input left its own join in place, and the message was "input is joined twice". A join added by hand started on `transaction_id = pan_id`, which is never right.
+Alternatives: change the name on each key press. A half typed name that another input has would mix the two for good. Refuse a new primary input while there are joins. The person would have to remove every join and make it again.
+Extends: D50 (visual mapping), D197 (the Visual tab reads SQL).
+Revisit if: the visual mapping gets join conditions that are not `column = column`. Turning a join round then needs a rule for them.
+
+## D222. On the Inputs step of a model, the list to pick from is on the left and the picked inputs on the right
+- The Catalog list (search and Add) is the left half. The Selected list (alias, what to read, Remove) is the right half.
+- On a narrow window the two stack in the same order: the list first, the picked inputs below it.
+- Each half is a named group ("Catalog", "Selected (n)"), so a screen reader says which list it is in.
+Why: a person reads from left to right, so the place to choose from comes first and the result after it. This is the order of a transfer list in the common design systems, and of a shop page with its cart on the right. With the picked inputs on the left, the page opened on an empty box and the first thing to press was at the far side.
+Revisit if: PRISM is shown in a right-to-left language; then the halves swap with the reading direction.
+
+## D223. Build says what stops a model, and marks the row that has it
 - **A check that builds nothing.** `modelling.check` validates a model and gives the errors by field path (`POST /api/domains/{domain}/models/check`). The Build step asks for it a moment after the last change. Verify still runs the model, as before.
 - **A repeated column name names its rows.** The check gives one error for each target column that shares its name, with the number of the other column. The message of the spec itself names the repeated names and their column numbers too, so Verify, Save and the agent say the same.
 - **The page shows the place.** The target columns table has row numbers. A row with a fault is red, with the message under the name. "Show the next one" goes from one such row to the next. A list under the tabs has every fault, in any tab, and "Show in Build" on a failed Verify goes to the first row.
