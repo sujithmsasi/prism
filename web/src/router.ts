@@ -15,6 +15,7 @@ export type Route =
   | { page: "activity"; kind: string | null }
   | { page: "logs"; level: string | null; request: string | null; q: string | null }
   | { page: "ai-use"; feature: string | null; request: string | null }
+  | { page: "knowledge"; note: string | null; fresh: boolean }
   | { page: "models"; domain: string; layer: string | null }
   | { page: "model"; domain: string; model: string; layer: string | null; prompt: string | null }
   | { page: "model-import"; domain: string }
@@ -56,6 +57,7 @@ export function parseRoute(hash: string): Route {
     return { page: "logs", level: params.get("level"), request: params.get("request"), q: params.get("q") };
   }
   if (parts[0] === "ai-use") return { page: "ai-use", feature: params.get("feature"), request: params.get("request") };
+  if (parts[0] === "knowledge") return { page: "knowledge", note: params.get("note"), fresh: parts[1] === "new" };
   if (parts[0] === "settings") return { page: "settings", section: parts[1] ?? "llm" };
   if (parts[0] === "domains" && parts[1] && parts[2] === "sources" && parts[3]) {
     return { page: "system", domain: parts[1], system: parts[3], tab: parts[4] ?? "objects", query: params };
@@ -118,6 +120,9 @@ export const href = {
   tour: () => "#/tour",
   newDomain: () => "#/new-domain",
   activity: (kind?: string) => `#/activity${kind ? `?kind=${kind}` : ""}`,
+  /** The knowledge notes (D225): the list, one note, or the form for a new one. */
+  knowledge: (note?: string | null) => `#/knowledge${note ? `?${new URLSearchParams({ note })}` : ""}`,
+  newNote: () => "#/knowledge/new",
   logs: (params?: { level?: string | null; request?: string | null; q?: string | null }) => {
     const q = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v) as [string, string][]).toString();
     return `#/logs${q ? `?${q}` : ""}`;

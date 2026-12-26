@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200); live marts 2026-12-24 (D211); history in models 2026-12-24 (D214); code lists 2026-12-25 (D218); history in AWS 2026-12-25 (D219). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200); live marts 2026-12-24 (D211); history in models 2026-12-24 (D214); code lists 2026-12-25 (D218); history in AWS 2026-12-25 (D219); time zones in files 2026-12-25 (D220), read at `312bfa8` on 2026-12-26; knowledge notes 2026-12-26 (D225). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -14,7 +14,7 @@ runs the jobs in AWS and IRIS gates releases; both are separate repositories.
 | `prism/engine/` | Engines behind one interface: local PyIceberg, Spark |
 | `prism/connectors/` | `file_csv` (land, read, hash, schema change), `file_json` (split a large JSON file, D178), `jdbc` (drivers, vendors, extract) and `salesforce` (OAuth sign-in, REST metadata, REST and Bulk API 2.0 queries, demo org) |
 | `prism/api/app.py` | FastAPI routes (thin, ~1,100 lines); serves `web/dist` |
-| `prism/cli.py` | `python -m prism ...`: validate, fmt, schema, generate, land, run, json-split, json-sample, show, demo, engines, runs, lineage, glossary, serve |
+| `prism/cli.py` | `python -m prism ...`: validate, fmt, schema, generate, land, run, json-split, json-sample, show, demo, engines, runs, lineage, glossary, knowledge, serve |
 | `prism/mcp/`, `prism/agents/onboard/` | Placeholders for the MCP server and agent; empty today |
 | `web/src/` | React app: `pages/` (one file per screen), `editor/` (spec editor), `assistant/`, `components/`, `tour/` (the guided tour, D200), `api.ts` |
 | `specs/finance_accounting/` | `_domain.yaml`, objects per system (`adyen`, `aps`, `bank_gateway`, `customer_mdm`, `fin`, `treasury`), `models/` |
@@ -105,6 +105,7 @@ Core (`prism/core/`):
 - Domains and systems: `domains`, `domain_store`, `local_systems`, `system_methods`, `system_renames` (one-time
   local migration, D57), `local_overrides`.
 - Onboarding: `onboard`, `source_types`, `ai_draft`, `llm`, `jdbc_source`, `salesforce_source`.
+  A time column of a file is linked to its time zone column in the draft (`onboard.link_time_zones`, zone codes in `types.ZONE_CODES`, D220).
 - JSON files (D178): `json_path` (paths such as `$.a.b`), `json_source` (split, load part by part, carry on after a stop),
   `json_first_load` (into empty tables: parts prepared at the same time, one save per table), `json_onboard` (profile a sample, find lists and kinds, rule-based draft).
 - Salesforce AppFlow (D112): `appflow` (flow names and landing layout, job config section, the flows in
@@ -175,6 +176,10 @@ Core (`prism/core/`):
 - Glossary (D195): `glossary` (rules of each column, inherited through `lineage`, and the terms; one JSON file for each
   domain), `term_names` (naming rules), `glossary_agent` (drafts, no table values), `glossary_sheet` and `xlsx` (the Excel
   sheet). Web: `GlossaryPage.tsx`, `TermForm.tsx`. The rules people follow are in `skills/business-glossary`.
+- Knowledge notes (D225): `knowledge` (one text file for each note, draft, approved and retired, the search, the starter
+  notes in `knowledge_starter/`). Only approved notes reach the AI: the assistant tools `search_knowledge` and `read_note`.
+  Web: `KnowledgePage.tsx`. Risky: a new reader for the AI must use `knowledge.search`, which leaves drafts out.
+  Tests: `tests/test_knowledge.py`.
 - Workflows (D117): `workflow_spec`, `workflows`, `conditions`.
 - Requests (D134, D136, D143): `change_requests`, `request_agent` (with `request_templates/`), `request_delivery`, `request_fixes` (Fix with agent on failed Verify lines), `work_items`, `object_card` (check a name in a request, D160).
 - Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`, `lumen_releases` (which LUMEN releases exist, D186),
@@ -229,7 +234,8 @@ connection JSON), `rest_api/client` (calls with rate limit and token renewal), `
 - **Writes outside the warehouse.** `github_client`/`domain_publish` write to real repositories with a token;
   `settings_store` writes keys into `.env`; `secret_store` makes a key file in the user's settings folder (tests
   point `PRISM_SECRET_KEY_FILE` at `tmp_path` in `conftest.py`; a lost key means signing in again); `local_overrides`, `system_renames` and rename/delete in `catalog`
-  move local data. Test with `tmp_path` and fakes only.
+  move local data. `knowledge` writes approved notes to the folder named by `knowledge.folder`, which can be outside
+  the warehouse; keep that folder outside this repository. Test with `tmp_path` and fakes only.
 - **Asset locks (D171).** A new function that changes an asset must call `asset_locks.guard`, and a new public
   request action must be added to the wrapped list at the end of `change_requests`, or it skips the lock.
 - **Safety guards.** `query` (must stay one read-only SELECT), `rules` (expression language, no eval), `app_log`

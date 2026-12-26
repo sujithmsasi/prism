@@ -36,7 +36,7 @@ build-backend = "setuptools.build_meta"
 include = ["prism*"]
 
 [tool.setuptools.package-data]
-"prism.core" = ["model_skills/*.md", "request_templates/*.md", "domain_repo_files/*.py", "lumen_releases.json"]
+"prism.core" = ["model_skills/*.md", "knowledge_starter/*/*.md", "request_templates/*.md", "domain_repo_files/*.py", "lumen_releases.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

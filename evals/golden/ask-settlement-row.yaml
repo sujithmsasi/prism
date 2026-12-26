@@ -1,0 +1,24 @@
+id: ask-settlement-row
+feature: assistant
+title: Ask PRISM answers from an approved knowledge note and names it
+input:
+  question: In the Adyen settlement details report, is one row one payment? Can I count the rows to count payments?
+  context: {page: object, domain: finance_accounting, object: adyen_settlement_detail}
+  # starter notes that the case approves first (D225); the workspace of an eval starts with no notes
+  approved_notes: [payments/one_row_is_one_entry_not_one_payment, payments/the_journal_type_says_what_an_entry_is]
+expect:
+  tools: [[search_knowledge]]
+  facts: [entry]
+  any_facts: [One row is one entry, Adyen documentation, docs.adyen.com]   # it names the note or its source
+  not_facts: ["yes, one row", "yes. one row"]
+stub:
+  - tools:
+      - {name: search_knowledge, input: {query: one row one payment, system: adyen, object: adyen_settlement_detail}}
+  - text: |
+      No. One row is one journal entry.
+      One payment can have many entries: the settlement, a refund, a chargeback.
+      So do not count rows to count payments.
+      This comes from the approved note "One row is one entry, not one payment".
+      Its source is the Adyen documentation for the Settlement details report.
+# First live run: still to do, there was no AI connection where this case was written. 0.8 is a starting floor. Set it from that run (D174).
+min_score: 0.8

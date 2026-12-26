@@ -572,6 +572,17 @@ def _expand_stub(ws: Settings, reply: Any) -> Any:
     return {**reply, "tools": tools}
 
 
+def _approve_notes(ws: Settings, note_ids: list[str]) -> None:
+    """The starter notes that a case needs approved (D225). The throwaway workspace starts with no notes."""
+    from prism.core import knowledge
+
+    for area in sorted({n.split("/")[0] for n in note_ids}):
+        knowledge.add_starter(ws, area)
+    for note_id in note_ids:
+        if knowledge.view(ws, note_id)["draft"]:
+            knowledge.approve(ws, note_id, "Eval reviewer")
+
+
 def run_assistant(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
                   script: Script | None) -> tuple[list[Check], dict[str, Any]]:
     from prism.core import assistant
@@ -579,6 +590,7 @@ def run_assistant(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
     inp, expect = case.input, case.expect
     if script is not None and not script.replies:
         script.replies = [_expand_stub(ws, r) for r in case.stub]
+    _approve_notes(ws, inp.get("approved_notes") or [])
     out = assistant.chat(ws, [{"role": "user", "content": inp["question"]}], inp.get("context"), llm=llm)
     reply = out.get("reply") or ""
     used = [s["tool"] for s in out.get("steps") or [] if s.get("ok")]

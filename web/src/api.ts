@@ -228,6 +228,64 @@ export interface ColumnImpact {
   unclear: string[];
 }
 
+// Knowledge notes (D225) --------------------------------------------------------------------------
+
+export type NoteKind = "industry" | "company" | "learned" | "technology";
+export type NoteStatus = "draft" | "approved" | "retired";
+export interface NoteAbout { systems: string[]; objects: string[]; columns: string[] }
+export interface NoteSource { title: string | null; link: string | null; read_on: string | null }
+
+/** One note without its text, as the list shows it. */
+export interface NoteRow {
+  id: string;
+  area: string;
+  title: string;
+  kind: NoteKind;
+  applies_to: NoteAbout;
+  terms: string[];
+  source: NoteSource;
+  status: NoteStatus;
+  written_by: string | null;
+  written_at: string | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  check_again_after: string | null;
+  retired_by: string | null;
+  retired_at: string | null;
+  retire_reason: string | null;
+  hash: string;
+  check_again: boolean;
+  change_waiting: boolean;
+}
+
+export type Note = Omit<NoteRow, "change_waiting"> & { text: string };
+
+/** The note in use (approved or retired), and the draft that waits for approval. */
+export interface NoteView { id: string; note: Note | null; draft: Note | null }
+
+export interface KnowledgeOverview {
+  notes: NoteRow[];
+  counts: Record<NoteStatus, number>;
+  kinds: NoteKind[];
+  areas: string[];
+  unreadable: string[];
+  limits: { title: number; text: number };
+  folder: { path: string; kept: boolean };
+  starter: { area: string; title: string; notes: number; added: number }[];
+}
+
+export interface NoteValues {
+  title: string;
+  area?: string;
+  kind: NoteKind;
+  text: string;
+  applies_to: NoteAbout;
+  terms: string[];
+  source: NoteSource;
+}
+
+export interface NoteHit { id: string; title: string; status: NoteStatus; excerpt: string }
+
 // Business glossary (D195) ------------------------------------------------------------------------
 
 export type GlossaryRuleName = "description" | "classification" | "cde" | "level" | "term" | "calculation";
@@ -3042,6 +3100,21 @@ export const api = {
   lineageColumn: (domain: string, table: string, column: string) =>
     request<ColumnLineage>(`/api/domains/${domain}/lineage/column?${new URLSearchParams({ table, column })}`),
   lineageExportUrl: (domain: string, format: "csv" | "json") => `/api/domains/${domain}/lineage/export?format=${format}`,
+  knowledge: () => request<KnowledgeOverview>("/api/knowledge"),
+  knowledgeNote: (id: string) => request<NoteView>(`/api/knowledge/note?${new URLSearchParams({ id })}`),
+  saveKnowledgeNote: (values: NoteValues, id?: string | null) =>
+    request<NoteView>("/api/knowledge/note", { method: "PUT", body: JSON.stringify({ id: id ?? null, values }) }),
+  /** `seen` is the hash of the draft on the page. PRISM refuses when the draft changed after that. */
+  approveKnowledgeNote: (id: string, seen: string) =>
+    request<NoteView>("/api/knowledge/approve", { method: "POST", body: JSON.stringify({ id, seen }) }),
+  retireKnowledgeNote: (id: string, reason: string) =>
+    request<NoteView>("/api/knowledge/retire", { method: "POST", body: JSON.stringify({ id, reason }) }),
+  discardKnowledgeDraft: (id: string) =>
+    request<NoteView>(`/api/knowledge/draft?${new URLSearchParams({ id })}`, { method: "DELETE" }),
+  searchKnowledge: (q: string) =>
+    request<NoteHit[]>(`/api/knowledge/search?${new URLSearchParams({ q, every_state: "true", limit: "50" })}`),
+  addStarterNotes: (area: string) =>
+    request<KnowledgeOverview>("/api/knowledge/starter", { method: "POST", body: JSON.stringify({ area }) }),
   glossary: (domain: string) => request<GlossaryOverview>(`/api/domains/${domain}/glossary`),
   glossaryTable: (domain: string, table: string) =>
     request<GlossaryTable>(`/api/domains/${domain}/glossary/table?${new URLSearchParams({ table })}`),

@@ -19,6 +19,7 @@ import {
   Laptop,
   Layers,
   LayoutGrid,
+  Lightbulb,
   Maximize2,
   Menu,
   Minimize2,
@@ -178,6 +179,7 @@ export const NAV_TIPS = {
   activity: "Who signed in, changed, deleted or ran what, newest first",
   logs: "PRISM's own warnings and errors, for troubleshooting",
   aiUse: "Every AI call: tokens, cache, cost estimate and whether the answer was used",
+  knowledge: "Short notes on how the business and the source systems work, each approved by a person",
   overview: "This domain's source systems, objects and load health",
   system: (name: string, count: number) => `${name}: ${count} object${count === 1 ? "" : "s"}, their ingestion methods and last loads`,
   object: (name: string) => `Open ${name}: its spec, runs and tests`,
@@ -526,6 +528,9 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
           </NavItem>
         </NavGroup>
         <NavGroup label="All domains" className="mt-auto border-t border-sidebar-border pt-4">
+          <NavItem href={href.knowledge()} icon={<Lightbulb />} active={route.page === "knowledge"} tip={NAV_TIPS.knowledge}>
+            Knowledge
+          </NavItem>
           <NavItem href={href.activity()} icon={<History />} active={route.page === "activity"} tip={NAV_TIPS.activity}>
             Activity log
           </NavItem>

@@ -11,7 +11,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -49,7 +49,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import change_list, changed_check, code_lists, day_check, day_check_models, fill_history, freshness, glossary, glossary_agent, glossary_sheet, lineage, live_model, register, table_format, work_items
+from prism.core import change_list, changed_check, code_lists, day_check, day_check_models, fill_history, freshness, glossary, glossary_agent, glossary_sheet, knowledge, lineage, live_model, register, table_format, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -142,6 +142,21 @@ class GlossaryTableAsk(BaseModel):
     table: str
     columns: list[str] | None = None  # blank: every column of the table
     still_right: bool = False  # keep the values of a column that is made in a new way
+
+
+class KnowledgeNoteSave(BaseModel):
+    id: str | None = None  # blank: a new note
+    values: dict[str, Any]
+
+
+class KnowledgeNoteAsk(BaseModel):
+    id: str
+    reason: str | None = None  # why a note is retired
+    seen: str | None = None  # the hash of the draft that the person read, when they approve
+
+
+class KnowledgeStarter(BaseModel):
+    area: str
 
 
 class GlossaryNameCheck(BaseModel):
@@ -935,6 +950,50 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.delete("/api/domains/{domain}/glossary/term")
     def glossary_term_delete(domain: str, term: str) -> dict[str, Any]:
         return _glossary(glossary.delete_term, domain, term)
+
+    # Knowledge notes (D225) --------------------------------------------------------------------------
+    def _knowledge(call: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return call(settings, *args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except knowledge.KnowledgeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/knowledge")
+    def knowledge_overview() -> dict[str, Any]:
+        return _knowledge(knowledge.overview)
+
+    @app.get("/api/knowledge/note")
+    def knowledge_note(id: str) -> dict[str, Any]:
+        return _knowledge(knowledge.view, id)
+
+    @app.put("/api/knowledge/note")
+    def knowledge_note_save(req: KnowledgeNoteSave) -> dict[str, Any]:
+        return _knowledge(knowledge.save_draft, req.values, req.id, _signed_in())
+
+    @app.post("/api/knowledge/approve")
+    def knowledge_approve(req: KnowledgeNoteAsk) -> dict[str, Any]:
+        return _knowledge(knowledge.approve, req.id, _signed_in(), req.seen)
+
+    @app.post("/api/knowledge/retire")
+    def knowledge_retire(req: KnowledgeNoteAsk) -> dict[str, Any]:
+        return _knowledge(knowledge.retire, req.id, req.reason, _signed_in())
+
+    @app.delete("/api/knowledge/draft")
+    def knowledge_draft_discard(id: str) -> dict[str, Any]:
+        return _knowledge(knowledge.discard, id)
+
+    @app.get("/api/knowledge/search")
+    def knowledge_search(q: str = "", system: str | None = None, object: str | None = None,
+                         column: list[str] = Query(default=[]), every_state: bool = False, limit: int = 5
+                         ) -> list[dict[str, Any]]:
+        return _knowledge(knowledge.search, q, systems=[system] if system else [], objects=[object] if object else [],
+                          columns=column, every_state=every_state, limit=limit)
+
+    @app.post("/api/knowledge/starter")
+    def knowledge_starter(req: KnowledgeStarter) -> dict[str, Any]:
+        return _knowledge(knowledge.add_starter, req.area)
 
     @app.get("/api/domains/{domain}/glossary/export")
     def glossary_export(domain: str, table: str | None = None) -> Response:
