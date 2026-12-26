@@ -1,7 +1,7 @@
 // A large box to write the formula of a worked-out column (D227).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
-import { PATTERNS, putIn, putPattern, startFormula } from "./FormulaBox";
+import { PATTERNS, nextPlace, putIn, putPattern, startFormula, typed } from "./FormulaBox";
 import { CARD, TXN, addColumn, openVisual } from "./visualTestKit";
 
 afterEach(() => {
@@ -21,7 +21,7 @@ describe("a piece put into a formula", () => {
   });
 
   it("a ready pattern marks its first open place, and each piece put in moves to the next one", () => {
-    let f = putPattern(startFormula(""), pattern("First value that is not empty"));
+    let f = putPattern(startFormula(""), pattern("First value that is not blank"));
     expect(f.text).toBe("COALESCE(value, other_value)");
     expect(f.text.slice(...f.sel)).toBe("value");
     f = putIn(f, "card.card_scheme");
@@ -51,8 +51,30 @@ describe("a piece put into a formula", () => {
     expect(f.text.slice(...f.sel)).toBe("other_text");
   });
 
+  it("typing keeps the open places that were not touched, and Tab goes to the next one", () => {
+    let f = putPattern(startFormula(""), pattern("If and else"));
+    expect(f.text.slice(...f.sel)).toBe("condition");
+    f = typed(f, "CASE WHEN txn.amount > 0 THEN value ELSE other_value END"); // typed over the marked word
+    expect(f.open.map((o) => f.text.slice(...o))).toEqual(["value", "other_value"]);
+    expect(f.sel).toEqual([23, 23]); // the cursor is after what was typed
+    f = { ...f, sel: nextPlace(f)! };
+    expect(f.text.slice(...f.sel)).toBe("value");
+    f = putIn(f, "txn.amount");
+    expect(f.text.slice(...f.sel)).toBe("other_value");
+    f = typed(f, f.text.replace("other_value", "other_valu")); // a letter of the word is taken out: it is no open place now
+    expect(f.open).toEqual([]);
+    expect(nextPlace(f)).toBeNull();
+  });
+
+  it("the next open place is the first one after the cursor, and then the first one of all", () => {
+    const f = putPattern(startFormula(""), pattern("If and else"));
+    expect(f.text.slice(...nextPlace({ ...f, sel: [0, 0] })!)).toBe("condition");
+    expect(f.text.slice(...nextPlace(f)!)).toBe("value");
+    expect(f.text.slice(...nextPlace({ ...f, sel: [f.text.length, f.text.length] })!)).toBe("condition");
+  });
+
   it("there are the four usual patterns, each with a line that says what it does", () => {
-    expect(PATTERNS.map((p) => p.label)).toEqual(["If and else", "First value that is not empty", "Round", "Join text"]);
+    expect(PATTERNS.map((p) => p.label)).toEqual(["If and else", "First value that is not blank", "Round", "Join text"]);
     for (const p of PATTERNS) expect(p.help.length).toBeGreaterThan(20);
   });
 });
@@ -85,11 +107,37 @@ describe("the large box of a target column (A10)", () => {
     expect(box.value).toBe("txn.amount");
     box.setSelectionRange(0, 10);
     fireEvent.select(box);
-    fireEvent.click(within(dialog).getByRole("button", { name: "First value that is not empty" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "First value that is not blank" }));
     expect(box.value).toBe("COALESCE(txn.amount, other_value)");
     fireEvent.change(box, { target: { value: "COALESCE(txn.amount, 0)" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Use this formula" }));
     expect(expression().value).toBe("COALESCE(txn.amount, 0)");
+  });
+
+  it("does not take a formula that still has open places, and names them", async () => {
+    await openVisual([TXN, CARD]);
+    addColumn("net", "");
+    const { dialog, box } = open("net");
+    const use = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Use this formula" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "If and else" }));
+    fireEvent.change(box, { target: { value: "CASE WHEN txn.amount > 0 THEN value ELSE other_value END" } });
+    expect(use.disabled).toBe(true);
+    expect(within(dialog).getByRole("status").textContent).toBe("Still to fill: value, other_value. Press Tab to go to the next one.");
+    fireEvent.keyDown(box, { key: "Tab" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Put in txn.amount" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Put in txn.pan_id" }));
+    expect(box.value).toBe("CASE WHEN txn.amount > 0 THEN txn.amount ELSE txn.pan_id END");
+    expect(use.disabled).toBe(false);
+    expect(within(dialog).queryByRole("status")).toBeNull();
+  });
+
+  it("closes when the columns change under it, so the formula cannot land in another column", async () => {
+    await openVisual([TXN, CARD]);
+    addColumn("gross", "txn.amount");
+    addColumn("net", "txn.amount");
+    open("net");
+    fireEvent.click(screen.getByRole("button", { name: "Remove column gross" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("Cancel and Esc leave the expression as it was", async () => {
