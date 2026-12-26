@@ -2922,8 +2922,8 @@ def rename_input_from_client(build: dict[str, Any], old: str, new: str) -> dict[
     if not re.fullmatch(r"[a-z][a-z0-9_]*", new) or new in RESERVED:
         raise ModelError(f"{new or 'An empty text'} cannot be a short name. Use small letters, numbers and _, start with "
                          "a letter, and take no word of SQL.")
-    changed, notes = input_rename.rename_input(Build.model_validate(build), old, new)
-    return {"build": changed.model_dump(mode="json", by_alias=True, exclude_none=True), "notes": notes}
+    changed, notes = input_rename.in_build(build, old, new)
+    return {"build": changed, "notes": notes, "changed": changed is not build}
 
 
 rename_input = input_rename.rename_input

@@ -20,18 +20,21 @@ CANNOT_READ = "PRISM could not read the SQL, so it was not changed. Put the new 
 
 # Fields of a step that hold the name of a step or an input, and fields that are not SQL at all.
 _NAMES = ("primary", "input")
-_NOT_SQL = ("name", "description", "type", "compute", "keep", "storage", "values", "hints", "how")
+_NAME_LISTS = ("inputs", "broadcast")
+_NOT_SQL = ("name", "description", "type", "compute", "keep", "storage", "values", "how")
 
 
 def _before_a_dot(text: str, old: str) -> list[tuple[int, int]]:
-    """Where `old` stands as the name of a table before a column: `old.column`, and not `schema.old.column`."""
+    """Where `old` stands as the name of a table before a column: `old.column`, and not `schema.old.column`. The word is
+    compared as it is written, because the tokenizer reads a name such as `date` or `index` as a word of SQL."""
     try:
         tokens = sqlglot.tokenize(text, read="duckdb")
     except Exception:  # noqa: BLE001 - a text the tokenizer cannot read holds no name to change
         return []
     cuts = []
     for i, tok in enumerate(tokens[:-1]):
-        named = tok.token_type in (TokenType.VAR, TokenType.IDENTIFIER) and tok.text.lower() == old
+        written = text[tok.start:tok.end + 1]
+        named = written.lower() in (old, f'"{old}"')
         if named and tokens[i + 1].token_type == TokenType.DOT and (i == 0 or tokens[i - 1].token_type != TokenType.DOT):
             cuts.append((tok.start, tok.end + 1))
     return cuts
@@ -87,7 +90,7 @@ def _in_step(node: Any, old: str, new: str, notes: list[str], step: str, top: bo
             out[key] = value
         elif key in _NAMES or (key == "from" and top):  # deeper, `from` is the start of a range: an expression
             out[key] = new if value == old else value
-        elif key == "inputs" and isinstance(value, list):
+        elif key in _NAME_LISTS and isinstance(value, list):
             out[key] = [new if v == old else v for v in value]
         elif key == "sql" and isinstance(value, str):
             out[key], note = in_sql(value, old, new)
@@ -98,13 +101,27 @@ def _in_step(node: Any, old: str, new: str, notes: list[str], step: str, top: bo
     return out
 
 
+def in_build(build: dict[str, Any], old: str, new: str) -> tuple[dict[str, Any], list[str]]:
+    """The build as the page or a spec file holds it, with the input `old` read as `new`. Nothing but the name changes,
+    so an unfinished step does not stop it. With what could not be changed, in plain words."""
+    mode = build.get("mode")
+    if not old or old == new or mode not in ("sql", "steps"):
+        return build, []
+    if mode == "sql":
+        if not isinstance(build.get("sql"), str):
+            return build, []
+        sql, note = in_sql(build["sql"], old, new)
+        return ({**build, "sql": sql} if sql != build["sql"] else build), [note] if note else []
+    steps = [st for st in build.get("steps") or [] if isinstance(st, dict)]
+    if any(st.get("name") == new for st in steps):
+        return build, [f"A step of the model is named {new}, so nothing was changed. Choose another short name."]
+    notes: list[str] = []
+    changed = [_in_step(st, old, new, notes, str(st.get("name") or "")) for st in steps]
+    return ({**build, "steps": changed} if changed != steps else build), notes
+
+
 def rename_input(build: Build, old: str, new: str) -> tuple[Build, list[str]]:
     """The build with the input `old` read as `new`, and what could not be changed, in plain words."""
-    notes: list[str] = []
-    if not old or old == new or build.mode == "mapping":
-        return build, notes
-    if build.mode == "sql":
-        sql, note = in_sql(build.sql or "", old, new)
-        return build.model_copy(update={"sql": sql}), [note] if note else []
-    steps = [_in_step(st.model_dump(mode="json", by_alias=True, exclude_none=True), old, new, notes, st.name) for st in build.steps]
-    return Build.model_validate({**build.model_dump(mode="json", by_alias=True, exclude_none=True), "steps": steps}), notes
+    before = build.model_dump(mode="json", by_alias=True, exclude_none=True)
+    after, notes = in_build(before, old, new)
+    return (build if after is before else Build.model_validate(after)), notes

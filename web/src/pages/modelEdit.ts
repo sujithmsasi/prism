@@ -52,7 +52,9 @@ export function aliasProblem(spec: ModelSpec, index: number, alias: string): str
   if (!/^[a-z][a-z0-9_]*$/.test(alias)) return "Use small letters, digits and underscores. Start with a letter.";
   if (RESERVED.has(alias)) return "This word has a meaning in SQL. Choose another.";
   const other = spec.inputs.find((x, i) => i !== index && x.alias === alias);
-  return other ? `${other.ref} already uses this short name.` : null;
+  if (other) return `${other.ref} already uses this short name.`;
+  // A step is read by its name like an input, so the two cannot have one name (D228).
+  return spec.build.mode === "steps" && spec.build.steps?.some((s) => s.name === alias) ? "A step of the model has this name. Choose another." : null;
 }
 
 /** Another name for an input, also where the visual mapping (D221), the worked examples and the end of day check read

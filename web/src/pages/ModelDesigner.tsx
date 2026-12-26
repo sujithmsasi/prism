@@ -774,6 +774,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const leftOut = useRef(new Set<string>()); // columns whose change starts no version, left out by PRISM (D214)
   const [tab, setTab] = useState(isNew ? "agent" : "visual");
   const [renamed, setRenamed] = useState<string | null>(null); // what happened to the SQL or the steps after a new short name
+  const renames = useRef<Promise<void>>(Promise.resolve()); // new short names on their way to core, one after the other
   // What the page says about the last line drawn in the flow picture. It is shown while the joins are as they were then.
   const [flowSays, setFlowSays] = useState<{ text: string; bad: boolean; joins: string } | null>(null);
   const joinsNow = JSON.stringify(spec?.build.mapping?.joins ?? []);
@@ -1075,14 +1076,25 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                   setSpec(next);
                   setRenamed(null);
                   if (spec.build.mode === "mapping" || !hasBuild(spec) || !old) return;
-                  // The SQL and the steps are text that core reads, so core puts the new name there (D228).
+                  // The SQL and the steps are text that core reads, so core puts the new name there (D228). One name at a
+                  // time: the next one is asked with the text that the one before gave.
                   const where = spec.build.mode === "sql" ? "SQL" : "steps";
-                  api.renameModelInput(domain, spec.build, old, alias).then((got) => {
-                    const now = latest.current ?? next;
-                    const same = JSON.stringify(got.build) === JSON.stringify(now.build);
-                    if (now.build === next.build && !same) setSpec({ ...now, build: got.build }); // not when the person typed in the meantime
-                    setRenamed(got.notes.length ? got.notes.join(" ") : same ? null : `The ${where} of the model now ${where === "SQL" ? "reads" : "read"} ${alias} where ${where === "SQL" ? "it" : "they"} read ${old}.`);
-                  }).catch(() => setRenamed(`PRISM could not put ${alias} in the ${where} of the model. Change ${old} to ${alias} there.`));
+                  renames.current = renames.current.then(async () => {
+                    const sent = latest.current?.build;
+                    if (!sent) return;
+                    try {
+                      const got = await api.renameModelInput(domain, sent, old, alias);
+                      const now = latest.current;
+                      const typed = !now || now.build !== sent; // the person changed the build in the meantime
+                      if (got.changed && !typed) setSpec({ ...now, build: got.build });
+                      setRenamed(got.notes.length ? got.notes.join(" ")
+                        : !got.changed ? null
+                        : typed ? `The ${where} changed in the meantime, so PRISM left it. Change ${old} to ${alias} there.`
+                        : `The ${where} of the model now ${where === "SQL" ? "reads" : "read"} ${alias} where ${where === "SQL" ? "it" : "they"} read ${old}.`);
+                    } catch {
+                      setRenamed(`PRISM could not put ${alias} in the ${where} of the model. Change ${old} to ${alias} there.`);
+                    }
+                  });
                 }}
                 setSpec={setSpec}
               />
