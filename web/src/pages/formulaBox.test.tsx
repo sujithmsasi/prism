@@ -47,7 +47,8 @@ describe("a piece put into a formula", () => {
     expect(f.text).toBe("txn.amount + ROUND(txn.fee, 2)");
     f = putPattern(startFormula(""), pattern("Join text"));
     expect(f.text).toBe("text || ' ' || other_text");
-    expect(f.text.slice(...putIn(f, "txn.pan_id").sel)).toBe("other_text");
+    f = putIn(f, "txn.pan_id");
+    expect(f.text.slice(...f.sel)).toBe("other_text");
   });
 
   it("there are the four usual patterns, each with a line that says what it does", () => {
@@ -111,12 +112,12 @@ describe("the large box of a target column (A10)", () => {
     await openVisual([TXN, CARD]);
     addColumn("net", "");
     const { dialog } = open("net");
-    expect(within(dialog).getByRole("button", { name: "Put in txn.merchant_account" })).toBeEnabled();
-    expect(within(dialog).getByRole("button", { name: "Put in card.card_scheme" })).toBeDisabled();
-    expect(within(dialog).getByText("Join card first. Then its columns can be used.")).toBeInTheDocument();
+    expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "Put in txn.merchant_account" }).disabled).toBe(false);
+    expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "Put in card.card_scheme" }).disabled).toBe(true);
+    expect(within(dialog).getByText("Join card first. Then its columns can be used.")).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText("Search the columns"), { target: { value: "merch" } });
     expect(within(dialog).queryByRole("button", { name: "Put in txn.amount" })).toBeNull();
-    expect(within(dialog).getByRole("button", { name: "Put in txn.merchant_account" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Put in txn.merchant_account" })).toBeTruthy();
   });
 
   it("says that the total goes round the formula, and stays closed for a count of rows", async () => {
@@ -124,9 +125,9 @@ describe("the large box of a target column (A10)", () => {
     addColumn("net", "txn.amount");
     fireEvent.change(screen.getByLabelText("Total of net"), { target: { value: "sum" } });
     const { dialog } = open("net");
-    expect(within(dialog).getByText(/The total \(Sum\) is taken of this formula/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/The total \(Sum\) is taken of this formula/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     fireEvent.change(screen.getByLabelText("Total of net"), { target: { value: "rows" } });
-    expect(screen.getByRole("button", { name: "Open the formula of net" })).toBeDisabled();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Open the formula of net" }).disabled).toBe(true);
   });
 });

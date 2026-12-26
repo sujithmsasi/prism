@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, AlignLeft, ArrowLeft, ArrowRight, BookA, Bot, Check, CheckCircle2, ClipboardList, Code2, Database, FileText, FlaskConical, GitBranch, History, ListOrdered, Play, Plus, Rocket, Save, Search, Sparkles, SquareTerminal, Table2, Trash2, Undo2, Wand2, Workflow, X, XCircle } from "lucide-react";
+import { AlertTriangle, AlignLeft, ArrowLeft, ArrowRight, BookA, Bot, Check, CheckCircle2, ClipboardList, Code2, Database, FileText, FlaskConical, GitBranch, History, ListOrdered, Maximize2, Play, Plus, Rocket, Save, Search, Sparkles, SquareTerminal, Table2, Trash2, Undo2, Wand2, Workflow, X, XCircle } from "lucide-react";
 import {
   api,
   type EngineOption,
@@ -46,6 +46,7 @@ import { EngineBadge } from "./ObjectPage";
 import { BUILD_NAME, JOIN_OPS, TOTAL_CHOICES, addInput, asJoinValue, aliasProblem, bringBack, compileMapping, emptySpec, groupColumns, hasBuild, joinByLine, keepsHistory, type CheckChange, leftColumns, nextPair, pairWithLeft, pairWithOp, pairWithValue, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, setPrimary, setTotal, toSql, totalChoice, type TotalChoice, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
 import { ColumnTicks } from "./ColumnTicks";
+import { FormulaBox } from "./FormulaBox";
 import { ModelDayCheck } from "./ModelDayCheck";
 import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
@@ -232,6 +233,7 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
   const joinable = spec.inputs.filter((i) => i.alias !== m.primary && !m.joins.some((j) => j.input === i.alias));
   const setColumn = (i: number, patch: Partial<TargetColumn>) =>
     setMapping({ columns: m.columns.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+  const [formula, setFormula] = useState<number | null>(null); // the target column whose large box is open
   const groups = groupColumns(m);
   const keyIsGroups = !groups || (groups.length === spec.key.length && groups.every((g) => spec.key.includes(g)));
   return (
@@ -380,7 +382,13 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
                     </NativeSelect>
                   </td>
                   <td className="px-2 py-1">
-                    <Input value={c.expr} onChange={(e) => setColumn(i, { expr: e.target.value })} disabled={totalChoice(c) === "rows"} className="h-7 font-mono text-xs" aria-label="Column expression" />
+                    <div className="flex items-center gap-1">
+                      <Input value={c.expr} onChange={(e) => setColumn(i, { expr: e.target.value })} disabled={totalChoice(c) === "rows"} className="h-7 font-mono text-xs" aria-label="Column expression" />
+                      <Button size="icon" variant="ghost" className="size-7 shrink-0" onClick={() => setFormula(i)} disabled={totalChoice(c) === "rows"}
+                        aria-label={`Open the formula of ${c.name}`} title="Write the formula in a large box, with the columns and ready patterns.">
+                        <Maximize2 />
+                      </Button>
+                    </div>
                   </td>
                   <td className="px-1">
                     <Button size="icon" variant="ghost" onClick={() => setMapping({ columns: m.columns.filter((_, j) => j !== i) })} aria-label={`Remove column ${c.name}`}>
@@ -393,6 +401,16 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
           </table>
         </div>
       </div>
+      {formula !== null && m.columns[formula] && (
+        <FormulaBox
+          name={m.columns[formula].name}
+          expr={m.columns[formula].expr}
+          total={TOTAL_CHOICES.find((t) => t.value === m.columns[formula].total)?.label}
+          inputs={spec.inputs.map((i) => ({ alias: i.alias, ref: i.ref, columns: columnsOf(i.ref), joined: i.alias === m.primary || m.joins.some((j) => j.input === i.alias) }))}
+          onUse={(expr) => setColumn(formula, { expr })}
+          onClose={() => setFormula(null)}
+        />
+      )}
     </div>
   );
 }

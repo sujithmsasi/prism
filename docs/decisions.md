@@ -1784,6 +1784,17 @@ Alternatives: a graph library with drag and connect built in. It is a new depend
 Extends: D197, D221, D225.
 Revisit if: people want the places of the boxes kept between visits (then keep them in the browser, not in the spec). Or a picture has so many inputs that it needs zoom.
 
+## D227. A worked-out column is written in a large box, with columns and ready patterns to click
+- **Each target column has a button that opens a large box** with its expression. The one-line box in the table stays for a short formula.
+- **A click puts in a column.** The box lists the columns of each input, with a search. The column goes where the cursor is, or takes the place of the marked text. The columns of an input that is not joined are shown but closed, with a line that says to join it first.
+- **Four ready patterns**: if and else (`CASE WHEN`), first value that is not empty (`COALESCE`), round (`ROUND`), join text (`||`). A pattern goes round the marked text. Its open places are plain words, the first one is marked, and each column put in moves the mark to the next one. All four read the same on the local engine and on Spark.
+- **The box only edits text.** "Use this formula" writes the expression of the column; Cancel and Esc leave it. The spec does not change, and core checks the formula at Verify as before.
+- A column with a total says that the total is taken of the formula. A count of rows has no formula, so its button is closed.
+Why: a formula with a condition does not fit a one-line box, and the names of the columns had to be typed from memory, with the short name of each input. The usual patterns had to be known as SQL.
+Alternatives: a builder with a row for each condition and value. It covers one pattern and hides the others; the text stays the one thing a person and core both read. A check of the formula on each key press. It needs a call for each change, and Verify gives the same answer on the real data.
+Extends: D50, D223.
+Revisit if: people ask for more patterns (then make the list a setting), or want the formula checked while it is typed.
+
 ## Open
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader

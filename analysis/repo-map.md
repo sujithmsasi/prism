@@ -171,7 +171,8 @@ Core (`prism/core/`):
 - Visual mapping (D50, D221, D223): `model_spec.Mapping` (primary input, joins, filters, target columns, a column
   can be a total), `compile_mapping` (one plain SELECT, grouped when a column is a total), `mapping_problem` (plain
   words where the engine would give its own error). Web: `VisualBuilder` in `ModelDesigner.tsx`, and the edits of the
-  draft in `modelEdit.ts` (`compileMapping` gives the same text as core).
+  draft in `modelEdit.ts` (`compileMapping` gives the same text as core), and `FormulaBox.tsx` (the large box of a worked-out
+  column, D227).
 - Visual tab of a SQL model (D197): `sql_view` (reads a query into parts, makes and checks one edit),
   `sql_text` (where each piece is in the text, and changes made right there; a wrong place would change other SQL, so change
   it only with `tests/test_sql_view.py`),
