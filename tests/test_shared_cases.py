@@ -1,0 +1,136 @@
+"""The shared test cases (D221): files with known answers that both engines give, and any other runtime can check."""
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from data.synthetic import shared_cases as inputs
+from prism import cli
+from prism.core import case_rules, shared_cases
+from prism.core.spec_io import parse_object_spec
+from prism.engine.spark_iceberg import spark_status
+from tests.test_change_order import STORIES
+
+PACK = Path(__file__).resolve().parents[1] / "shared_cases"
+NAMES = [c.name for c in shared_cases.read_pack(PACK).cases] if (PACK / shared_cases.INDEX).exists() else []
+
+
+def _case(name):
+    return next(c for c in shared_cases.read_pack(PACK).cases if c.name == name)
+
+
+def _rows(name, step, table):
+    return shared_cases.expected_rows(PACK, _case(name), step, table)
+
+
+@pytest.mark.parametrize("engine", ["local", pytest.param("spark", marks=pytest.mark.spark)])
+@pytest.mark.parametrize("name", NAMES)
+def test_a_case_gives_the_expected_rows(name, engine, tmp_path):
+    if engine == "spark" and not spark_status()["available"]:
+        pytest.skip(f"Spark engine not available: {spark_status()['reason']}")
+    pack = shared_cases.read_pack(PACK)
+    assert shared_cases.check_case(pack, _case(name), engine, tmp_path) == []
+
+
+def test_the_pack_has_cases():
+    assert len(NAMES) >= 15
+
+
+def test_the_pack_is_the_one_the_inputs_give(tmp_path):
+    shared_cases.write_pack(tmp_path / "pack", inputs.cases(), tmp_path / "work")
+    made = {p.relative_to(tmp_path / "pack").as_posix(): p.read_bytes() for p in (tmp_path / "pack").rglob("*") if p.is_file()}
+    kept = {p.relative_to(PACK).as_posix(): p.read_bytes() for p in PACK.rglob("*") if p.is_file() and p.name != "README.md"}
+    assert sorted(made) == sorted(kept)
+    assert [name for name in made if made[name] != kept[name]] == []
+
+
+def test_the_change_stories_end_with_the_value_each_story_names():
+    for name in ("qlik_change_stories", "qlik_change_stories_base_history", "qlik_change_stories_datalake_only"):
+        case = _case(name)
+        last = len(case.steps)
+        lake = {r["payment_id"]: r["transit_status"] for r in _rows(name, last, "datalake") if r["latest_row_indicator"] == "Y"}
+        assert [lake.get(i) for i in range(len(STORIES))] == [value for _, value in STORIES.values()], name
+        if "base" in case.compare:
+            base = {r["payment_id"]: r["transit_status"] for r in _rows(name, last, "base")
+                    if r.get("latest_row_indicator", "Y") == "Y"}
+            assert base == lake, name
+
+
+def test_an_update_and_its_delete_leave_no_row():
+    name = "qlik_update_and_delete_in_one_file"
+    assert [r["payment_id"] for r in _rows(name, 1, "base")] == [1, 2]
+    assert [r["payment_id"] for r in _rows(name, 2, "base")] == [2]
+    assert [r["payment_id"] for r in _rows(name, 2, "datalake") if r["latest_row_indicator"] == "Y"] == [2]
+
+
+def test_a_full_file_closes_the_missing_key_in_base_history():
+    for table in ("datalake", "base"):
+        flags = sorted((r["batch_ref"], r["latest_row_indicator"]) for r in _rows("full_file_base_history", 2, table))
+        assert flags == [("A", "Y"), ("B", "N"), ("C", "Y")], table
+
+
+def test_a_time_with_a_zone_code_is_stored_in_utc():
+    rows = {r["event_id"]: r["event_time"] for r in _rows("file_time_zone_codes", 1, "datalake")}
+    assert rows[1] == "2026-07-01T10:00:00.000000Z"  # 12:00 CEST
+    assert rows[2] == "2026-07-01T11:00:00.000000Z"  # 12:00 BST
+    assert len(set(rows.values())) > 5
+
+
+def test_a_changed_row_is_named(tmp_path):
+    name = "qlik_update_and_delete_in_one_file"
+    shutil.copytree(PACK, tmp_path / "pack")
+    path = tmp_path / "pack" / "cases" / name / _case(name).steps[1].tables["base"]
+    path.write_text(path.read_text(encoding="utf-8").replace('"transit_status":"initiated"', '"transit_status":"settled"'),
+                    encoding="utf-8")
+    pack = shared_cases.read_pack(tmp_path / "pack")
+    found = shared_cases.check_case(pack, pack.cases[NAMES.index(name)], "local", tmp_path / "work")
+    assert len(found) == 1
+    assert "Step 2" in found[0] and "base" in found[0] and '"transit_status":"settled"' in found[0]
+
+
+def test_the_index_has_the_rules_and_digest_of_each_case():
+    index = json.loads((PACK / shared_cases.INDEX).read_text(encoding="utf-8"))
+    assert index["contract"] == shared_cases.CONTRACT
+    for entry in index["cases"]:
+        case, folder = _case(entry["name"]), PACK / "cases" / entry["name"]
+        spec = parse_object_spec((folder / case.spec).read_text(encoding="utf-8"))
+        assert entry["rules"] == case.rules == case_rules.rules_of(spec)
+        assert entry["digest"] == shared_cases.digest_of(folder)
+
+
+def test_every_rule_of_the_seeded_file_and_change_objects_has_a_case(settings):
+    from prism.core import catalog
+
+    tested = {rule for name in NAMES for rule in _case(name).rules}
+    for name in ("adyen_settlement_detail", "eft_batch_summary", "payment_in_transit", "bank_transfer"):
+        assert set(case_rules.rules_of(catalog.load_object(settings, "finance_accounting", name))) <= tested, name
+
+
+def test_the_rules_of_a_spec(spec):
+    assert case_rules.rules_of(spec) == ["datalake:scd2", "load:incremental_file", "source:file_csv"]
+    with_base = spec.model_copy(update={"base": spec.base.model_copy(update={"enabled": True, "history": "scd2"}),
+                                        "load_mode": "full_file"})
+    assert case_rules.rules_of(with_base) == ["base:scd2", "datalake:scd2", "load:full_file", "source:file_csv"]
+
+
+def test_the_command_checks_the_pack(capsys):
+    assert cli.main(["cases", "check", "--case", "file_changed_rows_keep_history"]) == 0
+    assert "PASS  file_changed_rows_keep_history" in capsys.readouterr().out
+
+
+def test_the_command_says_what_differs(tmp_path, capsys):
+    shutil.copytree(PACK, tmp_path / "pack")
+    name = "full_file_closes_missing_keys"
+    path = tmp_path / "pack" / "cases" / name / "expected" / "02_datalake.jsonl"
+    path.write_text(path.read_text(encoding="utf-8").replace('"latest_row_indicator":"N"', '"latest_row_indicator":"Y"'),
+                    encoding="utf-8")
+    assert cli.main(["cases", "check", "--case", name, "--folder", str(tmp_path / "pack")]) == 1
+    out = capsys.readouterr().out
+    assert f"FAIL  {name}" in out and "Step 2" in out
+
+
+def test_the_command_writes_the_pack(tmp_path, capsys):
+    assert cli.main(["cases", "write", "--folder", str(tmp_path / "pack")]) == 0
+    assert (tmp_path / "pack" / shared_cases.INDEX).read_bytes() == (PACK / shared_cases.INDEX).read_bytes()
