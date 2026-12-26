@@ -391,7 +391,7 @@ def _save_flat(settings: Settings, name: str, headers: list[str], rows: list[lis
 
 def column_names(profile: dict[str, Any]) -> dict[str, str]:
     """Path -> the column name the draft gives it (the same rule as onboard.draft_from_profile)."""
-    draft = onboard.draft_from_profile(profile, domain="d", system="s", obj="o", owner="")
+    draft = onboard.draft_from_profile(profile, domain="d", system="s", obj="o", owner="", zones=False)
     return {c["source"]: c["name"] for c in draft["columns"]}
 
 
@@ -976,7 +976,7 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
     if existing:
         return existing
     profile = catalog.profile_sample(settings, sample_id)
-    data = onboard.draft_from_profile(profile, domain=domain, system=system, obj=obj, owner=dom.owner)
+    data = onboard.draft_from_profile(profile, domain=domain, system=system, obj=obj, owner=dom.owner, zones=False)
     names = {c["name"] for c in data["columns"]}
     if key:
         unknown = [k for k in key if k not in names]

@@ -195,9 +195,14 @@ def merge_proposal(proposal: dict[str, Any], base_draft: dict[str, Any], headers
 
 
 def _follow_renames(spec: dict[str, Any], base_draft: dict[str, Any]) -> None:
-    """Source settings that name a column (the last-changed column) keep pointing at it when the model renames it."""
+    """Settings that name a column (the last-changed column, a time's time zone) keep pointing at it when the model
+    renames it."""
     was = {c["name"]: c["source"] for c in base_draft["columns"]}
     now = {c["source"]: c.get("name") for c in spec["columns"]}
+    zones = {c["source"]: was.get(c.get("time_zone_from")) for c in base_draft["columns"]}
+    for c in spec["columns"]:  # PRISM reads the time zone from the file, so the model's answer does not count (D220)
+        if zones.get(c["source"]) and c.get("type") == "timestamp":
+            c["time_zone_from"] = now[zones[c["source"]]]
     source = spec["source"]
     if source.get("watermark_column") in was:
         source["watermark_column"] = now[was[source["watermark_column"]]]

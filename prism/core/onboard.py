@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from prism.core.config import Settings
-from prism.core.types import ParseError, parse_value
+from prism.core.types import MANY_MEANINGS, ZONE_CODES, ParseError, parse_value
 
 MAX_SAMPLE_BYTES = 20 * 1024 * 1024
 PROFILE_ROWS = 5000
@@ -231,8 +231,14 @@ def profile_sample(settings: Settings, sample_id: str, records_path: str | None 
     }
 
 
-# A date or date-time stamp at the end of a file name: 20261208, 2026-12-08, 20261208T090000, 20261208_090000
-_STAMP = re.compile(r"[_\-.]?\d{4}-?\d{2}-?\d{2}(?:[T_\-]?\d{4,6}(?:\d{1,6})?)?Z?$", re.I)
+# What changes from file to file, anywhere in the name (D130, D220): a date (20261208, 2026-12-08 or 2026_12_08), with or
+# without a time after it, or a month (2026-12). A year after a date starts a second date, so it is not a time.
+_STAMP = re.compile(r"(?<!\d)(?:(?:19|20)\d{2}([-_.]?)(?:0[1-9]|1[0-2])\1(?:0[1-9]|[12]\d|3[01])"
+                    r"(?:[T_-]?\d{2}[-_.]\d{2}[-_.]\d{2}Z?|(?![_-](?:19|20)\d{2}[-_]\d)[T_-]?\d{4,12}Z?)?"
+                    r"|(?:19|20)\d{2}[-_](?:0[1-9]|1[0-2]))(?!\d)", re.I)
+_BATCH = re.compile(r"(batch[_-]?)\d+", re.I)
+# After a date or a batch number: a number, or an id of eight letters and digits. A word with a number, region01, is no id.
+_FILE_ID = re.compile(r"\*[_-](?:\d+|(?=\d|[a-z]+\d+[a-z])[0-9a-z]{8})$", re.I)
 # Qlik change-table files are named after the table plus __ct (D61): adyen_receive__ct_20261208T090000.csv
 _CDC_SUFFIX = re.compile(r"__ct$", re.I)
 
@@ -245,32 +251,56 @@ def _split_name(filename: str) -> tuple[str, str, str]:
     return filename.rpartition(".")
 
 
+def _starred(stem: str) -> str:
+    """The name with a * in place of what changes: dates, a batch number, an id after these, and a number at the end."""
+    starred = _BATCH.sub(r"\1*", _STAMP.sub("*", stem))
+    starred = _FILE_ID.sub("*", re.sub(r"\*(?:[_.-]\*)+", "*", starred))
+    starred = re.sub(r"\d+$", "*", starred)
+    return starred if "*" in starred else starred + "*"  # nothing found: anything can follow the name
+
+
 def suggest_file_pattern(filename: str) -> str:
     stem, dot, ext = _split_name(filename)
-    if _STAMP.search(stem):  # a dated file: the date part changes from file to file
-        cut = _STAMP.sub("", stem)
-        sep = stem[len(cut)] if len(stem) > len(cut) and stem[len(cut)] in "_-." else ""
-        return f"{cut}{sep}*{dot}{ext}"
-    stem = re.sub(r"\d+$", "*", stem) if re.search(r"\d+$", stem) else stem + "*"
-    return f"{stem}{dot}{ext}"
+    return f"{_starred(stem)}{dot}{ext}"
 
 
 def suggest_object_name(system: str, filename: str) -> str:
     stem = _split_name(Path(filename).name)[0] or Path(filename).stem
-    stem = _STAMP.sub("", stem)
+    stem = re.sub(r"(?:_(?:batch|part|v))?[_\-.]?\*", "", _starred(stem))
     stem = _CDC_SUFFIX.sub("", stem.rstrip("_"))
-    stem = re.sub(r"(_batch|_part|_v)?_?\d+$", "", stem)
     stem = re.sub(r"_?report$", "", stem)
     name = snake_case(stem) or "new_object"
     return name if name.startswith(system + "_") else f"{system}_{name}"
 
 
+_ZONE_NAME = re.compile(r"(?:(.+)_)?(?:time_?zone|tz)$")
+# A time that says its own zone in its name, such as created_at_utc or booking_date_ams (Amsterdam)
+_SAYS_ZONE = {"utc", "gmt", "ams", "cet", "eet", "wet", *(code.lower() for code in (*ZONE_CODES, *MANY_MEANINGS))}
+
+
+def link_time_zones(columns: list[dict[str, Any]]) -> None:
+    """Read a time with the time zone the file gives for it (D220). A plain TimeZone belongs to the time just before it,
+    and Transaction TimeZone to Transaction Date. When it is not clear which time is meant, nothing is linked, and the
+    form says that the time zone is not used."""
+    open_ones = [c for c in columns if c["type"] != "timestamp" or not _SAYS_ZONE & set(c["name"].split("_"))]
+    times = [c for c in open_ones if c["type"] == "timestamp"]
+    for before, zone in zip([None, *open_ones], open_ones):
+        named = _ZONE_NAME.match(zone["name"])
+        if not named or zone["type"] != "string":
+            continue
+        own = [c for c in times if not named[1] or c["name"] == named[1] or c["name"].startswith(named[1] + "_")]
+        exact = [c for c in own if c["name"] == named[1]] or [c for c in own if c is before]
+        found = exact or (own if named[1] else [])
+        if len(found) == 1:
+            found[0]["time_zone_from"] = zone["name"]
+
+
 def draft_from_profile(profile: dict[str, Any], *, domain: str, system: str, obj: str,
-                       owner: str, landing: str | None = None) -> dict[str, Any]:
+                       owner: str, landing: str | None = None, zones: bool = True) -> dict[str, Any]:
     """Rule-based drafter: names from headers, types from the profile, required from nulls, key from candidates.
 
     The object's files land in a folder under `landing`, the landing location of the system's File based method
-    (D104); left out, landing/<domain>/<system>/."""
+    (D104); left out, landing/<domain>/<system>/. `zones` off: the source has a time zone setting of its own."""
     key_headers = profile["candidate_key"]
     columns = []
     used: set[str] = set()
@@ -284,6 +314,8 @@ def draft_from_profile(profile: dict[str, Any], *, domain: str, system: str, obj
             "required": c["nulls"] == 0 and c["header"] in key_headers,
             "pattern": c["pattern"], "time_zone_from": None, "description": None,
         })
+    if zones:
+        link_time_zones(columns)
     by_header = {c["source"]: c["name"] for c in columns}
     filename = profile["sample"]["name"]
     return {
