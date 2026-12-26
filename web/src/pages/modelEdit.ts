@@ -1,5 +1,5 @@
 // Pure helpers for the model designer. Core validates and runs everything; these only edit the draft.
-import type { CheckRewrite, CodeColumn, LinkOptions, ModelExample, ModelInput, ModelLink, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType } from "@/api";
+import type { CheckRewrite, CodeColumn, ColumnTotal, JoinOp, LinkOptions, ModelExample, ModelInput, ModelLink, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType, TargetColumn } from "@/api";
 
 // The same words as RESERVED in core's modelling.py: an input with one of these as its short name breaks the SQL.
 const RESERVED = new Set(["as", "at", "by", "do", "if", "in", "is", "of", "on", "or", "to", "all", "and", "any", "asc", "end",
@@ -68,7 +68,7 @@ export function renameInput(spec: ModelSpec, index: number, alias: string): Mode
   if (spec.build.mode === "mapping" && m && old) {
     next.build = { ...spec.build, mapping: {
       primary: m.primary === old ? alias : m.primary,
-      joins: m.joins.map((j) => ({ ...j, input: j.input === old ? alias : j.input, on: j.on.map((k) => ({ ...k, left: sql(k.left) })) })),
+      joins: m.joins.map((j) => ({ ...j, input: j.input === old ? alias : j.input, on: j.on.map((k) => (k.left ? { ...k, left: sql(k.left) } : k)) })),
       filters: m.filters.map(sql),
       columns: m.columns.map((c) => ({ ...c, expr: sql(c.expr) })),
     } };
@@ -98,22 +98,135 @@ export function removeInput(spec: ModelSpec, alias: string): ModelSpec {
   const uses = (expr: string) => new RegExp(`\\b${alias}\\.`).test(expr);
   const mapping: ModelMapping = {
     primary: m.primary === alias ? (inputs[0]?.alias ?? "") : m.primary,
-    joins: m.joins.filter((j) => j.input !== alias).map((j) => ({ ...j, on: j.on.filter((k) => !uses(k.left)) })),
+    // A join that loses its last pair of columns has only fixed values left, which would pair every row with every row.
+    // Its pairs go, so core asks for a pair, as it did before fixed values (D225).
+    joins: m.joins.filter((j) => j.input !== alias).map((j) => {
+      const on = j.on.filter((k) => !k.left || !uses(k.left));
+      return { ...j, on: on.length < j.on.length && !on.some((k) => k.left) ? [] : on };
+    }),
     filters: m.filters.filter((f) => !uses(f)),
     columns: m.columns.filter((c) => !uses(c.expr)),
   };
   return { ...spec, inputs, build: { ...spec.build, mapping }, key: spec.key.filter((k) => mapping.columns.some((c) => c.name === k)) };
 }
 
+// Totals for each group (D223). The same table and rules as core's model_spec.py.
+const TOTAL_SQL: Record<ColumnTotal, (expr: string) => string> = {
+  sum: (e) => `SUM(${e})`, count: (e) => `COUNT(${e})`, count_distinct: (e) => `COUNT(DISTINCT ${e})`, min: (e) => `MIN(${e})`,
+  max: (e) => `MAX(${e})`, avg: (e) => `AVG(${e})`, own: (e) => e,
+};
+const FIXED_VALUE = /^[ \t\r\n]*(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|:[a-z_][a-z0-9_]*|null|true|false)[ \t\r\n]*$/i;
+
+/** What a person picks under Total. `rows` counts the rows of a group, so it has no expression to type. */
+export type TotalChoice = ColumnTotal | "rows" | "";
+export const TOTAL_CHOICES: { value: Exclude<TotalChoice, "">; label: string }[] = [
+  { value: "sum", label: "Sum" },
+  { value: "rows", label: "Count of rows" },
+  { value: "count", label: "Count of values" },
+  { value: "count_distinct", label: "Count of different values" },
+  { value: "min", label: "Smallest" },
+  { value: "max", label: "Largest" },
+  { value: "avg", label: "Average" },
+  { value: "own", label: "Own formula with totals" },
+];
+
+export const totalChoice = (c: TargetColumn): TotalChoice => (c.total === "count" && c.expr.trim() === "*" ? "rows" : c.total ?? "");
+
+/** The expressions a mapping with totals is grouped by; null for a mapping with no total. */
+function groupBy(m: ModelMapping): string[] | null {
+  if (!m.columns.some((c) => c.total)) return null;
+  return [...new Set(m.columns.filter((c) => !c.total && !FIXED_VALUE.test(c.expr)).map((c) => c.expr.trim()))];
+}
+
+/** The columns that say what one row of a mapping with totals is; null for a mapping with no total. */
+export function groupColumns(m: ModelMapping): string[] | null {
+  if (!m.columns.some((c) => c.total)) return null;
+  return m.columns.filter((c) => c.name && !c.total && !FIXED_VALUE.test(c.expr)).map((c) => c.name);
+}
+
+/** Make a target column a total, or a plain value again. A total is never a key column. */
+export function setTotal(spec: ModelSpec, index: number, choice: TotalChoice): ModelSpec {
+  const m = spec.build.mapping;
+  if (!m) return spec;
+  const columns = m.columns.map((c, i) => {
+    if (i !== index) return c;
+    const { total: _was, ...plain } = c;
+    const expr = choice === "rows" ? "*" : c.expr.trim() === "*" ? "" : c.expr;
+    return choice ? { ...plain, expr, total: choice === "rows" ? "count" as const : choice } : { ...plain, expr };
+  });
+  const key = choice ? spec.key.filter((k) => k !== m.columns[index].name) : spec.key;
+  return { ...spec, key, build: { ...spec.build, mapping: { ...m, columns } } };
+}
+
+// The tick list of columns (D224) ---------------------------------------------------------------------
+
+const copies = (c: TargetColumn, alias: string, column: string) => !c.total && c.expr.trim() === `${alias}.${column}`;
+
+/** Whether a column of an input is a target column as it is: not worked out, and not a total. */
+export const isTicked = (m: ModelMapping, alias: string, column: string): boolean => m.columns.some((c) => copies(c, alias, column));
+
+function ticked(spec: ModelSpec, alias: string, columns: string[], on: boolean): ModelSpec {
+  const m = spec.build.mapping;
+  if (!m) return spec;
+  if (!on) {
+    const gone = m.columns.filter((c) => columns.some((col) => copies(c, alias, col)));
+    if (!gone.length) return spec;
+    const left = m.columns.filter((c) => !gone.includes(c));
+    return { ...spec, key: spec.key.filter((k) => !gone.some((c) => c.name === k)), build: { ...spec.build, mapping: { ...m, columns: left } } };
+  }
+  const added = [...m.columns];
+  for (const column of columns.filter((col) => !isTicked(m, alias, col))) {
+    const taken = added.map((c) => c.name);
+    added.push({ name: taken.includes(column) ? uniqueName(`${alias}_${column}`, taken) : column, expr: `${alias}.${column}` });
+  }
+  return added.length === m.columns.length ? spec : { ...spec, build: { ...spec.build, mapping: { ...m, columns: added } } };
+}
+
+/** A tick on a column of an input: the column becomes a target column, under the name of the input when another
+ *  column has its name. Without the tick it goes, also from the key. A worked-out column and a total stay. */
+export const tickColumn = (spec: ModelSpec, alias: string, column: string, on: boolean): ModelSpec => ticked(spec, alias, [column], on);
+
+/** The same for every column of an input. */
+export const tickAll = (spec: ModelSpec, alias: string, columns: string[], on: boolean): ModelSpec => ticked(spec, alias, columns, on);
+
+// A join with a fixed value or another sign (D225). The same rules as core's model_spec.py.
+
+export const JOIN_OPS: { value: JoinOp; label: string }[] = [
+  { value: "=", label: "=" }, { value: "<>", label: "≠" }, { value: "<", label: "<" }, { value: "<=", label: "≤" }, { value: ">", label: ">" }, { value: ">=", label: "≥" },
+];
+const TURNED: Record<JoinOp, JoinOp> = { "=": "=", "<>": "<>", "<": ">", "<=": ">=", ">": "<", ">=": "<=" };
+const JOIN_VALUE = /^(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|(date|timestamp) *'[^']*'|:[a-z_][a-z0-9_]*|true|false)$/i;
+
+/** What a person typed as the fixed value of a join, as SQL: a text gets its quotes, the rest stays. */
+export function asJoinValue(text: string): string {
+  const v = text.trim();
+  return !v || JOIN_VALUE.test(v) ? v : `'${v.replace(/'/g, "''")}'`;
+}
+
+type Pair = ModelMapping["joins"][number]["on"][number];
+const signOf = (op: JoinOp | undefined) => (op && op !== "=" ? { op } : {});
+
+/** A pair that compares with a column, with a fixed value, or with another sign. The sign `=` is left out, as in core. */
+export const pairWithLeft = (k: Pair, left: string): Pair => ({ left, ...signOf(k.op), right: k.right });
+export const pairWithValue = (k: Pair, value: string): Pair => ({ value, ...signOf(k.op), right: k.right });
+export const pairWithOp = (k: Pair, op: JoinOp): Pair => {
+  const { op: _was, ...rest } = k;
+  return { ...rest, ...signOf(op) };
+};
+
+const pairSql = (k: Pair, input: string) => `${k.value != null ? k.value : k.left} ${k.op ?? "="} ${input}.${k.right}`;
+
 /** Same SQL as core's compile_mapping, for "Edit as SQL" without a round trip. */
 export function compileMapping(m: ModelMapping): string {
-  const cols = m.columns.map((c) => `${c.expr} AS ${c.name}`).join(",\n  ");
+  const cols = m.columns.map((c) => `${c.total ? TOTAL_SQL[c.total](c.expr) : c.expr} AS ${c.name}`).join(",\n  ");
   let sql = `SELECT\n  ${cols}\nFROM ${m.primary}`;
   for (const j of m.joins) {
-    const cond = j.on.map((k) => `${k.left} = ${j.input}.${k.right}`).join(" AND ");
+    const cond = j.on.map((k) => pairSql(k, j.input)).join(" AND ");
     sql += `\n${j.how === "left" ? "LEFT JOIN" : "JOIN"} ${j.input} ON ${cond}`;
   }
   if (m.filters.length) sql += "\nWHERE " + m.filters.map((f) => `(${f})`).join("\n  AND ");
+  const groups = groupBy(m);
+  if (groups?.length) sql += "\nGROUP BY\n  " + groups.join(",\n  ");
   return sql;
 }
 
@@ -192,33 +305,45 @@ export function nextPair(spec: ModelSpec, alias: string, taken: JoinPair[], colu
   return pairOf(leftColumns(spec, alias, columnsOf), columnsOf(ref), keyOf(ref), taken);
 }
 
-const leftAlias = (k: JoinPair) => k.left.split(".")[0];
+const leftAlias = (k: JoinPair) => (k.left ?? "").split(".")[0];
 
 /** Another primary input, with every join still right (D221). The join that brought the new one in is turned round, and
  *  so is each join on the way back to the old primary input: `a.x = b.y` with b joined becomes `b.y = a.x` with a
- *  joined. When the new one was not joined, or by columns of two inputs, the old primary input is joined to it by the
- *  columns with the same name, or by the first columns when no name is the same: a join needs one pair, and the person
- *  sees it and sets it right. A join that still reads an input after it is left for core to name. */
+ *  joined, and `<` becomes `>` (D225). A fixed value of a turned join compares a column of the input that the join
+ *  brought in. It moves to the join that brings that input in now, or becomes a filter when that input is the new
+ *  primary one, where the person sees it. When the new one was not joined,
+ *  or by columns of two inputs, the old primary input is joined to it by the columns with the same name, or by the
+ *  first columns when no name is the same: a join needs one pair, and the person sees it and sets it right. A join
+ *  that still reads an input after it is left for core to name. */
 export function setPrimary(spec: ModelSpec, alias: string, columnsOf: ColumnsOf, keyOf: ColumnsOf): ModelSpec {
   const m = spec.build.mapping;
   if (!m || m.primary === alias) return spec;
   const turned: ModelMapping["joins"] = [];
+  const filters: string[] = [];
   let at = alias;
   while (at !== m.primary) {
     const join = m.joins.find((j) => j.input === at);
-    const from = join && new Set(join.on.map(leftAlias)).size === 1 ? leftAlias(join.on[0]) : null;
+    const pairs = join?.on.filter((k) => k.left) ?? [];
+    const from = pairs.length && new Set(pairs.map(leftAlias)).size === 1 ? leftAlias(pairs[0]) : null;
     if (!join || !from || turned.some((t) => t.input === from)) break;
-    turned.push({ input: from, how: join.how, on: join.on.map((k) => ({ left: `${at}.${k.right}`, right: k.left.split(".")[1] })) });
+    const here = at;
+    // A fixed value compares a column of `here`. When `here` is the new primary input, no join brings it in, so the value
+    // becomes a filter. Else `here` is now joined by the join turned just before this one, and the value goes there.
+    const values = join.on.filter((k) => !k.left);
+    if (here === alias) filters.push(...values.map((k) => pairSql(k, here)));
+    else turned[turned.length - 1].on.push(...values);
+    turned.push({ input: from, how: join.how, on: pairs.map((k) => ({ left: `${here}.${k.right}`, ...signOf(TURNED[k.op ?? "="]), right: k.left!.split(".")[1] })) });
     at = from;
   }
   const whole = at === m.primary;
   const done = new Set([alias, ...(whole ? turned.map((t) => t.input) : [m.primary])]);
   const rest = m.joins.filter((j) => !done.has(j.input));
-  if (whole) return { ...spec, build: { ...spec.build, mapping: { ...m, primary: alias, joins: [...turned, ...rest] } } };
+  if (whole) return { ...spec, build: { ...spec.build, mapping: { ...m, primary: alias, joins: [...turned, ...rest], filters: [...m.filters, ...filters] } } };
   const ref = (a: string) => spec.inputs.find((i) => i.alias === a)?.ref ?? "";
   const lefts = columnsOf(ref(alias)).map((c) => `${alias}.${c}`);
   const old = { input: m.primary, how: "left" as const, on: [pairOf(lefts, columnsOf(ref(m.primary)), keyOf(ref(m.primary)), [])] };
-  return { ...spec, build: { ...spec.build, mapping: { ...m, primary: alias, joins: [old, ...rest] } } };
+  const own = (m.joins.find((j) => j.input === alias)?.on ?? []).filter((k) => !k.left).map((k) => pairSql(k, alias));
+  return { ...spec, build: { ...spec.build, mapping: { ...m, primary: alias, joins: [old, ...rest], filters: [...m.filters, ...own] } } };
 }
 
 export function parseKey(text: string): string[] {

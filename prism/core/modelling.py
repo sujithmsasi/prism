@@ -40,6 +40,7 @@ from prism.core.model_spec import (
     ModelSpec,
     OutputColumn,
     compile_mapping,
+    mapping_problem,
     format_sql,
     model_sql,
     reads_live,
@@ -1143,6 +1144,7 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
     from prism.core import history_job  # it imports job_bundle, which must not need this module first
 
     try:
+        _check_mapping(spec)
         written, (spec, _, repeats) = spec, live_model.expand(settings, spec)
         added = history_job.compiled(settings, written)
     except surrogate_keys.LinkError as exc:
@@ -1167,6 +1169,7 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
         sql = model_steps.chain_sql(plan["compiled"], spec.build.output or "", only=steps)
         stages = spark_stages(spec, plan["compiled"], steps)
     else:
+        _check_mapping(spec)
         sql = model_sql(spec)
         try:
             model_steps.check_params(spec, sql)
@@ -1681,12 +1684,20 @@ def _start_build(spec: ModelSpec, params: dict[str, Any] | None, business_date: 
             params = model_steps.resolve_params(spec, business_date=business_date)
         if spec.build.mode == "steps":
             return params, ""
+        _check_mapping(spec)
         sql = model_sql(spec)
         model_steps.check_params(spec, sql)
     except model_steps.StepError as exc:
         raise ModelError(str(exc)) from exc
     check_select(model_steps.to_duckdb_params(sql))
     return params, sql
+
+
+def _check_mapping(spec: ModelSpec) -> None:
+    """Stop a visual mapping that cannot build, with words a person can act on (D223)."""
+    problem = mapping_problem(spec.build.mapping) if spec.build.mode == "mapping" and spec.build.mapping else None
+    if problem:
+        raise ModelError(problem)
 
 
 @contextmanager
@@ -1782,6 +1793,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
     `rebuild` (local engine) keeps only the rows this run builds (D192)."""
     duckdb = _duckdb()
     _check_keys(settings, spec)
+    _check_mapping(spec)
     written, (spec, live, repeats) = spec, live_model.expand(settings, spec)
     steps_mode = spec.build.mode == "steps"
     params, sql = _start_build(spec, params, engine.as_of.date() if engine.as_of is not None else None)
@@ -1891,6 +1903,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
     there. Join warnings and step samples are for Verify, and are not worked out here. `rebuild` keeps only the rows
     this run builds (D192)."""
     _check_keys(settings, spec)
+    _check_mapping(spec)
     written, (spec, _, repeats) = spec, live_model.expand(settings, spec)
     params, sql = _start_build(spec, params)
     views, info = _spark_inputs(settings, engine, spec, 0, params, rebuild)
@@ -1936,7 +1949,7 @@ def _join_warnings(con, spec: ModelSpec, live: str = "", params: dict[str, Any] 
 
     before = count(f"SELECT count(*) {frm}")
     for j in m.joins:
-        cond = " AND ".join(f"{k.left} = {j.input}.{k.right}" for k in j.on)
+        cond = j.condition()
         unmatched = count(f"SELECT count(*) {frm} LEFT JOIN (SELECT *, 1 AS __m FROM {j.input}) AS {j.input} ON {cond} "
                           f"WHERE {j.input}.__m IS NULL")
         frm += f" {'LEFT JOIN' if j.how == 'left' else 'JOIN'} {j.input} ON {cond}"

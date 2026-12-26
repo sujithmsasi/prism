@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200); live marts 2026-12-24 (D211); history in models 2026-12-24 (D214); code lists 2026-12-25 (D218); history in AWS 2026-12-25 (D219). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200); live marts 2026-12-24 (D211); history in models 2026-12-24 (D214); code lists 2026-12-25 (D218); history in AWS 2026-12-25 (D219); visual mapping 2026-12-26 (D221, D223). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -168,6 +168,10 @@ Core (`prism/core/`):
 - Lineage (D193): `sql_lineage` (follows the columns of one query to its inputs), `lineage` (the graph of a domain from
   the published specs: map, table, column, impact of a spec change, CSV and JSON export). Worked out on request, not
   stored. Web: `LineagePage.tsx`, `LineageMap.tsx`, `ImpactList.tsx` (in the spec editor).
+- Visual mapping (D50, D221, D223): `model_spec.Mapping` (primary input, joins, filters, target columns, a column
+  can be a total), `compile_mapping` (one plain SELECT, grouped when a column is a total), `mapping_problem` (plain
+  words where the engine would give its own error). Web: `VisualBuilder` in `ModelDesigner.tsx`, and the edits of the
+  draft in `modelEdit.ts` (`compileMapping` gives the same text as core).
 - Visual tab of a SQL model (D197): `sql_view` (reads a query into parts, makes and checks one edit),
   `sql_text` (where each piece is in the text, and changes made right there; a wrong place would change other SQL, so change
   it only with `tests/test_sql_view.py`),

@@ -5,6 +5,7 @@ import {
   api,
   type EngineOption,
   type HistoryAbout,
+  type JoinOp,
   type LogLine,
   type ModelAgentResult,
   type ModelPreview,
@@ -42,8 +43,9 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { BUILD_NAME, addInput, aliasProblem, bringBack, compileMapping, emptySpec, hasBuild, keepsHistory, type CheckChange, leftColumns, nextPair, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, setPrimary, toSql, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
+import { BUILD_NAME, JOIN_OPS, TOTAL_CHOICES, addInput, asJoinValue, aliasProblem, bringBack, compileMapping, emptySpec, groupColumns, hasBuild, keepsHistory, type CheckChange, leftColumns, nextPair, pairWithLeft, pairWithOp, pairWithValue, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, setPrimary, setTotal, toSql, totalChoice, type TotalChoice, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
+import { ColumnTicks } from "./ColumnTicks";
 import { ModelDayCheck } from "./ModelDayCheck";
 import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
@@ -200,6 +202,22 @@ function InputTray({
 
 // Build: visual mapping ----------------------------------------------------------------------------
 
+/** The fixed value of a join pair (D225). It is saved when the person leaves the box. A typed text gets its quotes. */
+function JoinValueInput({ value, onCommit }: { value: string; onCommit: (value: string) => void }) {
+  const [text, setText] = useState(value);
+  useEffect(() => setText(value), [value]);
+  const save = () => {
+    const made = asJoinValue(text);
+    setText(made);
+    if (made !== value) onCommit(made);
+  };
+  return (
+    <Input value={text} onChange={(e) => setText(e.target.value)} onBlur={save} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+      placeholder="sale, 100 or :business_date" title="A text, a number, a date such as DATE '2026-01-31', or a parameter such as :business_date. PRISM puts a text in quotes."
+      className="h-8 w-48 font-mono text-xs" aria-label="Fixed value" />
+  );
+}
+
 function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting }: {
   spec: ModelSpec;
   setSpec: (s: ModelSpec) => void;
@@ -214,11 +232,13 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
   const joinable = spec.inputs.filter((i) => i.alias !== m.primary && !m.joins.some((j) => j.input === i.alias));
   const setColumn = (i: number, patch: Partial<TargetColumn>) =>
     setMapping({ columns: m.columns.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+  const groups = groupColumns(m);
+  const keyIsGroups = !groups || (groups.length === spec.key.length && groups.every((g) => spec.key.includes(g)));
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end gap-3">
         <div>
-          <Label>Primary input (one output row per row of this input)</Label>
+          <Label>{groups ? "Primary input" : "Primary input (one output row per row of this input)"}</Label>
           <NativeSelect value={m.primary} onChange={(e) => setSpec(setPrimary(spec, e.target.value, columnsOf, keyOf))} aria-label="Primary input" className="mt-1 w-56">
             {spec.inputs.map((i) => (
               <option key={i.alias} value={i.alias}>{i.alias} ({i.ref})</option>
@@ -249,23 +269,32 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
                   <Trash2 />
                 </Button>
               </div>
-              {j.on.map((k, ki) => (
-                <div key={ki} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-                  <span className="w-6 text-xs text-muted-foreground">{ki === 0 ? "on" : "and"}</span>
-                  <NativeSelect value={k.left} onChange={(e) => setJoin({ on: j.on.map((x, y) => (y === ki ? { ...x, left: e.target.value } : x)) })} className="h-8 w-60 font-mono text-xs" aria-label="Column in the primary input">
-                    {!lefts.includes(k.left) && <option value={k.left}>{k.left}</option>}
-                    {lefts.map((c) => <option key={c} value={c}>{c}</option>)}
-                  </NativeSelect>
-                  <span>=</span>
-                  <NativeSelect value={k.right} onChange={(e) => setJoin({ on: j.on.map((x, y) => (y === ki ? { ...x, right: e.target.value } : x)) })} className="h-8 w-56 font-mono text-xs" aria-label="Column in the joined input">
-                    {!columnsOf(ref).includes(k.right) && <option value={k.right}>{k.right}</option>}
-                    {columnsOf(ref).map((c) => <option key={c} value={c}>{j.input}.{c}</option>)}
-                  </NativeSelect>
-                  {j.on.length > 1 && (
-                    <Button size="icon" variant="ghost" onClick={() => setJoin({ on: j.on.filter((_, y) => y !== ki) })} aria-label="Remove key pair"><X /></Button>
-                  )}
-                </div>
-              ))}
+              {j.on.map((k, ki) => {
+                const setPair = (pair: typeof k) => setJoin({ on: j.on.map((x, y) => (y === ki ? pair : x)) });
+                const fixed = k.value != null;
+                return (
+                  <div key={ki} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                    <span className="w-6 text-xs text-muted-foreground">{ki === 0 ? "on" : "and"}</span>
+                    <NativeSelect value={fixed ? "" : k.left ?? ""} onChange={(e) => setPair(e.target.value ? pairWithLeft(k, e.target.value) : pairWithValue(k, ""))} className="h-8 w-60 font-mono text-xs" aria-label="Column in the primary input">
+                      {!fixed && k.left && !lefts.includes(k.left) && <option value={k.left}>{k.left}</option>}
+                      {lefts.map((c) => <option key={c} value={c}>{c}</option>)}
+                      <option value="">A fixed value…</option>
+                    </NativeSelect>
+                    {fixed && <JoinValueInput value={k.value ?? ""} onCommit={(value) => setPair(pairWithValue(k, value))} />}
+                    <NativeSelect value={k.op ?? "="} onChange={(e) => setPair(pairWithOp(k, e.target.value as JoinOp))} className="h-8 w-20 font-mono" aria-label="How the two are compared"
+                      title="= the same. ≠ not the same. < smaller or earlier. ≤ smaller or the same. > larger or later. ≥ larger or the same.">
+                      {JOIN_OPS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </NativeSelect>
+                    <NativeSelect value={k.right} onChange={(e) => setPair({ ...k, right: e.target.value })} className="h-8 w-56 font-mono text-xs" aria-label="Column in the joined input">
+                      {!columnsOf(ref).includes(k.right) && <option value={k.right}>{k.right}</option>}
+                      {columnsOf(ref).map((c) => <option key={c} value={c}>{j.input}.{c}</option>)}
+                    </NativeSelect>
+                    {j.on.length > 1 && (
+                      <Button size="icon" variant="ghost" onClick={() => setJoin({ on: j.on.filter((_, y) => y !== ki) })} aria-label="Remove key pair"><X /></Button>
+                    )}
+                  </div>
+                );
+              })}
               <Button size="sm" variant="ghost" className="mt-1" onClick={() => setJoin({ on: [...j.on, nextPair(spec, j.input, j.on, columnsOf, keyOf)] })}>
                 <Plus /> Key pair
               </Button>
@@ -299,6 +328,8 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
         />
       </div>
 
+      <ColumnTicks spec={spec} setSpec={setSpec} columnsOf={columnsOf} />
+
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <div className="text-sm font-medium">Target columns ({m.columns.length})</div>
@@ -306,12 +337,22 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
             <Plus /> Column
           </Button>
         </div>
+        {groups && (
+          <Callout tone="info" icon={<Table2 />} title={groups.length ? `One row for each different ${groups.join(", ")}` : "One row in all"} action={
+            !keyIsGroups && groups.length > 0 && (
+              <Button size="sm" variant="outline" onClick={() => setSpec({ ...spec, key: groups })}>Make {groups.join(", ")} the key</Button>
+            )
+          }>
+            {groups.length ? "The columns with a total add up the rows of each group. The columns with no total say what a group is." : "Every column is a total of all the rows. A table needs a key: add a column with a fixed value, such as 'all', and tick Key on it."}
+          </Callout>
+        )}
         <div className="max-h-96 overflow-auto rounded-lg border">
           <table className="w-full text-sm">
             <thead className="sticky top-0 bg-muted text-xs text-muted-foreground">
               <tr>
-                <th className="px-2 py-1.5 text-left font-medium">Key</th>
-                <th className="px-2 py-1.5 text-left font-medium">Name</th>
+                <th className="w-12 px-2 py-1.5 text-left font-medium">Key</th>
+                <th className="w-64 px-2 py-1.5 text-left font-medium">Name</th>
+                <th className="w-60 px-2 py-1.5 text-left font-medium" title="Choose a total to get one row for each group, not one row for each input row.">Total</th>
                 <th className="px-2 py-1.5 text-left font-medium">Expression</th>
                 <th />
               </tr>
@@ -323,6 +364,8 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
                     <input
                       type="checkbox"
                       checked={spec.key.includes(c.name)}
+                      disabled={!!c.total}
+                      title={c.total ? "A total cannot be a key column." : undefined}
                       onChange={(e) => setSpec({ ...spec, key: e.target.checked ? [...spec.key, c.name] : spec.key.filter((k) => k !== c.name) })}
                       aria-label={`${c.name} is a key column`}
                     />
@@ -331,7 +374,13 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
                     <Input value={c.name} onChange={(e) => setColumn(i, { name: e.target.value })} className="h-7 font-mono text-xs" aria-label="Column name" />
                   </td>
                   <td className="px-2 py-1">
-                    <Input value={c.expr} onChange={(e) => setColumn(i, { expr: e.target.value })} className="h-7 font-mono text-xs" aria-label="Column expression" />
+                    <NativeSelect value={totalChoice(c)} onChange={(e) => setSpec(setTotal(spec, i, e.target.value as TotalChoice))} className="h-7 w-56 text-xs" aria-label={`Total of ${c.name}`}>
+                      <option value="">{groups ? "Group by this column" : "No total"}</option>
+                      {TOTAL_CHOICES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                    </NativeSelect>
+                  </td>
+                  <td className="px-2 py-1">
+                    <Input value={c.expr} onChange={(e) => setColumn(i, { expr: e.target.value })} disabled={totalChoice(c) === "rows"} className="h-7 font-mono text-xs" aria-label="Column expression" />
                   </td>
                   <td className="px-1">
                     <Button size="icon" variant="ghost" onClick={() => setMapping({ columns: m.columns.filter((_, j) => j !== i) })} aria-label={`Remove column ${c.name}`}>
