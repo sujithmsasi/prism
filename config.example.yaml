@@ -131,6 +131,7 @@ github:                                  # Publish to domain repo (D86); reposit
 #   day_check_since: "0.12.0"              # first LUMEN release that runs the end of day check in AWS (D210)
 #   live_since: "0.13.0"                   # first LUMEN release that reads rows waiting in staging for a live mart (D213)
 #   model_history_since: "0.14.0"          # first LUMEN release that keeps old versions in base and master tables (D214)
+#   require_cases: true                    # hold back an object whose LUMEN release has not passed its shared test cases (D222); default: only a note
 #   split:                               # lambda_glue_split limits (D97); on_lambda_when defaults to size_classes.small
 #     datalake_on_lambda: {max_input_mb: 256, max_rows_in: 2000000, max_target_rows: 5000000}
 #     whole_run_on_glue_above_mb: 512    # a bigger file skips the Lambda: Glue loads both layers

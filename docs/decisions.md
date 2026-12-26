@@ -1743,6 +1743,17 @@ Alternatives: check only the shape of the files that pass between the products. 
 Extends: D61, D64, D205, D214, D220.
 Revisit if: one library runs the loads everywhere. The cases then stay as its tests.
 
+## D222. Publish says when the pinned LUMEN release has not passed the shared test cases of an object
+- **The release lists what it passed.** A LUMEN release file may carry `shared_cases`: the contract `prism-shared-cases/v1`, the PRISM commit the cases came from, and `passed`, the name of each case with its digest. A case is listed only when every engine of the release gives its rows. PRISM keeps the list with the release (D186).
+- **Which cases count for an object.** The ones whose rules the object uses too (`case_rules.rules_of`, D221). A case with a base copy says nothing about an object without base. Each of them must be passed with the digest of this PRISM's pack. A rule of the object that none of them has is named as not covered.
+- **A note by default.** The publish preview says in plain words what is not shown: the release lists nothing, some cases are not passed, or a setting has no case. The object can still be published.
+- **A stop with a setting.** With `runtime.require_cases: true` in `config.yaml` the same sentences are reasons, and the object is held back like anything else the release cannot do (D90). A run group shows them only then, because any note holds a run group back.
+- Models get no note: there are no shared cases for models yet. The guide is `docs/shared-cases.md`, "At publish".
+Why: a pack of cases is only a proof when the release that a job is pinned to has run it. Without the check a person publishes on trust. No release lists its cases today, so a stop by default would hold back every publish, and a note still tells the person what has not been shown.
+Alternatives: one capability id for "passed the cases". It cannot say which cases, or which version of them, so one failing case would hold back every object or none. Count every case that shares one rule with the object. A fault in base would then hold back objects that have no base.
+Extends: D90, D186, D221.
+Revisit if: a LUMEN release lists its cases. The stop can then become the default.
+
 ## Open
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader

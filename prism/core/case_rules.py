@@ -5,6 +5,34 @@ from __future__ import annotations
 
 from prism.core.spec import ObjectSpec
 
+# Each rule in plain words, for a note that a person reads (D222)
+WORDS = {
+    "source:file_csv": "CSV files",
+    "source:file_json": "JSON files",
+    "source:cdc": "change files",
+    "source:jdbc": "a database extract",
+    "source:kafka": "Kafka messages",
+    "source:salesforce": "Salesforce",
+    "source:rest_api": "a REST API",
+    "load:incremental_file": "files with new and changed rows",
+    "load:full_file": "full files",
+    "datalake:scd2": "a datalake with history",
+    "datalake:append": "a datalake that keeps every landed row",
+    "cdc:full_load_files": "full-load files beside the change files",
+    "cdc:no_header_row": "change files without a header row",
+    "cdc:parquet": "change files in Parquet",
+    "effective_date:business_date": "versions dated by the business date",
+    "effective_date:column": "versions dated by a column",
+    "effective_date:file_name": "versions dated by the file name",
+    "base:scd1": "a base copy",
+    "base:scd2": "a base with history",
+    "base:keep_duplicates": "a base that keeps rows that are there twice",
+    "time_zone:column": "times with a time zone column",
+    "columns:staging_only": "columns that stay in staging only",
+    "schema_change:allow_new_columns": "new columns that are let in",
+    "child_tables": "lists that become their own tables",
+}
+
 
 def rules_of(spec: ObjectSpec) -> list[str]:
     """The rule ids of a spec, sorted. Only settings that change the rows a load writes have an id."""
@@ -32,3 +60,8 @@ def rules_of(spec: ObjectSpec) -> list[str]:
     if spec.child_tables:
         rules.add("child_tables")
     return sorted(rules)
+
+
+def words(rule: str) -> str:
+    """A rule id in plain words. An id without words comes back as it is."""
+    return WORDS.get(rule, rule)

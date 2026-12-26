@@ -35,6 +35,7 @@ _log = logging.getLogger("prism.lumen")
 BUILT_IN = Path(__file__).with_name("lumen_releases.json")
 LOCAL_KEY = "lumen"
 CONTRACT = "lumen-release/v1"
+CASES_CONTRACT = "prism-shared-cases/v1"  # the pack of shared test cases a release may list (D221)
 FILE_NAME = "lumen-release.json"
 FILE_IN_REPO = f"src/lumen/_release/{FILE_NAME}"  # the same bytes as the file attached to the GitHub release
 RELEASE = re.compile(r"^v?(\d+\.\d+\.\d+)$")
@@ -97,9 +98,18 @@ def capabilities(manifest: dict[str, Any]) -> list[str]:
     return sorted(out | {str(c["capability"]) for c in changes if c.get("kind") == "added" and c.get("capability")})
 
 
+def passed_cases(manifest: dict[str, Any]) -> dict[str, str] | None:
+    """The shared test cases a release says it passed, each with the digest of the version it ran (D222). None when
+    the release file has no such list, or one of another contract."""
+    block = manifest.get("shared_cases")
+    if not isinstance(block, dict) or block.get("contract") != CASES_CONTRACT or not isinstance(block.get("passed"), dict):
+        return None
+    return {str(name): str(digest) for name, digest in block["passed"].items()}
+
+
 def _entry(version: str, status: str = "supported", released_at: str | None = None) -> dict[str, Any]:
     return {"version": version, "status": status, "released_at": released_at, "summary": "", "changes": [],
-            "breaking": False, "capabilities": [], "sha256": None}
+            "breaking": False, "capabilities": [], "cases": None, "sha256": None}
 
 
 def describe(version: str, raw: bytes, sha256: str | None) -> dict[str, Any]:
@@ -115,7 +125,7 @@ def describe(version: str, raw: bytes, sha256: str | None) -> dict[str, Any]:
         return {"summary": str(notes.get("summary") or "")[:KEEP_TEXT], "breaking": bool(notes.get("breaking")),
                 "changes": [{"kind": str(c.get("kind") or ""), "text": str(c.get("text") or "")[:KEEP_TEXT]}
                             for c in notes.get("changes") or []],
-                "capabilities": capabilities(manifest), "sha256": digest}
+                "capabilities": capabilities(manifest), "cases": passed_cases(manifest), "sha256": digest}
     except (ValueError, KeyError, TypeError, AttributeError):
         raise ValueError(f"PRISM cannot read the release file of LUMEN {version}") from None
 
@@ -229,7 +239,8 @@ def look(settings: Settings) -> dict[str, Any]:
         _log.warning("Could not read the LUMEN releases from %s: %s", where, exc)
         return _keep(settings, {**before, "tried_at": now, "error": str(exc)})
     # A published release never changes, so a file that was read once is not read again.
-    have = {(r["version"], r["sha256"]): r for r in before["releases"] if r["capabilities"]}
+    # An entry kept before D222 has no list of cases, so its file is read once more.
+    have = {(r["version"], r["sha256"]): r for r in before["releases"] if r["capabilities"] and "cases" in r}
     releases, problems = [], []
     for entry, read in found:
         known = have.get((entry["version"], entry["sha256"]))

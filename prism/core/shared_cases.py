@@ -113,11 +113,20 @@ def _read(path: Path, model):
         raise PackError(f"{path}: {where}: {first['msg']}") from None
 
 
-def read_pack(folder: Path = PACK) -> Pack:
-    """The index and every case of a pack. A contract that is not this one stops with a message."""
+def read_index(folder: Path | None = None) -> Index:
+    """Only the index of a pack: the rules and the digest of each case. A contract that is not this one stops with a
+    message."""
+    folder = folder or PACK
     index = _read(folder / INDEX, Index)
     if index.contract != CONTRACT:
         raise PackError(f"{folder / INDEX}: contract is {index.contract!r}, and this PRISM reads {CONTRACT!r}")
+    return index
+
+
+def read_pack(folder: Path | None = None) -> Pack:
+    """The index and every case of a pack."""
+    folder = folder or PACK
+    index = read_index(folder)
     cases = [_read(folder / "cases" / entry.name / "case.json", Case) for entry in index.cases]
     return Pack(folder, index.settings, cases, {entry.name: entry.digest for entry in index.cases})
 

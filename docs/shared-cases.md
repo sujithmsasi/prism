@@ -64,3 +64,38 @@ The columns of the spec, the record hash, and the history columns of a table tha
 times and the audit times of base are left out, because each runtime makes its own.
 
 The row counts of each load are compared too. A runtime may report more counts than the case names.
+
+## At publish (D222)
+
+A LUMEN release can list the cases it passed in its release file (`lumen-release.json`):
+
+```json
+"shared_cases": {
+  "contract": "prism-shared-cases/v1",
+  "prism_commit": "<the commit of this repository the cases were read from>",
+  "passed": {"qlik_two_days_by_arrival": "<digest of the case>"}
+}
+```
+
+A case is listed only when every engine of that release gives its rows. PRISM reads the list with the release
+(D186) and compares it at publish, in the preview of **Publish to domain repo**:
+
+1. It takes the rules of the object (`case_rules.rules_of`).
+2. The cases for the object are the ones whose rules the object uses too. A case with a base copy says nothing about
+   an object without base.
+3. Each of those cases must be in `passed` with the digest of the pack in this PRISM. Another digest means that the
+   release ran an older or newer version of the case.
+
+| What PRISM finds | What the preview says |
+|---|---|
+| The release lists no cases | The release does not say which shared test cases it passed |
+| A case for the object is not passed | The names of those cases, and that the rows in AWS can differ |
+| A setting of the object has no case | Which setting, in plain words |
+| Everything is passed | Nothing |
+
+By default this is a note, and the object can still be published. With `runtime.require_cases: true` in
+`config.yaml` it is a stop: the object is held back, like anything else the release cannot do. A run group shows the
+cases only with that setting, because any note holds a run group back.
+
+The check proves each rule of the object, not every mix of rules. Models have no shared cases yet, so they get no
+note.
