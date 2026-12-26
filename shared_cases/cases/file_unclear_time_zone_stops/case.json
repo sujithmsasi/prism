@@ -4,6 +4,7 @@
   "title": "IST can mean three time zones, so the load stops and the table stays",
   "rules": [
     "datalake:scd2",
+    "effective_date:arrival",
     "load:incremental_file",
     "source:file_csv",
     "time_zone:column"

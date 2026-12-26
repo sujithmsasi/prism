@@ -29,66 +29,72 @@
       "title": "A corrected file: a changed row gets a new version, and a row that is gone stays",
       "rules": [
         "datalake:scd2",
+        "effective_date:arrival",
         "load:incremental_file",
         "source:file_csv",
         "time_zone:column"
       ],
-      "digest": "6b1f29e31a0ff7698549798116fea1e3d4b1f393b7a5abd5302fac58eed7471d"
+      "digest": "fb1130af76b7ae7a422a5aa07580965e8107ad98fc314be953d2d4589f285a21"
     },
     {
       "name": "file_same_rows_in_another_order",
       "title": "The same rows again in another order add no version",
       "rules": [
         "datalake:scd2",
+        "effective_date:arrival",
         "load:incremental_file",
         "source:file_csv",
         "time_zone:column"
       ],
-      "digest": "a1e3d26c9137a467f46474c0866f76eccaea3c94900f15e554fd88b3defe3873"
+      "digest": "9d6648d56b7613025941caf5361b5fcd720d5bc02fdc737b730cf940d2e3130e"
     },
     {
       "name": "file_same_file_again_is_skipped",
       "title": "A file that was loaded before is skipped",
       "rules": [
         "datalake:scd2",
+        "effective_date:arrival",
         "load:incremental_file",
         "source:file_csv",
         "time_zone:column"
       ],
-      "digest": "cc8ece44e8899cacba866b334c70cfb80edd31f0daa6662c49255e9a5a58cb2c"
+      "digest": "132972ac1273bee38a51f866f648c54700a99b322a19719e5b0884dcec0053f9"
     },
     {
       "name": "file_new_column_stops_the_load",
       "title": "A file with a column that the spec does not have stops, and the tables stay",
       "rules": [
         "datalake:scd2",
+        "effective_date:arrival",
         "load:incremental_file",
         "source:file_csv",
         "time_zone:column"
       ],
-      "digest": "f6c4e92e6dac23b7ba0ee6061e0ee10dc315ddebd2a372a981d5bf90b0cf7c18"
+      "digest": "158771b71c0f6d2ec8864363d4bd71ae5c44258dedb6e785e36dd9cca253c6dd"
     },
     {
       "name": "file_bad_data_stops_the_load",
       "title": "A file that fails its tests stops, and the tables stay",
       "rules": [
         "datalake:scd2",
+        "effective_date:arrival",
         "load:incremental_file",
         "source:file_csv",
         "time_zone:column"
       ],
-      "digest": "030aee7410112851a65fd8690965466744070b2197dc8a01a3d7244848ed149c"
+      "digest": "49f2082c3afe66e3318320d239e85df3ab5bbf02b6db5548450f5e531be3ea00"
     },
     {
       "name": "file_every_row_kept",
       "title": "A datalake that keeps every landed row",
       "rules": [
         "datalake:append",
+        "effective_date:arrival",
         "load:incremental_file",
         "source:file_csv",
         "time_zone:column"
       ],
-      "digest": "7607383a1b18b4f30850d307165c6fb195cc7205b0a71f5d9c23a19435debc35"
+      "digest": "370dbc3af00e97e25ca47b5a69236eef00ed1efd26a2c6d1626f52241d4ccdd6"
     },
     {
       "name": "file_base_copy",
@@ -96,11 +102,12 @@
       "rules": [
         "base:scd1",
         "datalake:scd2",
+        "effective_date:arrival",
         "load:incremental_file",
         "source:file_csv",
         "time_zone:column"
       ],
-      "digest": "c207ea44e02489d1cbd33b7ac18a515565b1a5f28b363d9c38ae9da2d5a7dc46"
+      "digest": "8cc2c39cb25845b58d57a78f0a4031247e8bad6ee9bc91ff3abd0622af6c7b2a"
     },
     {
       "name": "file_base_history",
@@ -108,21 +115,23 @@
       "rules": [
         "base:scd2",
         "datalake:scd2",
+        "effective_date:arrival",
         "load:incremental_file",
         "source:file_csv",
         "time_zone:column"
       ],
-      "digest": "c12163d1093e9750c1fee707fcb9a2f2f8c30c99abd48222101f07f72563d95f"
+      "digest": "45de7d636eef95d5a41a8d1edef8a1ce309a55a437ca83ae5b87aaeb9dac2012"
     },
     {
       "name": "full_file_closes_missing_keys",
       "title": "A key that a full file no longer has is closed in the datalake",
       "rules": [
         "datalake:scd2",
+        "effective_date:arrival",
         "load:full_file",
         "source:file_csv"
       ],
-      "digest": "0489e31d9a2444862d62f08246cd58e7a3c7977cc6e6b2dab5cbd31f9116b4d2"
+      "digest": "3f8252c5d825c0e8377c76452cf83cefeda9f74814a3225f625b3d5ebdfca6e5"
     },
     {
       "name": "full_file_base_copy",
@@ -130,10 +139,11 @@
       "rules": [
         "base:scd1",
         "datalake:scd2",
+        "effective_date:arrival",
         "load:full_file",
         "source:file_csv"
       ],
-      "digest": "954764c2e82599da155eaf87607cbd4d05f6843e648c2797fe975285a334d39d"
+      "digest": "7d0cb8b9c98b12ea288834babcb03fce9897d57e928df79a5af96801d6f97837"
     },
     {
       "name": "full_file_base_history",
@@ -141,10 +151,11 @@
       "rules": [
         "base:scd2",
         "datalake:scd2",
+        "effective_date:arrival",
         "load:full_file",
         "source:file_csv"
       ],
-      "digest": "256f4c3765363c4a6725124f19b3350f41978bce70cd98c2f94ac8193f6749a8"
+      "digest": "87853a750ab3ecdf70f243d434792eefbb69f9a46dc8c42673f85d01e572c263"
     },
     {
       "name": "qlik_two_days",
@@ -163,10 +174,11 @@
       "title": "The same two days, with versions dated by the time of the load",
       "rules": [
         "datalake:scd2",
+        "effective_date:arrival",
         "load:incremental_file",
         "source:cdc"
       ],
-      "digest": "9a70a384a860abe2c7db4df5fa67d6396d9b6f6f961c4715443dd91b81228f2b"
+      "digest": "f9f5e56d1b3217ea7d73241c15ec39e84a5d25397858a0a951d6b5d35e0c6afd"
     },
     {
       "name": "qlik_older_file_comes_again",
@@ -258,22 +270,24 @@
       "title": "A time is read with the time zone code or offset in its own row",
       "rules": [
         "datalake:scd2",
+        "effective_date:arrival",
         "load:incremental_file",
         "source:file_csv",
         "time_zone:column"
       ],
-      "digest": "1317fce2d880b1cefa4ad7cc4dc21c1bde2862a37861cc247fa611b75c3598ef"
+      "digest": "942b318aa90c1d3d7fbce0f8a76c356f8cf4a261b370b59173d3920d5ed9cebf"
     },
     {
       "name": "file_unclear_time_zone_stops",
       "title": "IST can mean three time zones, so the load stops and the table stays",
       "rules": [
         "datalake:scd2",
+        "effective_date:arrival",
         "load:incremental_file",
         "source:file_csv",
         "time_zone:column"
       ],
-      "digest": "f237562e76e2f80ff937361d3a77423acb75f7ef843fd58accfa41aafee882ca"
+      "digest": "2c6ddf3dceacb3019057d21e97d033a9d150839d092dbc08ad8f89bd24c272f9"
     }
   ]
 }

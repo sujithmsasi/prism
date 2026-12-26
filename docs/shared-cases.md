@@ -30,7 +30,10 @@ Not covered yet: models, files in an older layout (D106), JSON files, REST API, 
 ## Rules
 
 Each case has rules, such as `source:cdc`, `load:full_file`, `datalake:scd2`, `base:scd2` and `time_zone:column`.
-They are worked out from the spec of the case (`prism/core/case_rules.py`), not typed. The same function gives the
+They are worked out from the spec of the case (`prism/core/case_rules.py`), not typed. A setting where one choice
+rules out the other always has a rule, also for its default, such as where a version gets its date
+(`effective_date:arrival`). A setting that adds something, such as base, has a rule only when it is on. The tool
+that wrote a change file has no rule: the spec names its columns and codes, not the tool. The same function gives the
 rules of any object spec. So the cases that say something about an object are the ones whose rules the object uses
 too.
 
@@ -56,7 +59,9 @@ into an empty folder and fails when one byte differs from `shared_cases/`.
 3. Look at `git diff shared_cases/`. Every changed row must be one that the new rule means to change.
 4. Commit the pack with the change. The digest of each changed case is new, so a runtime must pass it again.
 
-To add a case, add it in `data/synthetic/shared_cases.py` and write the pack again. Use synthetic data only.
+To add a case, add it in `data/synthetic/shared_cases.py` and write the pack again. Use synthetic data only. The specs
+of the cases are copies in `data/synthetic/case_specs/`, so a seeded spec can get another description without
+changing a case and its digest.
 
 ## What a case compares
 

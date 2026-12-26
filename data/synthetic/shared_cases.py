@@ -18,13 +18,15 @@ from prism.core.shared_cases import CaseInput
 from prism.core.spec import ObjectSpec
 from prism.core.spec_io import load_object_spec
 
-SPECS = Path(__file__).resolve().parents[2] / "specs" / "finance_accounting"
+# The specs of the cases are kept here, apart from the seeded ones: a case, and its digest, must not change when a
+# seeded spec gets another description or tag.
+SPECS = Path(__file__).resolve().parent / "case_specs"
 SETTLEMENT_ROWS = 12
 RANDOM_KEYS = 40
 
-def _spec(*path: str) -> ObjectSpec:
-    """A seeded object spec."""
-    return load_object_spec(SPECS.joinpath(*path))
+def _spec(name: str) -> ObjectSpec:
+    """One of the specs kept for the cases."""
+    return load_object_spec(SPECS / f"{name}.yaml")
 
 
 def _with(spec: ObjectSpec, datalake: dict | None = None, base: dict | None = None, **changes) -> ObjectSpec:
@@ -59,7 +61,7 @@ def _settlement_files() -> dict[str, bytes]:
 
 
 def _settlement_cases() -> list[CaseInput]:
-    spec = _with(_spec("adyen_settlement_detail.yaml"), base={"enabled": False})
+    spec = _with(_spec("adyen_settlement_detail"), base={"enabled": False})
     files = _settlement_files()
     clean, corrected = generate.file_name(101), generate.file_name(101, "_corrected")
     resent, extra, bad = generate.file_name(101, "_resent"), generate.file_name(102), generate.file_name(103)
@@ -91,7 +93,7 @@ def _settlement_cases() -> list[CaseInput]:
 
 def _full_file_cases() -> list[CaseInput]:
     """Three full files of batch totals: B is missing from the second one, and C from the third."""
-    spec = _spec("bank_gateway", "eft_batch_summary.yaml")
+    spec = _spec("eft_batch_summary")
     header = ["Batch Reference", "Currency", "Total Amount", "Instruction Count"]
 
     def file(*refs: str) -> bytes:
@@ -156,7 +158,7 @@ def _random_stories(keys: int, seed: int = 11) -> list[str]:
 
 
 def _qlik_cases() -> list[CaseInput]:
-    spec = _spec("fin", "payment_in_transit.yaml")
+    spec = _spec("payment_in_transit")
     no_base, history = _with(spec, base={"enabled": False}), _with(spec, base={"history": "scd2"})
     with tempfile.TemporaryDirectory() as folder:
         days = {path.name: path.read_bytes() for path in qlik_cdc.write_files(folder).values()}
@@ -196,7 +198,7 @@ def _dms_cases() -> list[CaseInput]:
         files = {path.name: path.read_bytes() for path in dms_cdc.write_files(folder).values()}
     order = [f"{dms_cdc.FILES['full_load']}.csv", f"{dms_cdc.FILES['changes']}.csv"]
     return [CaseInput("dms_full_load_then_changes", "AWS DMS files without a header row: a full load, then changes",
-                      _spec("treasury", "bank_transfer.yaml"), files, order)]
+                      _spec("bank_transfer"), files, order)]
 
 
 # Time zones ----------------------------------------------------------------------------------------------------------

@@ -49,6 +49,6 @@ Batch ids, load times and the audit times of base are not compared. Each runtime
 
 ## The digest of a case
 
-A SHA-256 over every file of the case folder, in the order of their paths: for each file the path from the case
-folder with `/`, a line end, the SHA-256 of its bytes as hex, and a line end. When a rule changes, the expected rows
+A SHA-256 over every file of the case folder. The paths are taken from the case folder with `/` and sorted as
+text. For each file: the path, a line end, the SHA-256 of its bytes as hex, and a line end. When a rule changes, the expected rows
 change and so does the digest. A release that passed the old version of a case has not passed the new one.

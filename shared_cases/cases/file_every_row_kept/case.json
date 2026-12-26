@@ -4,6 +4,7 @@
   "title": "A datalake that keeps every landed row",
   "rules": [
     "datalake:append",
+    "effective_date:arrival",
     "load:incremental_file",
     "source:file_csv",
     "time_zone:column"

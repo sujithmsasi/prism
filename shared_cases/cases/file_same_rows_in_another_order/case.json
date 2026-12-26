@@ -4,6 +4,7 @@
   "title": "The same rows again in another order add no version",
   "rules": [
     "datalake:scd2",
+    "effective_date:arrival",
     "load:incremental_file",
     "source:file_csv",
     "time_zone:column"

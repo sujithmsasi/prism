@@ -35,7 +35,7 @@ After the second file base has no row of payment 1.
 - As a data engineer, I have shared cases for models (base, master and mart).
 - As a data engineer, I have shared cases for files in an older layout (D106), JSON files, REST API and JDBC.
 - As a data engineer, I have shared cases for AWS DMS files in Parquet.
-- LUMEN's own tests read the folder (LUMEN's repository; the ask is in the shared PRISM and LUMEN document).
+- LUMEN's own tests read the folder (work in LUMEN's repository).
 
 ## Open questions
 - OQ1 Should the 1:1 base table also be compared on `created_ts` and `updated_ts`? -> platform owner, after LUMEN's

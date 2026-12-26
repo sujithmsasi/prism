@@ -109,12 +109,12 @@ def test_every_rule_of_the_seeded_file_and_change_objects_has_a_case(settings):
 
 
 def test_the_rules_of_a_spec(spec):
-    assert case_rules.rules_of(spec) == ["base:scd1", "datalake:scd2", "load:incremental_file", "source:file_csv",
-                                         "time_zone:column"]
+    assert case_rules.rules_of(spec) == ["base:scd1", "datalake:scd2", "effective_date:arrival", "load:incremental_file",
+                                         "source:file_csv", "time_zone:column"]
     with_base = spec.model_copy(update={"base": spec.base.model_copy(update={"enabled": True, "history": "scd2"}),
                                         "load_mode": "full_file"})
-    assert case_rules.rules_of(with_base) == ["base:scd2", "datalake:scd2", "load:full_file", "source:file_csv",
-                                              "time_zone:column"]
+    assert case_rules.rules_of(with_base) == ["base:scd2", "datalake:scd2", "effective_date:arrival", "load:full_file",
+                                              "source:file_csv", "time_zone:column"]
 
 
 def test_the_command_checks_the_pack(capsys):
@@ -163,3 +163,26 @@ def test_an_unknown_field_in_a_case_is_named(tmp_path):
     path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "engine": "spark"}), encoding="utf-8")
     with pytest.raises(shared_cases.PackError, match="case.json: engine"):
         shared_cases.read_pack(tmp_path / "pack")
+
+
+def test_a_row_that_must_be_there_twice_is_counted(tmp_path):
+    name = "file_every_row_kept"  # the second file has seven rows of the first one again, and every row is kept
+    shutil.copytree(PACK, tmp_path / "pack")
+    path = tmp_path / "pack" / "cases" / name / "expected" / "02_datalake.jsonl"
+    lines = path.read_text(encoding="utf-8").split("\n")
+    twice = next(line for line in lines if lines.count(line) == 2)
+    once = next(line for line in lines if line and lines.count(line) == 1)
+    lines[lines.index(once)] = twice  # as many rows as before: one row three times, and one row gone
+    path.write_text("\n".join(lines), encoding="utf-8")
+    pack = shared_cases.read_pack(tmp_path / "pack")
+    found = shared_cases.check_case(pack, pack.cases[NAMES.index(name)], "local", tmp_path / "work")
+    assert len(found) == 1 and "1 expected rows are missing, and 1 rows are not expected" in found[0]
+
+
+def test_a_case_name_that_is_not_there_is_refused(capsys):
+    assert cli.main(["cases", "check", "--case", "qlik_two_dayz"]) == 2
+    assert "There is no shared test case named qlik_two_dayz" in capsys.readouterr().err
+
+
+def test_a_seeded_spec_can_change_without_changing_a_case():
+    assert inputs.SPECS.is_dir() and "specs" not in inputs.SPECS.relative_to(PACK.parent).parts

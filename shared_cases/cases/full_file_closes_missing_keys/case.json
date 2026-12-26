@@ -4,6 +4,7 @@
   "title": "A key that a full file no longer has is closed in the datalake",
   "rules": [
     "datalake:scd2",
+    "effective_date:arrival",
     "load:full_file",
     "source:file_csv"
   ],

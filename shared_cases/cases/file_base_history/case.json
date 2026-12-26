@@ -5,6 +5,7 @@
   "rules": [
     "base:scd2",
     "datalake:scd2",
+    "effective_date:arrival",
     "load:incremental_file",
     "source:file_csv",
     "time_zone:column"

@@ -4,6 +4,7 @@
   "title": "A file that was loaded before is skipped",
   "rules": [
     "datalake:scd2",
+    "effective_date:arrival",
     "load:incremental_file",
     "source:file_csv",
     "time_zone:column"

@@ -7,9 +7,14 @@ from prism.core.spec import ObjectSpec
 
 
 def rules_of(spec: ObjectSpec) -> list[str]:
-    """The rule ids of a spec, sorted. Only settings that change the rows a load writes have an id."""
+    """The rule ids of a spec, sorted. Only settings that change the rows a load writes have an id.
+
+    A setting where one choice rules out the other always has an id, also for its default: the source, the load mode,
+    the history of the datalake and where a version gets its date. A setting that adds something has an id only when it
+    is on, such as base. The tool that wrote a change file has no id: the spec names its columns and codes, not the tool."""
     source = spec.source
-    rules = {f"source:{source.connector}", f"load:{spec.load_mode}", f"datalake:{spec.datalake.history}"}
+    rules = {f"source:{source.connector}", f"load:{spec.load_mode}", f"datalake:{spec.datalake.history}",
+             f"effective_date:{spec.datalake.effective_date or 'arrival'}"}
     if source.connector == "cdc":
         if source.full_load_pattern:
             rules.add("cdc:full_load_files")
@@ -17,8 +22,6 @@ def rules_of(spec: ObjectSpec) -> list[str]:
             rules.add("cdc:no_header_row")
         if source.reads_parquet:
             rules.add("cdc:parquet")
-    if spec.datalake.effective_date and spec.datalake.effective_date != "arrival":
-        rules.add(f"effective_date:{spec.datalake.effective_date}")
     if spec.base.enabled:
         rules.add(f"base:{spec.base.history}")
         if spec.base.dedupe == "none":
