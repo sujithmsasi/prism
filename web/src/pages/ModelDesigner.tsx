@@ -962,7 +962,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       {current.id === "inputs" && (
         <Step n={2} title="Inputs" description="Catalog objects from any source system, or other models. The output has one row per row of the first input.">
           <div className="grid gap-5 lg:grid-cols-2">
-            {/* The list to pick from is on the left and what is picked on the right (D221). */}
+            {/* The list to pick from is on the left and what is picked on the right (D222). */}
             <div className="space-y-2" role="group" aria-labelledby="inputs-catalog">
               <div id="inputs-catalog" className="text-sm font-medium">Catalog</div>
               <InputPicker picks={picks} spec={spec} onAdd={(p) => setSpec(addInput(spec, p))} />

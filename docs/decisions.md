@@ -1730,7 +1730,7 @@ Alternatives: guess one meaning for `IST`. A wrong guess moves a time by hours, 
 Extends: D29 (AI draft), D130 (names from a sample file).
 Revisit if: a source sends local times without a time zone column. Then a column needs a fixed time zone of its own.
 
-## D221. On the Inputs step of a model, the list to pick from is on the left and the picked inputs on the right
+## D222. On the Inputs step of a model, the list to pick from is on the left and the picked inputs on the right
 - The Catalog list (search and Add) is the left half. The Selected list (alias, what to read, Remove) is the right half.
 - On a narrow window the two stack in the same order: the list first, the picked inputs below it.
 - Each half is a named group ("Catalog", "Selected (n)"), so a screen reader says which list it is in.

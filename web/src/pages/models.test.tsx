@@ -162,7 +162,7 @@ describe("models pages", () => {
     expect(screen.getByRole("dialog").textContent).toContain("FROM gjl");
   });
 
-  it("shows the list to pick from first and the selected inputs after it (D221)", async () => {
+  it("shows the list to pick from first and the selected inputs after it (D222)", async () => {
     mockFetch({
       "GET /api/domains/d/model-inputs": { objects: [LINE, ACCT], models: [] },
       "GET /api/model-skills": [],
