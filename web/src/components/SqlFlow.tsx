@@ -2,7 +2,7 @@
 // the right. A line goes from each table to the part that reads it. The size of a box is worked out from its text, so
 // nothing is measured on the page. A box names the columns its table is joined on, can be moved, and in a visual
 // mapping a line pulled from one input to another makes a join (D226).
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { Database, Filter, GitMerge, Layers, Table2, Undo2 } from "lucide-react";
 import type { ModelInput, SqlBlockView } from "@/api";
 import { cn } from "@/lib/utils";
@@ -176,9 +176,13 @@ export function SqlFlow({ nodes, selected, onSelect, onLink, label = "Flow of th
   const [pull, setPull] = useState<Pull | null>(null);
   const drag = useRef<{ id: string; x: number; y: number; from: Spot; moved: boolean } | null>(null);
   const dragged = useRef(false); // the click that ends a move must not open the box
+  const linked = useRef<string | null>(null); // the box a line was just let go on: the click that follows is not a new line
   const canvas = useRef<HTMLDivElement>(null);
   const ids = nodes.map((n) => n.id).join("|");
-  useEffect(() => setMoved({}), [ids]);
+  useEffect(() => {
+    setMoved({});
+    setPull(null); // a line from a box that may be gone
+  }, [ids]);
 
   const at = (id: string): Spot => moved[id] ?? spots.get(id)!;
   const tall = (id: string) => heights.get(id) ?? BOX.height;
@@ -205,21 +209,35 @@ export function SqlFlow({ nodes, selected, onSelect, onLink, label = "Flow of th
       setPull((p) => (p && !p.moved ? { ...p, armed: true } : null)); // let go on no input: the line is dropped
     };
     const key = (e: KeyboardEvent) => e.key === "Escape" && setPull(null);
+    const down = () => (linked.current = null);
+    window.addEventListener("mousedown", down, true);
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
     window.addEventListener("keydown", key);
     return () => {
+      window.removeEventListener("mousedown", down, true);
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
       window.removeEventListener("keydown", key);
     };
   }, []);
 
+  const pulling = pull && spots.has(pull.from) ? pull : null;
   const link = (to: FlowNode) => {
-    if (!pull || !onLink || to.kind !== "input" || to.id === pull.from) return false;
-    onLink(title(pull.from), to.title);
+    if (!pulling || !onLink || to.kind !== "input" || to.id === pulling.from) return false;
+    onLink(title(pulling.from), to.title);
     setPull(null);
     return true;
+  };
+  /** Did a line end on this box a moment ago? Then the click that comes with letting go is not a new line. */
+  const ended = (id: string) => {
+    const was = linked.current;
+    linked.current = null;
+    return was === id;
+  };
+  /** The mouse is let go on a box or its dot at the end of a pull. */
+  const drop = (to: FlowNode) => {
+    if (pulling?.moved && link(to)) linked.current = to.id;
   };
   const far = Object.entries(moved).reduce((m, [id, s]) => ({ x: Math.max(m.x, s.x + box.width + BOX.pad), y: Math.max(m.y, s.y + tall(id) + BOX.pad) }), { x: width, y: height });
   const start = (id: string): Spot => ({ x: at(id).x + box.width, y: at(id).y + tall(id) / 2 });
@@ -250,7 +268,7 @@ export function SqlFlow({ nodes, selected, onSelect, onLink, label = "Flow of th
                 />
               );
             })}
-            {pull?.moved && <path d={path(start(pull.from), { x: pull.x + 2, y: pull.y }, [], box.width)} fill="none" stroke="var(--primary)" strokeWidth={1.5} strokeDasharray="4 3" />}
+            {pulling?.moved && <path d={path(start(pulling.from), { x: pulling.x + 2, y: pulling.y }, [], box.width)} fill="none" stroke="var(--primary)" strokeWidth={1.5} strokeDasharray="4 3" />}
           </svg>
           {nodes.map((n) => {
             const spot = at(n.id);
@@ -266,7 +284,7 @@ export function SqlFlow({ nodes, selected, onSelect, onLink, label = "Flow of th
                 </span>
               </>
             );
-            const target = !!pull && !!onLink && n.kind === "input" && n.id !== pull.from;
+            const target = !!pulling && !!onLink && n.kind === "input" && n.id !== pulling.from;
             const cls = cn(
               "absolute flex cursor-grab items-start gap-2 rounded-lg border px-2.5 py-2 text-left shadow-xs active:cursor-grabbing",
               n.kind === "input" ? "bg-muted" : "bg-card",
@@ -277,25 +295,33 @@ export function SqlFlow({ nodes, selected, onSelect, onLink, label = "Flow of th
             const hover = [`${n.title}: ${n.detail}`, ...(n.notes ?? [])].join("\n");
             const down = (e: ReactMouseEvent) => {
               dragged.current = false;
-              if (e.button === 0 && !pull) drag.current = { id: n.id, x: e.clientX, y: e.clientY, from: spot, moved: false };
+              if (e.button === 0 && !pulling) drag.current = { id: n.id, x: e.clientX, y: e.clientY, from: spot, moved: false };
             };
             const click = () => {
               if (dragged.current) return void (dragged.current = false);
+              if (ended(n.id)) return;
               if (!link(n)) onSelect?.(n.id);
             };
             return (
               <div key={n.id}>
                 {onSelect ? (
-                  <button type="button" onMouseDown={down} onMouseUp={() => void link(n)} onClick={click} aria-pressed={n.id === selected} title={hover}
+                  <button type="button" onMouseDown={down} onMouseUp={() => drop(n)} onClick={click} aria-pressed={n.id === selected} title={hover}
                     className={cn(cls, "transition-colors hover:border-primary/60")} style={place}>{body}</button>
                 ) : (
-                  <div onMouseDown={down} onMouseUp={() => void link(n)} onClick={click} title={hover} className={cls} style={place}>{body}</div>
+                  // While a line is drawn, a box it can end on is a button, so the join can be made from the keyboard too.
+                  <div onMouseDown={down} onMouseUp={() => drop(n)} onClick={click} title={hover} className={cls} style={place}
+                    {...(target ? { role: "button", tabIndex: 0, "aria-label": `Join ${n.title} with ${title(pulling!.from)}`,
+                      onKeyDown: (e: ReactKeyboardEvent) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), void link(n)) } : {})}>{body}</div>
                 )}
                 {onLink && n.kind === "input" && (
                   <button type="button" aria-label={`Draw a line from ${n.title}`} title="Pull a line from here to another input to join the two."
-                    onMouseDown={(e) => { e.stopPropagation(); if (e.button === 0) setPull({ from: n.id, ...here(e), moved: false, armed: false }); }}
-                    onClick={() => setPull((p) => (p && p.from === n.id && p.armed ? p : { from: n.id, x: 0, y: 0, moved: false, armed: true }))}
-                    className={cn("absolute size-3.5 cursor-crosshair rounded-full border-2 border-primary bg-card hover:bg-primary", pull?.from === n.id && "bg-primary")}
+                    onMouseDown={(e) => { if (e.button === 0 && !target) setPull({ from: n.id, ...here(e), moved: false, armed: false }); }}
+                    onMouseUp={() => drop(n)}
+                    onClick={() => {
+                      if (ended(n.id)) return;
+                      if (!link(n)) setPull((p) => (p && p.from === n.id && p.armed ? p : { from: n.id, x: 0, y: 0, moved: false, armed: true }));
+                    }}
+                    className={cn("absolute size-3.5 cursor-crosshair rounded-full border-2 border-primary bg-card hover:bg-primary", pulling?.from === n.id && "bg-primary")}
                     style={{ left: spot.x + box.width - 7, top: spot.y + tall(n.id) / 2 - 7 }} />
                 )}
               </div>
@@ -303,9 +329,9 @@ export function SqlFlow({ nodes, selected, onSelect, onLink, label = "Flow of th
           })}
         </div>
       </div>
-      {(pull || Object.keys(moved).length > 0) && (
+      {(pulling || Object.keys(moved).length > 0) && (
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-          {pull && <span>Now click the input to join with {title(pull.from)}, or let go of the line on it. Esc stops.</span>}
+          {pulling && <span>Now click the input to join with {title(pulling.from)}, or let go of the line on it. Esc stops.</span>}
           {Object.keys(moved).length > 0 && (
             <button type="button" className="inline-flex cursor-pointer items-center gap-1 font-medium text-primary hover:underline" onClick={() => setMoved({})}>
               <Undo2 className="size-3.5" /> Put the boxes back
