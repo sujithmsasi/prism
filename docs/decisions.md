@@ -1740,6 +1740,13 @@ Alternatives: change the name on each key press. A half typed name that another 
 Extends: D50 (visual mapping), D197 (the Visual tab reads SQL).
 Revisit if: the visual mapping gets join conditions that are not `column = column`. Turning a join round then needs a rule for them.
 
+## D222. On the Inputs step of a model, the list to pick from is on the left and the picked inputs on the right
+- The Catalog list (search and Add) is the left half. The Selected list (alias, what to read, Remove) is the right half.
+- On a narrow window the two stack in the same order: the list first, the picked inputs below it.
+- Each half is a named group ("Catalog", "Selected (n)"), so a screen reader says which list it is in.
+Why: a person reads from left to right, so the place to choose from comes first and the result after it. This is the order of a transfer list in the common design systems, and of a shop page with its cart on the right. With the picked inputs on the left, the page opened on an empty box and the first thing to press was at the far side.
+Revisit if: PRISM is shown in a right-to-left language; then the halves swap with the reading direction.
+
 ## D223. A visual mapping can give totals for each group
 - **A target column can be a total.** The column has `total`: `sum`, `count`, `count_distinct`, `min`, `max`, `avg`, or `own` when its expression already holds the total, such as `SUM(a) / COUNT(*)`. A column with no total is a plain value, so every older spec loads and is written as before.
 - **The other columns say what a group is.** When a mapping has a total, `compile_mapping` adds `GROUP BY` with the expressions of the columns that have none. A fixed value (a number, a text in quotes) is left out, and the same expression is there once. With no such column, the model is one row of totals. The SQL is plain, so the local engine and Spark run the same text.
@@ -1750,6 +1757,7 @@ Why: a table with one row for each merchant and card scheme is the usual next st
 Alternatives: find the totals from the text of each expression, with no field. The page shows the SQL without a round trip, so it would need its own reader of SQL, and the two readers would differ. A separate list of group columns in the mapping. It says the same thing twice, and the two lists can disagree.
 Extends: D50 (visual mapping), D115 (the Aggregate step, which stays for models in steps).
 Revisit if: a filter on a total is needed on the Visual tab, or the model runner of LUMEN refuses a spec with `total` (it runs the compiled SQL).
+
 
 ## Open
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
