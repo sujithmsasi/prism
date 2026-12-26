@@ -1,0 +1,97 @@
+{
+  "contract": "prism-shared-cases/v1",
+  "name": "dms_full_load_then_changes",
+  "title": "AWS DMS files without a header row: a full load, then changes",
+  "rules": [
+    "base:scd1",
+    "cdc:full_load_files",
+    "cdc:no_header_row",
+    "datalake:scd2",
+    "effective_date:column",
+    "load:incremental_file",
+    "source:cdc"
+  ],
+  "spec": "spec.yaml",
+  "compare": {
+    "datalake": [
+      "op",
+      "dms_commit_ts",
+      "transfer_id",
+      "transfer_reference",
+      "debit_account_id",
+      "credit_account_id",
+      "currency_code",
+      "amount",
+      "transfer_status",
+      "requested_date",
+      "executed_at",
+      "transact_seq",
+      "record_hash",
+      "record_effective_date",
+      "record_expiration_date",
+      "latest_row_indicator"
+    ],
+    "base": [
+      "op",
+      "dms_commit_ts",
+      "transfer_id",
+      "transfer_reference",
+      "debit_account_id",
+      "credit_account_id",
+      "currency_code",
+      "amount",
+      "transfer_status",
+      "requested_date",
+      "executed_at",
+      "transact_seq",
+      "record_hash"
+    ]
+  },
+  "steps": [
+    {
+      "file": "files/LOAD00000001.csv",
+      "now": "2026-11-30T06:00:00Z",
+      "business_date": "2026-11-30",
+      "status": "succeeded",
+      "counts": {
+        "file": 6,
+        "staging": 6,
+        "datalake": 6,
+        "datalake_inserted": 6,
+        "datalake_updated": 0,
+        "datalake_skipped": 0,
+        "base_inserted": 6,
+        "base_updated": 0,
+        "base_skipped": 0,
+        "base_total": 6
+      },
+      "tables": {
+        "datalake": "expected/01_datalake.jsonl",
+        "base": "expected/01_base.jsonl"
+      }
+    },
+    {
+      "file": "files/20261130-080512345.csv",
+      "now": "2026-12-01T06:00:00Z",
+      "business_date": "2026-12-01",
+      "status": "succeeded",
+      "counts": {
+        "file": 8,
+        "staging": 8,
+        "datalake": 8,
+        "datalake_inserted": 2,
+        "datalake_updated": 6,
+        "datalake_skipped": 0,
+        "datalake_deleted": 1,
+        "base_inserted": 2,
+        "base_updated": 4,
+        "base_skipped": 2,
+        "base_total": 7
+      },
+      "tables": {
+        "datalake": "expected/02_datalake.jsonl",
+        "base": "expected/02_base.jsonl"
+      }
+    }
+  ]
+}

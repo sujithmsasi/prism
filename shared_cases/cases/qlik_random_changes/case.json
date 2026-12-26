@@ -1,0 +1,149 @@
+{
+  "contract": "prism-shared-cases/v1",
+  "name": "qlik_random_changes",
+  "title": "40 keys with random changes, and an older file that comes again",
+  "rules": [
+    "base:scd1",
+    "datalake:scd2",
+    "effective_date:column",
+    "load:incremental_file",
+    "source:cdc"
+  ],
+  "spec": "spec.yaml",
+  "compare": {
+    "datalake": [
+      "header__change_seq",
+      "header__change_oper",
+      "header__timestamp",
+      "header__change_mask",
+      "header__stream_position",
+      "header__operation",
+      "header__transaction_id",
+      "payment_id",
+      "payment_reference",
+      "legal_entity_code",
+      "bank_account_id",
+      "currency_code",
+      "amount",
+      "transit_status",
+      "value_date",
+      "expected_settlement_date",
+      "record_hash",
+      "record_effective_date",
+      "record_expiration_date",
+      "latest_row_indicator"
+    ],
+    "base": [
+      "header__change_seq",
+      "header__change_oper",
+      "header__timestamp",
+      "header__change_mask",
+      "header__stream_position",
+      "header__operation",
+      "header__transaction_id",
+      "payment_id",
+      "payment_reference",
+      "legal_entity_code",
+      "bank_account_id",
+      "currency_code",
+      "amount",
+      "transit_status",
+      "value_date",
+      "expected_settlement_date",
+      "record_hash"
+    ]
+  },
+  "steps": [
+    {
+      "file": "files/payment_in_transit__ct_20261130T000000.csv",
+      "now": "2026-11-30T06:00:00Z",
+      "business_date": "2026-11-30",
+      "status": "succeeded",
+      "counts": {
+        "file": 80,
+        "staging": 80,
+        "datalake": 80,
+        "datalake_inserted": 45,
+        "datalake_updated": 35,
+        "datalake_skipped": 0,
+        "datalake_deleted": 15,
+        "base_inserted": 30,
+        "base_updated": 0,
+        "base_skipped": 50,
+        "base_total": 30
+      },
+      "tables": {
+        "datalake": "expected/01_datalake.jsonl",
+        "base": "expected/01_base.jsonl"
+      }
+    },
+    {
+      "file": "files/payment_in_transit__ct_20261130T010000.csv",
+      "now": "2026-12-01T06:00:00Z",
+      "business_date": "2026-12-01",
+      "status": "succeeded",
+      "counts": {
+        "file": 78,
+        "staging": 78,
+        "datalake": 78,
+        "datalake_inserted": 19,
+        "datalake_updated": 59,
+        "datalake_skipped": 0,
+        "datalake_deleted": 17,
+        "base_inserted": 8,
+        "base_updated": 21,
+        "base_skipped": 49,
+        "base_total": 32
+      },
+      "tables": {
+        "datalake": "expected/02_datalake.jsonl",
+        "base": "expected/02_base.jsonl"
+      }
+    },
+    {
+      "file": "files/payment_in_transit__ct_20261130T020000.csv",
+      "now": "2026-12-02T06:00:00Z",
+      "business_date": "2026-12-02",
+      "status": "succeeded",
+      "counts": {
+        "file": 73,
+        "staging": 73,
+        "datalake": 73,
+        "datalake_inserted": 15,
+        "datalake_updated": 58,
+        "datalake_skipped": 0,
+        "datalake_deleted": 21,
+        "base_inserted": 7,
+        "base_updated": 26,
+        "base_skipped": 40,
+        "base_total": 26
+      },
+      "tables": {
+        "datalake": "expected/03_datalake.jsonl",
+        "base": "expected/03_base.jsonl"
+      }
+    },
+    {
+      "file": "files/payment_in_transit__ct_20261130T030000.csv",
+      "now": "2026-12-03T06:00:00Z",
+      "business_date": "2026-12-03",
+      "status": "succeeded",
+      "counts": {
+        "file": 76,
+        "staging": 76,
+        "datalake": 76,
+        "datalake_inserted": 0,
+        "datalake_updated": 0,
+        "datalake_skipped": 76,
+        "base_inserted": 0,
+        "base_updated": 0,
+        "base_skipped": 76,
+        "base_total": 26
+      },
+      "tables": {
+        "datalake": "expected/04_datalake.jsonl",
+        "base": "expected/04_base.jsonl"
+      }
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "contract": "prism-shared-cases/v1",
+  "name": "file_time_zone_codes",
+  "title": "A time is read with the time zone code or offset in its own row",
+  "rules": [
+    "datalake:scd2",
+    "effective_date:arrival",
+    "load:incremental_file",
+    "source:file_csv",
+    "time_zone:column"
+  ],
+  "spec": "spec.yaml",
+  "compare": {
+    "datalake": [
+      "event_id",
+      "event_time",
+      "time_zone",
+      "record_hash",
+      "record_effective_date",
+      "record_expiration_date",
+      "latest_row_indicator"
+    ]
+  },
+  "steps": [
+    {
+      "file": "files/shop_event_1.csv",
+      "now": "2026-11-30T06:00:00Z",
+      "business_date": "2026-11-30",
+      "status": "succeeded",
+      "counts": {
+        "file": 14,
+        "staging": 14,
+        "datalake": 14,
+        "datalake_inserted": 14,
+        "datalake_updated": 0,
+        "datalake_skipped": 0
+      },
+      "tables": {
+        "datalake": "expected/01_datalake.jsonl"
+      }
+    }
+  ]
+}

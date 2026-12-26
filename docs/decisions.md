@@ -1747,6 +1747,30 @@ Revisit if: the visual mapping gets join conditions that are not `column = colum
 Why: a person reads from left to right, so the place to choose from comes first and the result after it. This is the order of a transfer list in the common design systems, and of a shop page with its cart on the right. With the picked inputs on the left, the page opened on an empty box and the first thing to press was at the far side.
 Revisit if: PRISM is shown in a right-to-left language; then the halves swap with the reading direction.
 
+## D229. Shared test cases with known answers are the proof that every runtime gives the same rows
+- **A pack of cases.** `shared_cases/` holds small loads with a known answer: an object spec, the input files in order, and the rows that must be in the datalake and in base after each file. The contract is `prism-shared-cases/v1`. The guide is `docs/shared-cases.md`, and the folder's `README.md` says how another runtime runs the cases.
+- **The local engine writes the answers.** `python -m prism cases write` loads the inputs in `data/synthetic/shared_cases.py` on the local engine and writes the pack. Nobody types an expected row. A change shows as a diff of the pack, and a person reviews it.
+- **Both engines are checked.** `make verify` runs every case on the local engine, and on Spark where it is installed. It also writes the pack again into an empty folder and fails when one byte differs.
+- **What is compared.** After every file: how the load ended, its row counts, and every row of each table, on the columns of the spec, the record hash and the history columns. Batch ids, load times and the audit times of base are left out, because each runtime makes its own.
+- **Rules and digests.** Each case has the rule ids of its spec, such as `source:cdc`, `load:full_file` and `base:scd2` (`case_rules.rules_of`), and a digest over the bytes of its files. The specs of the cases are copies of their own, so a seeded spec can change without changing a digest. A release of a runtime can then say which cases it passed, and of which version.
+- **First cases.** 22 cases: files, full files, Qlik and AWS DMS change files with the 21 change stories as whole files, and time zone codes. Models, older file layouts (D106), JSON, REST API, JDBC, Salesforce and Parquet files have no case yet.
+- PRISM still calls no other runtime. The pack is a folder of files that another repository's tests can read.
+Why: the rules of a load are written in the local engine, in the Spark engine and again in the AWS runtime, and no test compared them. On 2026-12-26 the same files went through all of them. Eight kinds of load gave the same rows. Four gave different rows in AWS code while every run said that it had succeeded: an older change file that comes again, an update and its delete in one file, a full file with base history, and time zone codes. A test that passes in PRISM is no proof for AWS until both sides run the same files against the same answers.
+Alternatives: check only the shape of the files that pass between the products. The shapes were right in all four cases. Write the rules once, in a library that every runtime calls. It is the cleaner end state, but it changes which product owns the engines, and it still needs these cases to show that the move changed no row.
+Extends: D61, D64, D205, D214, D220.
+Revisit if: one library runs the loads everywhere. The cases then stay as its tests.
+
+## D230. Publish says when the pinned LUMEN release has not passed the shared test cases of an object
+- **The release lists what it passed.** A LUMEN release file may carry `shared_cases`: the contract `prism-shared-cases/v1`, the PRISM commit the cases came from, and `passed`, the name of each case with its digest. A case is listed only when every engine of the release gives its rows. PRISM keeps the list with the release (D186).
+- **Which cases count for an object.** The ones whose rules the object uses too (`case_rules.rules_of`, D229). A case with a base copy says nothing about an object without base. Each of them must be passed with the digest of this PRISM's pack. A rule of the object that none of them has is named as not covered.
+- **A note by default.** The publish preview says in plain words what is not shown: the release lists nothing, some cases are not passed, or a setting has no case. The object can still be published.
+- **A stop with a setting.** With `runtime.require_cases: true` in `config.yaml` the same sentences are reasons, and the object is held back like anything else the release cannot do (D90). A run group shows them only then, because any note holds a run group back. The setting also holds back an object with a setting that no case covers yet, such as a database extract, and every object when this PRISM has no pack to compare with.
+- Models get no note: there are no shared cases for models yet. The guide is `docs/shared-cases.md`, "At publish".
+Why: a pack of cases is only a proof when the release that a job is pinned to has run it. Without the check a person publishes on trust. No release lists its cases today, so a stop by default would hold back every publish, and a note still tells the person what has not been shown.
+Alternatives: one capability id for "passed the cases". It cannot say which cases, or which version of them, so one failing case would hold back every object or none. Count every case that shares one rule with the object. A fault in base would then hold back objects that have no base.
+Extends: D90, D186, D229.
+Revisit if: a LUMEN release lists its cases. The stop can then become the default.
+
 ## Open
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader

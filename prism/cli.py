@@ -422,6 +422,32 @@ def cmd_day_check(args, settings: Settings) -> int:
     return 1 if day_check.has_difference(found, args.table) else 0
 
 
+def cmd_cases(args, settings: Settings) -> int:
+    """The shared test cases (D229): write the pack again, or run it on an engine. check ends with 1 when a case fails."""
+    import tempfile
+
+    from prism.core import shared_cases
+
+    folder = Path(args.folder) if args.folder else shared_cases.PACK
+    with tempfile.TemporaryDirectory() as work:
+        if args.action == "write":
+            from data.synthetic import shared_cases as inputs
+
+            pack = shared_cases.write_pack(folder, inputs.cases(), Path(work))
+            print(f"Wrote {len(pack.cases)} cases to {folder}. Look at the changes with git diff before you commit them.")
+            return 0
+        try:
+            found = shared_cases.check_pack(shared_cases.read_pack(folder), args.engine, Path(work), args.case, settings.spark)
+        except shared_cases.PackError as exc:
+            print(exc, file=sys.stderr)
+            return 2
+    for name, lines in found.items():
+        print(f"{'FAIL' if lines else 'PASS'}  {name}")
+        for line in lines:
+            print(f"      {line}")
+    return 1 if any(found.values()) else 0
+
+
 def cmd_glossary(args, settings: Settings) -> int:
     from prism.core import catalog, glossary, glossary_sheet
 
@@ -575,6 +601,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--format", choices=["text", "csv", "json"], default="text")
     s.add_argument("--out", help="write to this file instead of the screen")
     s.set_defaults(func=cmd_day_check)
+
+    s = sub.add_parser("cases", help="the shared test cases: write them again, or check that an engine gives their rows")
+    s.add_argument("action", choices=["write", "check"])
+    s.add_argument("--engine", choices=["local", "spark"], default="local", help="check: the engine to load the files on")
+    s.add_argument("--case", action="append", help="check: only this case (repeat for more)")
+    s.add_argument("--folder", help="the folder of the pack (default: shared_cases in this repository)")
+    s.set_defaults(func=cmd_cases)
 
     s = sub.add_parser("lineage", help="print where every column of a domain comes from")
     s.add_argument("domain")

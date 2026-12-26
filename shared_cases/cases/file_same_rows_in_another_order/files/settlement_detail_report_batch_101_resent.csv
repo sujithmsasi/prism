@@ -1,0 +1,13 @@
+Company Account,Merchant Account,Psp Reference,Merchant Reference,Payment Method,Creation Date,TimeZone,Type,Modification Reference,Gross Currency,Gross Debit (GC),Gross Credit (GC),Exchange Rate,Net Currency,Net Debit (NC),Net Credit (NC),Commission (NC),Markup (NC),Scheme Fees (NC),Interchange (NC),Payment Method Variant,Modification Merchant Reference,Batch Number
+DemoCompanyCOM,DemoStoreEU,5JJ6TTHUD5EKCNP7,ORDER-101-0007,ideal,2026-11-18 08:50:00,CET,Settled,,EUR,,260.99,1.00000000,EUR,,259.32,0.11,0.52,0.26,0.78,ideal,,101
+DemoCompanyCOM,DemoStoreEU,,,,2026-11-19 07:00:00,CET,MerchantPayout,PAYOUT000101,,,,,EUR,1385.02,,,,,,,,101
+DemoCompanyCOM,DemoStoreEU,8GNDRT53EHV3SR6N,ORDER-101-0003,mc,2026-11-18 08:23:00,CET,Refunded,982TPHGESLJ6V93B,USD,439.54,,0.92150000,EUR,405.04,,0.11,0.81,0.41,1.22,mccredit,REF-101-0003,101
+DemoCompanyCOM,DemoStoreEU,FVR7FFVKNANW8ZNN,ORDER-101-0010,visa,2026-11-18 09:15:00,CET,Settled,,USD,,59.12,0.92150000,EUR,,54.05,0.11,0.11,0.05,0.16,visacredit,,101
+DemoCompanyCOM,DemoStoreEU,LGUGMJPKE2VQQ52A,ORDER-101-0008,visa,2026-11-18 09:02:00,CET,Settled,,EUR,,45.76,1.00000000,EUR,,45.37,0.11,0.09,0.05,0.14,visacredit,,101
+DemoCompanyCOM,DemoStoreEU,5KN2RVPDYE53Q5W5,ORDER-101-0004,visa,2026-11-18 08:32:00,CET,Settled,,USD,,354.00,0.92150000,EUR,,324.14,0.11,0.65,0.33,0.98,visacredit,,101
+DemoCompanyCOM,DemoStoreEU,QUKF6H9PZCSNPKZA,ORDER-101-0009,visa,2026-11-18 09:05:00,CET,Settled,,EUR,,176.06,1.00000000,EUR,,174.89,0.11,0.35,0.18,0.53,visacredit,,101
+DemoCompanyCOM,DemoStoreEU,S7NH3FU3PXBDPKF2,ORDER-101-0001,visa,2026-11-18 08:13:00,CET,Settled,,USD,,476.68,0.92150000,EUR,,436.51,0.11,0.88,0.44,1.32,visacredit,,101
+DemoCompanyCOM,DemoStoreEU,ETWH78CL4SQGWA9U,ORDER-101-0000,mc,2026-11-18 08:06:00,CET,Settled,,EUR,,472.47,1.00000000,EUR,,469.53,0.11,0.94,0.47,1.42,mccredit,,101
+DemoCompanyCOM,DemoStoreEU,RHPPUZZREMBTVZ3H,ORDER-101-0006,ideal,2026-11-18 08:43:00,CET,Settled,,EUR,,15.42,1.00000000,EUR,,15.21,0.11,0.03,0.02,0.05,ideal,,101
+DemoCompanyCOM,DemoStoreEU,8GMNN4Y3WXUG2RL7,ORDER-101-0002,visa,2026-11-18 08:15:00,CET,Settled,,USD,,20.27,0.92150000,EUR,,18.45,0.11,0.04,0.02,0.06,visacredit,,101
+DemoCompanyCOM,DemoStoreEU,,,,2026-11-18 08:35:00,CET,Fee,FEE1010005,,,,,EUR,7.41,,,,,,,,101
