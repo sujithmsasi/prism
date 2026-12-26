@@ -121,13 +121,16 @@ function AllNotes() {
                   {rows.map((r) => (
                     <TableRow key={r.id}>
                       <TableCell>
-                        <a href={href.knowledge(r.id)} className="font-medium">{r.title}</a>
+                        <a href={href.knowledge(r.id)} className="break-words font-medium">{r.title}</a>
                         <div className="text-xs text-muted-foreground">{KIND_LABELS[r.kind]} · {r.area}</div>
                       </TableCell>
                       <TableCell><About about={r.applies_to} /></TableCell>
-                      <TableCell>{r.source.title ?? <span className="text-muted-foreground">Not written yet</span>}</TableCell>
-                      <TableCell><StateBadge row={r} /></TableCell>
-                      <TableCell>{r.status === "retired" ? r.retire_reason : r.approved_by ?? ""}</TableCell>
+                      <TableCell className="max-w-xs break-words">{r.source.title ?? <span className="text-muted-foreground">Not written yet</span>}</TableCell>
+                      <TableCell className="max-w-xs break-words">
+                        <StateBadge row={r} />
+                        {r.status === "retired" && r.retire_reason && <div className="mt-1 text-xs text-muted-foreground">{r.retire_reason}</div>}
+                      </TableCell>
+                      <TableCell>{r.approved_by ?? ""}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -141,7 +144,7 @@ function AllNotes() {
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <div className="grid grid-cols-[10rem_minmax(0,1fr)] gap-2 text-sm"><span className="text-muted-foreground">{label}</span><span>{children}</span></div>;
+  return <div className="grid grid-cols-[10rem_minmax(0,1fr)] gap-2 text-sm"><span className="text-muted-foreground">{label}</span><span className="min-w-0 break-words">{children}</span></div>;
 }
 
 function NoteCard({ note, heading }: { note: Note; heading: string }) {
@@ -151,7 +154,7 @@ function NoteCard({ note, heading }: { note: Note; heading: string }) {
         <h2 className="text-sm font-semibold">{heading}</h2>
         <StateBadge row={note} />
       </div>
-      <p className="max-w-3xl whitespace-pre-wrap text-sm leading-6">{note.text}</p>
+      <p className="max-w-3xl whitespace-pre-wrap break-words text-sm leading-6">{note.text}</p>
       <div className="space-y-1.5 border-t pt-4">
         <Field label="Kind">{KIND_LABELS[note.kind]}</Field>
         <Field label="About"><About about={note.applies_to} /></Field>
