@@ -113,3 +113,28 @@ def test_a_total_that_is_marked_and_a_running_total_are_no_problem(columns):
 def test_the_spark_sql_of_a_grouped_mapping_groups_too(settings):
     compiled = modelling.spark_compiled(settings, ModelSpec.model_validate(spec_with(TOTALS, key=["merchant_account", "currency_code"])))
     assert "GROUP BY" in compiled["sql"] and "COUNT(DISTINCT pan.pan_id)" in compiled["sql"]
+
+
+def test_a_mapping_of_typed_totals_and_fixed_values_only_builds_as_it_always_did(settings):
+    columns = [{"name": "source", "expr": "'aps'"}, {"name": "payments", "expr": "COUNT(*)"}, {"name": "amount", "expr": "SUM(txn.amount)"}]
+    assert mapping_problem(ModelSpec.model_validate(spec_with(columns, key=["source"])).build.mapping) is None
+    result = modelling.preview(settings, D, spec_with(columns, key=["source"]))
+    assert result["ok"] and result["row_count"] == 1, result
+
+
+def test_a_total_in_a_query_in_brackets_is_a_plain_value():
+    columns = [{"name": "merchant_account", "expr": "txn.merchant_account"},
+               {"name": "share", "expr": "txn.amount / (SELECT SUM(t.amount) FROM txn AS t)"}]
+    assert mapping_problem(ModelSpec.model_validate(spec_with(columns)).build.mapping) is None
+
+
+def test_a_parameter_is_a_fixed_value_and_stays_out_of_the_group_by():
+    columns = [{"name": "merchant_account", "expr": "txn.merchant_account"}, {"name": "business_date", "expr": ":business_date"},
+               {"name": "amount", "expr": "txn.amount", "total": "sum"}]
+    assert compile_mapping(ModelSpec.model_validate(spec_with(columns)).build.mapping).endswith("GROUP BY\n  txn.merchant_account")
+
+
+def test_the_plain_words_also_reach_a_model_with_a_surrogate_key(settings):
+    columns = [{"name": "merchant_account", "expr": "txn.merchant_account"}, {"name": "amount", "expr": "SUM(txn.amount)"}]
+    result = modelling.preview(settings, D, spec_with(columns) | {"surrogate_key": "merchant_sk"})
+    assert not result["ok"] and "holds a total of many rows" in result["error"], result

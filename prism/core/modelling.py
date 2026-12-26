@@ -1144,6 +1144,7 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
     from prism.core import history_job  # it imports job_bundle, which must not need this module first
 
     try:
+        _check_mapping(spec)
         written, (spec, _, repeats) = spec, live_model.expand(settings, spec)
         added = history_job.compiled(settings, written)
     except surrogate_keys.LinkError as exc:
@@ -1792,6 +1793,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
     `rebuild` (local engine) keeps only the rows this run builds (D192)."""
     duckdb = _duckdb()
     _check_keys(settings, spec)
+    _check_mapping(spec)
     written, (spec, live, repeats) = spec, live_model.expand(settings, spec)
     steps_mode = spec.build.mode == "steps"
     params, sql = _start_build(spec, params, engine.as_of.date() if engine.as_of is not None else None)
@@ -1901,6 +1903,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
     there. Join warnings and step samples are for Verify, and are not worked out here. `rebuild` keeps only the rows
     this run builds (D192)."""
     _check_keys(settings, spec)
+    _check_mapping(spec)
     written, (spec, _, repeats) = spec, live_model.expand(settings, spec)
     params, sql = _start_build(spec, params)
     views, info = _spark_inputs(settings, engine, spec, 0, params, rebuild)

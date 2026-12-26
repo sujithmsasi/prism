@@ -51,6 +51,9 @@ describe("a mapping with totals", () => {
     expect(groupColumns(m)).toEqual(["merchant_account", "card_scheme"]);
     expect(groupColumns({ ...m, columns: m.columns.slice(0, 3) })).toBeNull();
     expect(groupColumns({ ...m, columns: m.columns.slice(3) })).toEqual([]);
+    const more = [...m.columns, { name: "", expr: "txn.amount" }, { name: "business_date", expr: ":business_date" }];
+    expect(groupColumns({ ...m, columns: more })).toEqual(["merchant_account", "card_scheme"]); // no name yet, and a parameter
+    expect(compileMapping({ ...m, columns: [...m.columns, more[more.length - 1]] })).toMatch(/GROUP BY\n {2}txn.merchant_account,\n {2}card.card_scheme$/);
   });
 
   it("takes a column out of the key when it becomes a total, and counts rows with no expression to type", () => {

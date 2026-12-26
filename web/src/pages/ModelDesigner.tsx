@@ -314,7 +314,7 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
               <Button size="sm" variant="outline" onClick={() => setSpec({ ...spec, key: groups })}>Make {groups.join(", ")} the key</Button>
             )
           }>
-            {groups.length ? "The columns with a total add up the rows of each group. The columns with no total say what a group is." : "Every column is a total of all the rows."}
+            {groups.length ? "The columns with a total add up the rows of each group. The columns with no total say what a group is." : "Every column is a total of all the rows. A table needs a key: add a column with a fixed value, such as 'all', and tick Key on it."}
           </Callout>
         )}
         <div className="max-h-96 overflow-auto rounded-lg border">

@@ -98,7 +98,9 @@ class Join(_Model):
 Total = Literal["sum", "count", "count_distinct", "min", "max", "avg", "own"]
 TOTAL_SQL = {"sum": "SUM({})", "count": "COUNT({})", "count_distinct": "COUNT(DISTINCT {})", "min": "MIN({})",
              "max": "MAX({})", "avg": "AVG({})", "own": "{}"}
-FIXED_VALUE = re.compile(r"^\s*(-?\d+(\.\d+)?|'([^']|'')*'|null|true|false)\s*$", re.IGNORECASE)
+# A number, a text in quotes, a parameter, or a word for empty, true or false. The page has the same rule (modelEdit.ts).
+FIXED_VALUE = re.compile(r"^[ \t\r\n]*(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|:[a-z_][a-z0-9_]*|null|true|false)[ \t\r\n]*$",
+                         re.IGNORECASE)
 _CALL = re.compile(r"[A-Za-z_]\w*\s*\(")
 
 
@@ -889,22 +891,32 @@ def group_by(m: Mapping) -> list[str] | None:
 
 def mapping_problem(m: Mapping) -> str | None:
     """Why this mapping cannot build, in words for the page, where the engine would only give its own error: a column
-    that holds a total such as SUM() and is not marked as one (D223). A running total (OVER) is a plain value."""
-    for c in m.columns:
-        if c.total or not _CALL.search(c.expr):
-            continue
-        try:
-            import sqlglot
-            from sqlglot import exp
+    that holds a total such as SUM() and is not marked as one (D223). A running total (OVER) and a total inside a
+    query in brackets are plain values. A mapping of such columns and fixed values only is one row of totals, as it
+    always was."""
+    if any(c.total for c in m.columns):
+        plain = [c for c in m.columns if not c.total]
+    else:
+        plain = list(m.columns)
+    holds = [c for c in plain if _holds_total(c.expr)]
+    if not holds or (len(plain) == len(m.columns) and all(c in holds or FIXED_VALUE.match(c.expr) for c in plain)):
+        return None
+    return (f"The column {holds[0].name} holds a total of many rows, such as SUM() or COUNT(). Under Total, choose "
+            f"\"Own formula with totals\" for it. Or choose Sum, Count or another total there, and leave only "
+            f"the column in the expression.")
 
-            tree = sqlglot.parse_one(f"SELECT {c.expr}", read="duckdb")
-        except Exception:  # noqa: BLE001 - an expression that does not parse is for the engine to explain
-            continue
-        if any(a.find_ancestor(exp.Window) is None for a in tree.find_all(exp.AggFunc)):
-            return (f"The column {c.name} holds a total of many rows, such as SUM() or COUNT(). Under Total, choose "
-                    f"\"Own formula with totals\" for it. Or choose Sum, Count or another total there, and leave only "
-                    f"the column in the expression.")
-    return None
+
+def _holds_total(expr: str) -> bool:
+    if not _CALL.search(expr):
+        return False
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        tree = sqlglot.parse_one(f"SELECT {expr}", read="duckdb")
+    except Exception:  # noqa: BLE001 - an expression that does not parse is for the engine to explain
+        return False
+    return any(a.find_ancestor(exp.Window) is None and a.find_ancestor(exp.Select) is tree for a in tree.find_all(exp.AggFunc))
 
 
 def compile_mapping(m: Mapping) -> str:

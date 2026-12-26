@@ -50,7 +50,7 @@
 | # | Kind | Given | When | Then |
 |---|---|---|---|---|
 | A1 | test | a mapping with `merchant_account` and a column with `total: sum` | it compiles | the SQL has `SUM(...)` and `GROUP BY` of the other columns |
-| A2 | test | the same mapping on the seeded inputs | Verify | one row for each merchant, and the totals add up to the total of all rows |
+| A2 | test | a mapping grouped by `currency_code` on the seeded inputs (each sample row has its own merchant) | Verify | one row for each currency, and the totals add up to the total of all rows |
 | A3 | test | a column with `SUM(x)` and no total | Verify | a plain message names the column and says to choose a total |
 | A4 | ui | the demo model | "Sum" is chosen for a column | the note says what one row is, and the key button sets the key |
 | A5 | ui | a mapping with 38 suggested columns | "None" then two ticks | two target columns stay |

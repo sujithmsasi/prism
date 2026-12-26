@@ -110,7 +110,7 @@ const TOTAL_SQL: Record<ColumnTotal, (expr: string) => string> = {
   sum: (e) => `SUM(${e})`, count: (e) => `COUNT(${e})`, count_distinct: (e) => `COUNT(DISTINCT ${e})`, min: (e) => `MIN(${e})`,
   max: (e) => `MAX(${e})`, avg: (e) => `AVG(${e})`, own: (e) => e,
 };
-const FIXED_VALUE = /^\s*(-?\d+(\.\d+)?|'([^']|'')*'|null|true|false)\s*$/i;
+const FIXED_VALUE = /^[ \t\r\n]*(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|:[a-z_][a-z0-9_]*|null|true|false)[ \t\r\n]*$/i;
 
 /** What a person picks under Total. `rows` counts the rows of a group, so it has no expression to type. */
 export type TotalChoice = ColumnTotal | "rows" | "";
@@ -136,7 +136,7 @@ function groupBy(m: ModelMapping): string[] | null {
 /** The columns that say what one row of a mapping with totals is; null for a mapping with no total. */
 export function groupColumns(m: ModelMapping): string[] | null {
   if (!m.columns.some((c) => c.total)) return null;
-  return m.columns.filter((c) => !c.total && !FIXED_VALUE.test(c.expr)).map((c) => c.name);
+  return m.columns.filter((c) => c.name && !c.total && !FIXED_VALUE.test(c.expr)).map((c) => c.name);
 }
 
 /** Make a target column a total, or a plain value again. A total is never a key column. */
