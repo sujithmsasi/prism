@@ -2,7 +2,7 @@
 
 The rules of a load are written more than once: in PRISM's local engine, in PRISM's Spark engine, and in the AWS
 runtime (LUMEN). A table that is right in PRISM is only right in AWS when all of them give the same rows. The shared
-test cases check that (D223).
+test cases check that (D229).
 
 A case is a small load with a known answer:
 

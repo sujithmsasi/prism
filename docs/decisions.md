@@ -1747,7 +1747,7 @@ Revisit if: the visual mapping gets join conditions that are not `column = colum
 Why: a person reads from left to right, so the place to choose from comes first and the result after it. This is the order of a transfer list in the common design systems, and of a shop page with its cart on the right. With the picked inputs on the left, the page opened on an empty box and the first thing to press was at the far side.
 Revisit if: PRISM is shown in a right-to-left language; then the halves swap with the reading direction.
 
-## D223. Shared test cases with known answers are the proof that every runtime gives the same rows
+## D229. Shared test cases with known answers are the proof that every runtime gives the same rows
 - **A pack of cases.** `shared_cases/` holds small loads with a known answer: an object spec, the input files in order, and the rows that must be in the datalake and in base after each file. The contract is `prism-shared-cases/v1`. The guide is `docs/shared-cases.md`, and the folder's `README.md` says how another runtime runs the cases.
 - **The local engine writes the answers.** `python -m prism cases write` loads the inputs in `data/synthetic/shared_cases.py` on the local engine and writes the pack. Nobody types an expected row. A change shows as a diff of the pack, and a person reviews it.
 - **Both engines are checked.** `make verify` runs every case on the local engine, and on Spark where it is installed. It also writes the pack again into an empty folder and fails when one byte differs.

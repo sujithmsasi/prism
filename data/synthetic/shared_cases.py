@@ -1,4 +1,4 @@
-"""What goes into the shared test cases (D223): for each case a spec, its input files and the order to load them.
+"""What goes into the shared test cases (D229): for each case a spec, its input files and the order to load them.
 
 Everything is synthetic and comes out the same on every run. `python -m prism cases write` loads these on the local
 engine and writes the pack in `shared_cases/`."""
