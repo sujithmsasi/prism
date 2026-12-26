@@ -2,7 +2,7 @@
 
 The rules of a load are written more than once: in PRISM's local engine, in PRISM's Spark engine, and in the AWS
 runtime (LUMEN). A table that is right in PRISM is only right in AWS when all of them give the same rows. The shared
-test cases check that (D223).
+test cases check that (D229).
 
 A case is a small load with a known answer:
 
@@ -70,7 +70,7 @@ times and the audit times of base are left out, because each runtime makes its o
 
 The row counts of each load are compared too. A runtime may report more counts than the case names.
 
-## At publish (D224)
+## At publish (D230)
 
 A LUMEN release can list the cases it passed in its release file (`lumen-release.json`):
 

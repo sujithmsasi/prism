@@ -1,6 +1,6 @@
-"""Has the pinned LUMEN release shown that it loads an object as PRISM does (D224)?
+"""Has the pinned LUMEN release shown that it loads an object as PRISM does (D230)?
 
-A release file may list the shared test cases (D223) the release passed. The cases that say something about an object
+A release file may list the shared test cases (D229) the release passed. The cases that say something about an object
 are the ones whose rules the object uses too. This module compares the two and says what is missing in plain words.
 It reads the release list PRISM keeps; it calls nothing."""
 

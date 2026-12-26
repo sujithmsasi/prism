@@ -2,7 +2,7 @@
 
 Each case here is a small load with a known answer: a spec, the input files in order, and the rows that must be in
 each table after each file. PRISM's two engines are checked against them in `make verify`. Any other runtime that
-loads the same specs can run the same files and compare (D223). The full guide is `docs/shared-cases.md`.
+loads the same specs can run the same files and compare (D229). The full guide is `docs/shared-cases.md`.
 
 - Nobody edits these files by hand. `python -m prism cases write` writes them again from
   `data/synthetic/shared_cases.py`, and the change is reviewed as a diff.

@@ -6,7 +6,7 @@
 - Ticket: none
 
 ## Problem
-The shared test cases (D223) show whether a runtime gives the same rows as PRISM. But a person who publishes an object
+The shared test cases (D229) show whether a runtime gives the same rows as PRISM. But a person who publishes an object
 cannot see whether the LUMEN release that the job is pinned to has passed them. In the owner's words: "tested in prism
 is not a proof that it will work in aws and give same result".
 

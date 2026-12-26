@@ -7,7 +7,7 @@
 1. Intent, spec and plan
 2. Failing tests (`tests/test_case_proof.py`)
 3. `lumen_releases` keeps the passed cases; `case_proof`; the calls in `job_bundle`
-4. Decision D224, docs, `config.example.yaml`, repo map
+4. Decision D230, docs, `config.example.yaml`, repo map
 5. `make verify`, test record, pull request
 
 ## Dependencies

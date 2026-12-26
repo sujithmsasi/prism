@@ -40,7 +40,7 @@ def _template(bundle):
 def test_cdc_routes_to_the_split_on_a_lumen_release_that_runs_it(settings):
     bundle = _split(settings)  # REPO pins LUMEN 0.3.1
     assert bundle.adapter == SPLIT and "connector cdc -> lambda_glue_split" in bundle.reason
-    # The one note is about the shared test cases, which no release lists yet (D224)
+    # The one note is about the shared test cases, which no release lists yet (D230)
     assert bundle.publishable and not [w for w in bundle.warnings if "shared test cases" not in w]
 
 

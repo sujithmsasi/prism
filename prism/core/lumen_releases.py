@@ -35,7 +35,7 @@ _log = logging.getLogger("prism.lumen")
 BUILT_IN = Path(__file__).with_name("lumen_releases.json")
 LOCAL_KEY = "lumen"
 CONTRACT = "lumen-release/v1"
-CASES_CONTRACT = "prism-shared-cases/v1"  # the pack of shared test cases a release may list (D223)
+CASES_CONTRACT = "prism-shared-cases/v1"  # the pack of shared test cases a release may list (D229)
 FILE_NAME = "lumen-release.json"
 FILE_IN_REPO = f"src/lumen/_release/{FILE_NAME}"  # the same bytes as the file attached to the GitHub release
 RELEASE = re.compile(r"^v?(\d+\.\d+\.\d+)$")
@@ -99,7 +99,7 @@ def capabilities(manifest: dict[str, Any]) -> list[str]:
 
 
 def passed_cases(manifest: dict[str, Any]) -> dict[str, str] | None:
-    """The shared test cases a release says it passed, each with the digest of the version it ran (D224). None when
+    """The shared test cases a release says it passed, each with the digest of the version it ran (D230). None when
     the release file has no such list, or one of another contract."""
     block = manifest.get("shared_cases")
     if not isinstance(block, dict) or block.get("contract") != CASES_CONTRACT or not isinstance(block.get("passed"), dict):
@@ -239,7 +239,7 @@ def look(settings: Settings) -> dict[str, Any]:
         _log.warning("Could not read the LUMEN releases from %s: %s", where, exc)
         return _keep(settings, {**before, "tried_at": now, "error": str(exc)})
     # A published release never changes, so a file that was read once is not read again.
-    # An entry kept before D224 has no list of cases, so its file is read once more.
+    # An entry kept before D230 has no list of cases, so its file is read once more.
     have = {(r["version"], r["sha256"]): r for r in before["releases"] if r["capabilities"] and "cases" in r}
     releases, problems = [], []
     for entry, read in found:

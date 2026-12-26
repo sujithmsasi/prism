@@ -8,7 +8,7 @@
 2. Failing tests (`tests/test_shared_cases.py`)
 3. `case_rules`, `shared_cases`, the inputs and the `cases` command
 4. The pack itself (`shared_cases/`), written by the command
-5. Decision D223, `docs/shared-cases.md`, repo map
+5. Decision D229, `docs/shared-cases.md`, repo map
 6. `make verify`, test record, pull request
 
 ## Dependencies
