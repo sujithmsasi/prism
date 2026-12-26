@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ModelSpec, SqlBlockView } from "../api";
-import { joinByLine, mappingNodes } from "../pages/modelEdit";
+import { joinByLine, lineJoinNote, mappingNodes } from "../pages/modelEdit";
 import { CARD, RATE, STL, TXN, columnsOf, draft, keyOf, openVisual } from "../pages/visualTestKit";
 import { SqlFlow, flowNodes, layoutFlow, type FlowNode } from "./SqlFlow";
 
@@ -64,6 +64,22 @@ describe("a join made with a line", () => {
   it("says why in plain words when the two are joined already, or neither is in the mapping", () => {
     expect(joinByLine(mapped(), "txn", "card", columnsOf, keyOf)).toBe("card is joined already. Change its join in the list of joins.");
     expect(joinByLine(draft([TXN, CARD, STL]), "card", "stl", columnsOf, keyOf)).toBe("Join card or stl to txn first. A join starts from an input that is in the mapping.");
+  });
+});
+
+describe("what the page says about a join made with a line", () => {
+  it("is nothing when the join has the whole key of the joined input", () => {
+    expect(lineJoinNote(joinByLine(draft(), "txn", "card", columnsOf, keyOf) as ModelSpec, "card", keyOf)).toBeNull();
+  });
+
+  it("says so when only a part of the key has the same name, because such a join can give more rows", () => {
+    const s = joinByLine(draft(), "txn", "stl", columnsOf, keyOf) as ModelSpec;
+    expect(lineJoinNote(s, "stl", keyOf)).toBe("stl is joined on 2 of its 3 key columns. Check the join below: it can give more rows than it should.");
+  });
+
+  it("says so when no column has the same name, so the first columns were taken", () => {
+    const s = joinByLine(mapped(), "stl", "rate", columnsOf, keyOf) as ModelSpec;
+    expect(lineJoinNote(s, "rate", keyOf)).toBe("No key column of rate has the same name as a column of stl. Choose the right columns in the join below.");
   });
 });
 
@@ -140,6 +156,43 @@ describe("the boxes of the flow", () => {
   });
 });
 
+describe("a line that is being drawn", () => {
+  it("can end on the dot of the other input, by pulling or by two clicks", () => {
+    const onLink = vi.fn();
+    render(<SqlFlow nodes={mappingNodes(mapped())} onLink={onLink} />);
+    fireEvent.mouseDown(screen.getByRole("button", { name: "Draw a line from stl" }), { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.mouseMove(window, { clientX: 60, clientY: 80 });
+    fireEvent.mouseUp(screen.getByRole("button", { name: "Draw a line from rate" }));
+    expect(onLink).toHaveBeenLastCalledWith("stl", "rate");
+    fireEvent.mouseUp(window);
+
+    fireEvent.click(screen.getByRole("button", { name: "Draw a line from txn" }));
+    fireEvent.click(screen.getByRole("button", { name: "Draw a line from rate" }));
+    expect(onLink).toHaveBeenLastCalledWith("txn", "rate");
+    expect(onLink).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/Now click the input/)).toBeNull();
+  });
+
+  it("can be finished from the keyboard", () => {
+    const onLink = vi.fn();
+    render(<SqlFlow nodes={mappingNodes(mapped())} onLink={onLink} />);
+    expect(screen.queryByRole("button", { name: "Join rate with txn" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Draw a line from txn" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: "Join rate with txn" }), { key: "Enter" });
+    expect(onLink).toHaveBeenCalledWith("txn", "rate");
+  });
+
+  it("is dropped when the boxes of the picture change", () => {
+    const nodes = mappingNodes(mapped());
+    const view = render(<SqlFlow nodes={nodes} onLink={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Draw a line from txn" }));
+    expect(screen.getByText(/Now click the input to join with txn/)).toBeTruthy();
+    view.rerender(<SqlFlow nodes={nodes.filter((n) => n.id !== "input:txn")} onLink={vi.fn()} />);
+    fireEvent.mouseMove(window, { clientX: 60, clientY: 80 }); // this must not look for the box that is gone
+    expect(screen.queryByText(/Now click the input/)).toBeNull();
+  });
+});
+
 describe("the flow on the Visual tab", () => {
   it("joins two inputs with a line, and names the join columns in the box", async () => {
     await openVisual();
@@ -153,5 +206,17 @@ describe("the flow on the Visual tab", () => {
     fireEvent.click(flow.getByRole("button", { name: "Draw a line from txn" }));
     fireEvent.click(flow.getByTitle(/^card:/));
     expect(screen.getByRole("alert").textContent).toBe("card is joined already. Change its join in the list of joins.");
+    // the word goes away once the joins change
+    fireEvent.change(screen.getByLabelText("Join type for card"), { target: { value: "inner" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says when a line could join on a part of the key only", async () => {
+    await openVisual();
+    const flow = within(screen.getByRole("group", { name: "Flow of the model" }));
+    fireEvent.click(flow.getByRole("button", { name: "Draw a line from txn" }));
+    fireEvent.click(flow.getByTitle(/^stl:/));
+    expect(screen.getByRole("status").textContent).toBe("stl is joined on 2 of its 3 key columns. Check the join below: it can give more rows than it should.");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
