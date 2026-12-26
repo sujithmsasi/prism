@@ -186,3 +186,7 @@ def test_a_case_name_that_is_not_there_is_refused(capsys):
 
 def test_a_seeded_spec_can_change_without_changing_a_case():
     assert inputs.SPECS.is_dir() and "specs" not in inputs.SPECS.relative_to(PACK.parent).parts
+
+
+def test_no_file_of_the_pack_has_windows_line_ends():
+    assert [p.relative_to(PACK).as_posix() for p in PACK.rglob("*") if p.is_file() and b"\r" in p.read_bytes()] == []

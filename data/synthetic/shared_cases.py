@@ -161,9 +161,10 @@ def _qlik_cases() -> list[CaseInput]:
     spec = _spec("payment_in_transit")
     no_base, history = _with(spec, base={"enabled": False}), _with(spec, base={"history": "scd2"})
     with tempfile.TemporaryDirectory() as folder:
-        days = {path.name: path.read_bytes() for path in qlik_cdc.write_files(folder).values()}
+        # The repository keeps text files with plain line ends, and a case is compared byte for byte
+        days = {path.name: path.read_bytes().replace(b"\r\n", b"\n") for path in qlik_cdc.write_files(folder).values()}
     first, second = qlik_cdc.FILES["initial"], qlik_cdc.FILES["changes"]
-    late = {**days, "payment_in_transit__ct_20261130T090000.csv": days[first].rstrip(b"\r\n")}
+    late = {**days, "payment_in_transit__ct_20261130T090000.csv": days[first].rstrip(b"\n")}  # the same rows, other bytes
     # A row of a new full load has no sequence, so in the stories the sequence column may be blank
     columns = [c.model_copy(update={"required": c.required and c.name != spec.source.sequence_column}) for c in spec.columns]
     told, told_no_base, told_history = (_with(kind, columns=columns) for kind in (spec, no_base, history))
