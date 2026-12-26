@@ -23,7 +23,7 @@ export interface Pattern {
 
 export const PATTERNS: Pattern[] = [
   { label: "If and else", help: "Gives one value when a condition is true, and another value when it is not.", shape: "CASE WHEN {condition} THEN {*value} ELSE {other_value} END" },
-  { label: "First value that is not empty", help: "Takes the first value, and the next one when the first is empty.", shape: "COALESCE({*value}, {other_value})" },
+  { label: "First value that is not blank", help: "Takes the first value, and the next one when the first is blank.", shape: "COALESCE({*value}, {other_value})" },
   { label: "Round", help: "Rounds a number to two places after the point.", shape: "ROUND({*number}, 2)" },
   { label: "Join text", help: "Puts two texts together, with a space between them.", shape: "{*text} || ' ' || {other_text}" },
 ];
@@ -36,6 +36,24 @@ function moved(f: Formula, piece: string): Span[] {
   const by = piece.length - (to - from);
   return f.open.filter(([s, e]) => e <= from || s >= to).map(([s, e]): Span => (s >= to ? [s + by, e + by] : [s, e]));
 }
+
+/** The formula after a person typed in the box. The open places that the typing did not touch stay, and move with the
+ *  text. A place that was typed in, or next to, is a place no more. */
+export function typed(f: Formula, text: string): Formula {
+  const most = Math.min(f.text.length, text.length);
+  let from = 0;
+  while (from < most && f.text[from] === text[from]) from++;
+  let same = 0; // letters that are the same at the end
+  while (same < most - from && f.text[f.text.length - 1 - same] === text[text.length - 1 - same]) same++;
+  const to = f.text.length - same;
+  const end = text.length - same;
+  const by = end - to;
+  const open = f.open.filter(([s, e]) => e < from || s > to).map(([s, e]): Span => (s > to ? [s + by, e + by] : [s, e]));
+  return { text, sel: [end, end], open };
+}
+
+/** The open place to go to next: the first one after the cursor, and then the first one of all. */
+export const nextPlace = (f: Formula): Span | null => f.open.find(([s]) => s >= f.sel[1]) ?? f.open[0] ?? null;
 
 /** A column or a value put in where the cursor is. After it, the next open place of a pattern is marked. */
 export function putIn(f: Formula, piece: string): Formula {
@@ -119,13 +137,23 @@ export function FormulaBox({ name, expr, total, inputs, onUse, onClose }: {
             <Textarea
               ref={box}
               value={f.text}
-              onChange={(e) => setF({ text: e.target.value, sel: [e.target.selectionStart, e.target.selectionEnd], open: [] })}
+              onChange={(e) => setF(typed(f, e.target.value))}
+              onKeyDown={(e) => {
+                // Tab goes to the next open place of a pattern. With none left, it leaves the box as it always does.
+                const next = e.key === "Tab" && !e.shiftKey ? nextPlace(now()) : null;
+                if (!next) return;
+                e.preventDefault();
+                place({ ...f, sel: next });
+              }}
               rows={9}
               spellCheck={false}
               className="font-mono text-sm"
               aria-label="Formula"
               placeholder="For example: txn.amount - txn.fee"
             />
+            {f.open.length > 0 && (
+              <p className="text-xs text-warning" role="status">Still to fill: {f.open.map(([s, e]) => f.text.slice(s, e)).join(", ")}. Press Tab to go to the next one.</p>
+            )}
             {total && <p className="text-xs text-muted-foreground">The total ({total}) is taken of this formula. Write the formula for one row.</p>}
             <div className="space-y-1.5">
               <div className="text-sm font-medium">Ready patterns</div>
@@ -169,7 +197,7 @@ export function FormulaBox({ name, expr, total, inputs, onUse, onClose }: {
           <span className="text-xs text-muted-foreground">Verify checks the formula on the data.</span>
           <div className="flex gap-2">
             <Button variant="outline" onClick={onClose}>Cancel</Button>
-            <Button onClick={() => { onUse(f.text.trim()); onClose(); }}>Use this formula</Button>
+            <Button disabled={f.open.length > 0} title={f.open.length ? "Fill the open places of the pattern first." : undefined} onClick={() => { onUse(f.text.trim()); onClose(); }}>Use this formula</Button>
           </div>
         </div>
       </div>

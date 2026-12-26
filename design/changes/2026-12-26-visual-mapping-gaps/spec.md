@@ -38,7 +38,7 @@
 
 ### Part 5. A large box for a worked-out column (D227)
 - UI: a button on each target column opens a large box with the expression, the columns of each input to put in with
-  a click, and ready patterns (if and else, first value that is not empty, round, join text).
+  a click, and ready patterns (if and else, first value that is not blank, round, join text).
 
 ### Part 6. Small fixes (D228)
 - Core and UI: a name of one word is its own short name, never cut. The "no match" note counts the rows that pass the

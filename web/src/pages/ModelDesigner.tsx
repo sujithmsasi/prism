@@ -228,12 +228,18 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
   suggesting: boolean;
 }) {
   const m = spec.build.mapping;
+  // The target column whose large box is open. The box closes when that column is not at its place any more, so a
+  // formula never lands in another column.
+  const [formula, setFormula] = useState<{ at: number; name: string } | null>(null);
+  const inBox = formula && m?.columns[formula.at]?.name === formula.name ? m.columns[formula.at] : null;
+  useEffect(() => {
+    if (formula && !inBox) setFormula(null);
+  }, [formula, inBox]);
   if (!m) return null;
   const setMapping = (patch: Partial<typeof m>) => setSpec({ ...spec, build: { ...spec.build, mapping: { ...m, ...patch } } });
   const joinable = spec.inputs.filter((i) => i.alias !== m.primary && !m.joins.some((j) => j.input === i.alias));
   const setColumn = (i: number, patch: Partial<TargetColumn>) =>
     setMapping({ columns: m.columns.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
-  const [formula, setFormula] = useState<number | null>(null); // the target column whose large box is open
   const groups = groupColumns(m);
   const keyIsGroups = !groups || (groups.length === spec.key.length && groups.every((g) => spec.key.includes(g)));
   return (
@@ -384,7 +390,7 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
                   <td className="px-2 py-1">
                     <div className="flex items-center gap-1">
                       <Input value={c.expr} onChange={(e) => setColumn(i, { expr: e.target.value })} disabled={totalChoice(c) === "rows"} className="h-7 font-mono text-xs" aria-label="Column expression" />
-                      <Button size="icon" variant="ghost" className="size-7 shrink-0" onClick={() => setFormula(i)} disabled={totalChoice(c) === "rows"}
+                      <Button size="icon" variant="ghost" className="size-7 shrink-0" onClick={() => setFormula({ at: i, name: c.name })} disabled={totalChoice(c) === "rows"}
                         aria-label={`Open the formula of ${c.name}`} title="Write the formula in a large box, with the columns and ready patterns.">
                         <Maximize2 />
                       </Button>
@@ -401,13 +407,13 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
           </table>
         </div>
       </div>
-      {formula !== null && m.columns[formula] && (
+      {formula && inBox && (
         <FormulaBox
-          name={m.columns[formula].name}
-          expr={m.columns[formula].expr}
-          total={TOTAL_CHOICES.find((t) => t.value === m.columns[formula].total)?.label}
+          name={inBox.name}
+          expr={inBox.expr}
+          total={TOTAL_CHOICES.find((t) => t.value === inBox.total)?.label}
           inputs={spec.inputs.map((i) => ({ alias: i.alias, ref: i.ref, columns: columnsOf(i.ref), joined: i.alias === m.primary || m.joins.some((j) => j.input === i.alias) }))}
-          onUse={(expr) => setColumn(formula, { expr })}
+          onUse={(expr) => setColumn(formula.at, { expr })}
           onClose={() => setFormula(null)}
         />
       )}

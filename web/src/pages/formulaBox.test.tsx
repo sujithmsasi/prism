@@ -56,7 +56,7 @@ describe("a piece put into a formula", () => {
     expect(f.text.slice(...f.sel)).toBe("condition");
     f = typed(f, "CASE WHEN txn.amount > 0 THEN value ELSE other_value END"); // typed over the marked word
     expect(f.open.map((o) => f.text.slice(...o))).toEqual(["value", "other_value"]);
-    expect(f.sel).toEqual([23, 23]); // the cursor is after what was typed
+    expect(f.sel).toEqual([24, 24]); // the cursor is after what was typed
     f = { ...f, sel: nextPlace(f)! };
     expect(f.text.slice(...f.sel)).toBe("value");
     f = putIn(f, "txn.amount");
