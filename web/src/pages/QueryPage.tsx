@@ -466,7 +466,7 @@ function TableBrowser({
                         <Table2 className="size-3.5 shrink-0 text-muted-foreground" />
                         <button
                           className="flex min-w-0 flex-1 cursor-pointer text-left font-mono text-xs"
-                          title={t.exists ? `Insert ${t.name}` : `${t.name}: no data yet`}
+                          title={t.exists ? `Insert ${t.name}${t.latest_only ? `. It keeps old versions. For the latest rows only: WHERE ${t.latest_only}` : ""}` : `${t.name}: no data yet`}
                           onClick={() => onInsert(t.name)}
                         >
                           {/* The end always shows: a table and its change list differ only there. */}
@@ -475,6 +475,7 @@ function TableBrowser({
                         </button>
                         {t.exists ? (
                           <>
+                            {t.latest_only && <span className="text-[11px] text-muted-foreground">history</span>}
                             <span className="text-[11px] text-muted-foreground tabular-nums">{t.rows?.toLocaleString() ?? "?"}</span>
                             <button
                               aria-label={`Preview ${t.name}`}

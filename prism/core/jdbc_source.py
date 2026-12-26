@@ -346,7 +346,7 @@ def draft_from_table(conn, *, domain: str, system: str, schema: str, table: str,
         "columns": columns,
         "key": [by_source[k]["name"] for k in pk],
         "key_description": key_note,
-        "base": {"enabled": False, "history": "scd1", "dedupe": "exact_duplicates", "description": None},
+        "base": {"enabled": False, "history": "scd2", "dedupe": "exact_duplicates", "description": None},
         "schema_change": "stop_and_flag",
         "tests": {"generated": list(GENERATED_TESTS), "business": []},
     }

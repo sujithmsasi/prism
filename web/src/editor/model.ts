@@ -57,6 +57,11 @@ export function moveKey(spec: ObjectSpec, index: number, delta: -1 | 1): ObjectS
   return { ...spec, key };
 }
 
+/** The 1:1 base table on or off. One that starts now keeps history, as every new base table does (D214); a live one keeps its setting. */
+export function setBase(spec: ObjectSpec, on: boolean, live: ObjectSpec | null): ObjectSpec {
+  return { ...spec, base: { ...spec.base, enabled: on, ...(on && !live?.base.enabled ? { history: "scd2" } : {}) } };
+}
+
 export function toggleGenerated(spec: ObjectSpec, test: string): ObjectSpec {
   const on = spec.tests.generated.includes(test);
   const generated = on

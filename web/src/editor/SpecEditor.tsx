@@ -37,6 +37,7 @@ import {
   pullsRecords,
   removeBusinessTest,
   removeColumn,
+  setBase,
   toggleGenerated,
   toggleKey,
   updateBusinessTest,
@@ -886,7 +887,7 @@ export function SpecEditor({ domain, object, event }: Props) {
                 <Checkbox
                   aria-label="Also keep a 1:1 base table"
                   checked={draft.base.enabled === true}
-                  onChange={(e) => set({ ...draft, base: { ...draft.base, enabled: e.target.checked } })}
+                  onChange={(e) => set(setBase(draft, e.target.checked, published.spec))}
                 />
                 Also keep a 1:1 base table
               </label>

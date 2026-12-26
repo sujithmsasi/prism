@@ -1699,7 +1699,11 @@ export interface ModelSpec {
     output?: string | null;
   };
   key: string[];
+  /** Only for a master: gold keeps no history, transaction always does, component can (D214). */
+  master_type?: "gold" | "transaction" | "component" | null;
+  /** scd1: only the latest row of each key. scd2: old versions stay in the table too (D214). */
   history?: string;
+  versions?: { starts?: string; not_for?: string[]; new_logic?: "correct" | "new_version" } | null;
   params?: ModelParam[];
   load?: ModelLoad | null;
   table?: { partition_by: string[]; options: Record<string, string> } | null;
@@ -1707,6 +1711,17 @@ export interface ModelSpec {
   day_check?: { lines: CheckLine[] } | null;
   columns?: OutputColumn[];
   agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
+}
+
+/** A model's table now, and the columns that PRISM proposes to leave out of the versions (D214). */
+export interface HistoryAbout {
+  readers: string[];
+  keeps: boolean;
+  rows: number;
+  old: number;
+  not_for: string[];
+  /** Columns that the day of the run has a part in: a person decides. */
+  maybe?: string[];
 }
 
 // Workflows (D94, D117) ---------------------------------------------------------------------------
@@ -2009,6 +2024,8 @@ export interface PickableInput {
   key: string[];
   columns: { name: string; type: string; description?: string | null }[];
   data: string;
+  /** A model whose table keeps old versions too (D214). */
+  keeps_history?: boolean;
 }
 
 export interface ModelTestResult {
@@ -2689,8 +2706,18 @@ export const api = {
     ),
   modelSkills: () => request<ModelSkill[]>("/api/model-skills"),
   model: (domain: string, model: string) => request<ModelDetail>(`/api/domains/${domain}/models/${model}`),
-  saveModel: (domain: string, model: string, spec: ModelSpec, earlier?: ModelSpec | null) =>
-    request<ModelDetail>(`/api/domains/${domain}/models/${model}`, { method: "PUT", body: JSON.stringify(earlier ? { spec, earlier } : { spec }) }),
+  /** keepVersions: the person has seen who reads the table that starts to keep old versions (D214). */
+  saveModel: (domain: string, model: string, spec: ModelSpec, earlier?: ModelSpec | null, keepVersions?: boolean) =>
+    request<ModelDetail>(`/api/domains/${domain}/models/${model}`, {
+      method: "PUT",
+      body: JSON.stringify({ spec, ...(earlier ? { earlier } : {}), ...(keepVersions ? { keep_versions: true } : {}) }),
+    }),
+  keepHistory: (domain: string, spec: ModelSpec) =>
+    request<HistoryAbout>(`/api/domains/${domain}/models/keep-history`, { method: "POST", body: JSON.stringify({ spec }) }),
+  versionsOfRow: (domain: string, model: string, keyHash: string, engine?: string) =>
+    request<{ columns: string[]; history: string[]; rows: Record<string, unknown>[] }>(
+      `/api/domains/${domain}/models/${model}/versions-of-row${query({ key_hash: keyHash, engine })}`,
+    ),
   sqlParts: (domain: string, spec: Pick<ModelSpec, "inputs" | "build" | "params">, edit?: SqlEdit) =>
     request<SqlParts>(`/api/domains/${domain}/models/sql-parts`, { method: "POST", body: JSON.stringify({ spec, edit: edit ?? null }) }),
   changedRows: (domain: string, spec: ModelSpec) =>
@@ -2713,7 +2740,7 @@ export const api = {
       { method: "POST" },
     ),
   modelData: (domain: string, model: string, engine?: string) =>
-    request<Omit<DataPreview, "layer"> & { engine?: string }>(
+    request<Omit<DataPreview, "layer"> & { engine?: string; old_versions?: number | null }>(
       `/api/domains/${domain}/models/${model}/data${query({ engine })}`,
     ),
   formatSql: (sql: string) =>
@@ -3244,6 +3271,8 @@ export interface QueryTable {
   columns: { name: string; type: string }[];
   snapshot_id: number | null;
   updated: string | null;
+  /** Only for a table that keeps old versions: the condition that leaves them out (D214). */
+  latest_only?: string;
 }
 
 export interface QueryTables {

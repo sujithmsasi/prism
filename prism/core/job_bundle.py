@@ -30,7 +30,7 @@ from typing import Any, Callable
 
 import yaml
 
-from prism.core import appflow, day_check_job, job_start, lifecycle, live_job, lumen_releases, table_format
+from prism.core import appflow, day_check_job, job_start, lifecycle, live_job, lumen_releases, model_history, table_format
 from prism.core.config import Settings
 from prism.core.domain_repos import _config
 from prism.core.repo_link import GLUE_LUMEN_SINCE, GRAVITON_SINCE, JDBC_SINCE, DomainRepo, glue_release, lumen_release
@@ -1771,6 +1771,8 @@ def model_requires(spec: Any, adapter: str, live: bool = False) -> list[str]:
         out.add("input_read:changes")
     if live:  # it reads rows that wait in staging
         out.add(live_job.CAPABILITY)
+    if spec.keeps_history or any(i.kind == "model" and i.read == "history" for i in spec.inputs):
+        out.add(model_history.CAPABILITY)
     return sorted(out)
 
 
@@ -1791,6 +1793,15 @@ def model_reasons(settings: Settings, spec: Any, lumen_version: str, repo: Domai
         out.append(f"This model builds only its changed rows. LUMEN can do this from release {since}, and this job uses "
                    f"{lumen_version}. So it cannot be published yet. It still runs in PRISM. To publish now, set Rebuild "
                    "to \"All rows\".")
+    since = str((_config(settings).get("runtime") or {}).get("model_history_since")
+                or lumen_releases.since(settings, model_history.CAPABILITY, model_history.SINCE))
+    if lumen_release(lumen_version) < lumen_release(since):
+        can = f"LUMEN can do this from release {since}, and this job uses {lumen_version}. So it cannot be published yet. It still runs in PRISM"
+        every = [i.ref for i in spec.inputs if i.kind == "model" and i.read == "history"]
+        if spec.keeps_history:
+            out.append(f"This model keeps history. {can}.")
+        elif every:
+            out.append(f"This model reads the old versions of {', '.join(every)}. {can}.")
     if table_format.wants(spec) and (reason := table_format_reason(settings, [spec.model], lumen_version)):
         out.append(reason)
     out += format_3_reasons(settings, spec, repo, adapter)

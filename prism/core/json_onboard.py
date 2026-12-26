@@ -595,7 +595,7 @@ def draft(profiled: dict[str, Any], *, domain: str, system: str, obj: str, owner
         "columns": [_spec_column(c, key) for c in profiled["columns"]],
         "key": key, "key_description": "Suggested from the sample: filled and different on every record.",
         "child_tables": child_table_specs(profiled),
-        "base": {"enabled": False, "history": "scd1", "dedupe": "exact_duplicates", "description": None},
+        "base": {"enabled": False, "history": "scd2", "dedupe": "exact_duplicates", "description": None},
         "schema_change": "stop_and_flag",
         "tests": {"generated": ["key_unique", "key_not_null", "required_not_null", "types_parse"], "business": []},
     }

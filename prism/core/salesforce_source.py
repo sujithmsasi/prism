@@ -679,7 +679,7 @@ def draft_from_describe(describe: dict[str, Any], *, domain: str, system: str, o
         # A version takes effect at the record's own change time (D59, D107), not when the batch arrived.
         **({"datalake": {"history": "scd2", "effective_date": "column",
                          "effective_date_column": plan["watermark_column"]}} if incremental else {}),
-        "base": {"enabled": False, "history": "scd1", "dedupe": "exact_duplicates", "description": None},
+        "base": {"enabled": False, "history": "scd2", "dedupe": "exact_duplicates", "description": None},
         "schema_change": "stop_and_flag",
         "tests": {"generated": list(GENERATED_TESTS), "business": []},
     }

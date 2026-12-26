@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from data.synthetic import qlik_cdc
-from prism.core import catalog
+from prism.core import catalog, query
 from prism.core.pipeline import run_file
 from prism.engine.spark_iceberg import spark_status
 
@@ -224,12 +224,78 @@ def test_an_older_file_leaves_base_alone_also_without_dedupe(loads):
     assert loads.same(spec) == {1: "initiated"}
 
 
-def test_a_base_with_history_keeps_a_deleted_key_and_no_older_values(loads):
-    """Closing a deleted key in such a base is not built. The delete row must not become its current version."""
+def test_a_base_with_history_closes_a_deleted_key(loads):
+    """D214: the delete gives the latest version its end. The delete row itself is no version, and an old file brings
+    nothing back."""
     spec = loads.with_base(history="scd2")
     a, b = _two_files(loads)
     for f in (a, b, a):
         loads.load(f, spec)
     lake, base = loads.rows(spec, "datalake"), loads.rows(spec, "base")
-    assert {k: r["transit_status"] for k, r in base.items()} == {1: "settled", 2: "initiated", 3: "in_transit"}
-    assert base[2]["header__change_oper"] == "I" and {k: base[k] for k in lake} == lake
+    assert {k: r["transit_status"] for k, r in base.items()} == {1: "settled", 3: "in_transit"} and base == lake
+    closed = [r for r in loads.engine.read_table(spec, "base") if r["payment_id"] == 2]
+    assert [(r["transit_status"], r["latest_row_indicator"], r["header__change_oper"]) for r in closed] == [("initiated", "N", "I")]
+    assert closed[0]["record_effective_date"] < closed[0]["record_expiration_date"] < datetime(9999, 1, 1, tzinfo=timezone.utc)
+
+
+def test_a_key_made_again_after_a_delete_gets_a_new_version_in_base(loads):
+    spec = loads.with_base(history="scd2")
+    for name, change in (("a", (1, "I", 5, "initiated")), ("b", (1, "D", 10, "initiated")), ("c", (1, "I", 12, "again"))):
+        loads.load(loads.file(name, change), spec)
+    found = sorted((r for r in loads.engine.read_table(spec, "base")), key=lambda r: r["record_effective_date"])
+    assert [(r["transit_status"], r["latest_row_indicator"]) for r in found] == [("initiated", "N"), ("again", "Y")]
+    assert found[0]["record_expiration_date"] <= found[1]["record_effective_date"]
+
+
+def test_a_base_with_history_closes_a_key_that_a_full_file_no_longer_has(engine, settings, tmp_path):
+    """D214: a full file has no delete row. The datalake closes the key, and base does the same."""
+    spec = catalog.load_object(settings, D, "eft_batch_summary")
+    spec = spec.model_copy(update={"base": spec.base.model_copy(update={"history": "scd2"})})
+
+    def load(n, *refs, spec=spec):
+        path = tmp_path / f"batch_summary_{n}.csv"
+        path.write_text("Batch Reference,Currency,Total Amount,Instruction Count\n" + "".join(f"{r},USD,5.00,1\n" for r in refs))
+        got = run_file(settings, spec, path, engine, now=T0 + timedelta(hours=n))
+        assert got.status == "succeeded", got.message
+
+    def flags(layer):
+        return sorted((r["batch_ref"], r["latest_row_indicator"]) for r in engine.read_table(spec, layer))
+
+    load(1, "A", "B", "C")
+    load(2, "A", "C")
+    assert flags("base") == flags("datalake") == [("A", "Y"), ("B", "N"), ("C", "Y")]
+    keep = {r["key_hash"] for r in engine.read_table(spec, "datalake") if r["batch_ref"] == "A"}
+    assert engine.close_missing_keys(spec, keep, T0 + timedelta(hours=3)) == 1  # after the last part of a large extract
+    assert flags("base") == flags("datalake") == [("A", "Y"), ("B", "N"), ("C", "N")]
+    load(4, "A", "B")
+    assert flags("base") == [("A", "Y"), ("B", "N"), ("B", "Y"), ("C", "N")]
+    found = {t["name"]: t.get("latest_only") for t in query.list_tables(settings, D, "spark" if "spark" in engine.name else "local")["tables"]}
+    assert found[f"base.{spec.table_name}"] == "latest_row_indicator IS DISTINCT FROM 'N'"
+
+
+def test_a_key_that_base_did_not_close_is_closed_by_the_next_file(engine, settings, tmp_path, monkeypatch):
+    """The run stopped before base, or base kept no history then."""
+    old = catalog.load_object(settings, D, "eft_batch_summary")
+    spec = old.model_copy(update={"base": old.base.model_copy(update={"history": "scd2"})})
+
+    def load(n, *refs, spec=spec, at=0):
+        path = tmp_path / f"batch_summary_{n}.csv"
+        path.write_text("Batch Reference,Currency,Total Amount,Instruction Count\n" + "".join(f"{r},USD,5.00,1\n" for r in refs))
+        return run_file(settings, spec, path, engine, now=T0 + timedelta(hours=n, minutes=at), force=True).status
+
+    def base():
+        return {r["batch_ref"]: r["latest_row_indicator"] for r in engine.read_table(spec, "base") if r["latest_row_indicator"]}
+
+    assert load(1, "A", "B", "C", spec=old) == load(2, "A", "C", "D", spec=old) == "succeeded"  # scd1: B stays in base
+    assert load(3, "A", "C", "D", "E") == "succeeded"
+    closed = [r for r in engine.read_table(spec, "base") if r["batch_ref"] == "B"]
+    assert [r["latest_row_indicator"] for r in closed] == ["N"] and closed[0]["record_effective_date"] is not None
+
+    def broken(*_):
+        raise RuntimeError("base is not there")
+
+    with monkeypatch.context() as m:
+        m.setattr(engine, "merge_base", broken)
+        assert load(4, "A", "C", "D") == "failed"
+    assert load(4, "A", "C", "D", at=5) == "succeeded"
+    assert base()["E"] == "N"

@@ -340,6 +340,7 @@ class ModelBody(BaseModel):
     log_id: str | None = None  # live log id, polled at /api/run-logs/{log_id}
     params: dict[str, Any] | None = None  # test values for a model's parameters (D115)
     earlier: dict[str, Any] | None = None  # saving: the model before its SQL or mapping was replaced (D197)
+    keep_versions: bool = False  # saving: confirmed on the page that old versions stay in the table too (D214)
 
 
 class SqlPartsBody(BaseModel):
@@ -1727,7 +1728,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.put("/api/domains/{domain}/models/{model}")
     def model_save(domain: str, model: str, req: ModelBody) -> dict[str, Any]:
         return model_call(modelling.save_model_from_client, settings, domain, {**req.spec, "model": model},
-                          req.earlier)
+                          req.earlier, req.keep_versions)
 
     @app.post("/api/domains/{domain}/models/sql-parts")
     def model_sql_parts(domain: str, req: SqlPartsBody) -> dict[str, Any]:
@@ -1742,6 +1743,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/domains/{domain}/models/changed-rows")
     def model_changed_rows(domain: str, req: ModelBody) -> dict[str, Any]:
         return model_call(modelling.changed_rows_options, settings, domain, req.spec)
+
+    @app.post("/api/domains/{domain}/models/keep-history")
+    def model_keep_history(domain: str, req: ModelBody) -> dict[str, Any]:
+        """For a model that may not be saved yet: its table now, and the columns that should start no version (D214)."""
+        return model_call(modelling.history_options, settings, domain, req.spec)
 
     @app.post("/api/domains/{domain}/models/day-check-lines")
     def model_day_check_lines(domain: str, req: ModelBody) -> dict[str, Any]:
@@ -2089,6 +2095,15 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return model_call(modelling.run_model, settings, domain, model, engine=engine, log_id=log_id, params=params,
                           all_rows=all_rows)
 
+    @app.get("/api/domains/{domain}/models/{model}/history")
+    def model_history(domain: str, model: str) -> dict[str, Any]:
+        """The same for a saved model."""
+        return model_call(modelling.history, settings, domain, model)
+
+    @app.get("/api/domains/{domain}/models/{model}/versions-of-row")
+    def model_versions_of_row(domain: str, model: str, key_hash: str, engine: str | None = None) -> dict[str, Any]:
+        return model_call(modelling.versions_of_row, settings, domain, model, key_hash, engine)
+
     @app.get("/api/domains/{domain}/models/{model}/data")
     def model_data(domain: str, model: str, engine: str | None = None) -> dict[str, Any]:
         return model_call(modelling.model_data, settings, domain, model, engine=engine)
@@ -2114,9 +2129,9 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.get("/api/domains/{domain}/query/starter")
     def query_starter(domain: str, object: str | None = None, model: str | None = None,  # noqa: A002
-                      batch_id: str | None = None, layer: str | None = None) -> dict[str, Any]:
+                      batch_id: str | None = None, layer: str | None = None, engine: str | None = None) -> dict[str, Any]:
         return query_call(query_ops.starter, settings, domain, object=object, model=model, batch_id=batch_id,
-                          layer=layer)
+                          layer=layer, engine=engine)
 
     @app.post("/api/domains/{domain}/query")
     def query_run(domain: str, req: QueryRun) -> dict[str, Any]:

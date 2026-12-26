@@ -37,13 +37,14 @@ from typing import Any
 import pyarrow as pa
 from pyiceberg.io.pyarrow import PyArrowFileIO
 
-from prism.core import change_list, row_hash, standard_columns, table_format, waiting
+from prism.core import change_list, model_history, row_hash, standard_columns, table_format, waiting
 from prism.core.checks import CheckResult
 from prism.core.config import Settings
 from prism.core.run_control import HOP_STAGING_TO_DATALAKE, RunControl
 from prism.core.run_log import log
 from prism.core.spec import ObjectSpec
 from prism.core.standard_columns import ROW_NUMBER  # staging only, so "last row per key wins" is exact
+from prism.engine import spark_versions
 from prism.engine.base import MergeResult
 from prism.engine.local_iceberg import OP_BEFORE_IMAGE, OP_DELETE, TableSchemas
 
@@ -722,6 +723,15 @@ def _q(name: str) -> str:
     return f"`{name}`"
 
 
+def _wide(old: str, new: str) -> str:
+    """The type in which an old value and its value in the new type are compared: `5` and `5.00` are the same number."""
+    if old != "string":
+        return old
+    if new.startswith("decimal") or new in ("tinyint", "smallint", "int", "bigint"):
+        return "decimal(38,18)"
+    return "timestamp" if new in ("date", "timestamp") else new
+
+
 def _types(df) -> dict[str, str]:
     return {f.name: f.dataType.simpleString() for f in df.schema.fields}
 
@@ -1394,8 +1404,6 @@ class SparkIcebergEngine(TableSchemas):
                        .join(keys, "key_hash", "left_semi").withColumn("_has_cur", F.lit(True)))
             rows = keys.join(current, "key_hash", "left").withColumn(
                 op, F.when(F.col("_has_cur"), F.col(op)).otherwise(OP_DELETE)).drop("_has_cur")
-        if spec.base.history == "scd2":  # closing a deleted key is not built: it stays as it is
-            rows = rows.where(F.coalesce(F.col(op), F.lit("")) != OP_DELETE)
         return rows.cache(), 0
 
     def _incoming(self, spec: ObjectSpec, src):
@@ -1441,6 +1449,7 @@ class SparkIcebergEngine(TableSchemas):
                 """)
             self.spark.catalog.dropTempView(view)
             log(f"Datalake: closed {n} current version(s) of keys missing from the chunked full snapshot")
+        self.close_base(spec, now)
         gone.unpersist()
         return n
 
@@ -1476,6 +1485,35 @@ class SparkIcebergEngine(TableSchemas):
                     WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
                 """)
             self.spark.catalog.dropTempView(view)
+        self.close_base(spec, load.at)
+        gone.unpersist()
+        return n
+
+    def close_base(self, spec: ObjectSpec, now: datetime) -> int:
+        """A 1:1 base table with history: end the latest version of each key that the datalake has closed (D214). Same result as
+        the local engine."""
+        if not (spec.base.enabled and spec.base.history == spec.datalake.history == "scd2"):
+            return 0
+        from pyspark.sql import functions as F
+
+        ident, view = self.table(spec, "base"), f"prism_base_gone_{spec.table_name}"
+        lake = self.spark.table(self.table(spec, "datalake")).where(self._is_current_col()).select("key_hash")
+        gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash").join(lake, "key_hash", "left_anti")
+                .select(F.col("key_hash").alias("_merge_key")).cache())
+        n = gone.count()
+        if n:
+            gone.createOrReplaceTempView(view)
+            at = f"TIMESTAMP '{now.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f')}'"
+            cur, start, end = _q(self._cur), _q(self.settings.scd2("effective_from")), _q(self.settings.scd2("effective_to"))
+            self.spark.sql(f"""
+                MERGE INTO {ident} t USING {view} s
+                ON t.key_hash = s._merge_key AND (t.{cur} = '{self._flag['current']}' OR t.{cur} IS NULL)
+                WHEN MATCHED THEN UPDATE SET t.{start} = coalesce(t.{start}, t.created_ts), t.{end} = {at},
+                    t.{cur} = '{self._flag['expired']}', t.updated_ts = {at}
+            """)
+            self._snapshots["base"] = self._current_snapshot(ident)
+            self.spark.catalog.dropTempView(view)
+            log(f"Base: closed {n} rows that the datalake closed")
         gone.unpersist()
         return n
 
@@ -1547,7 +1585,8 @@ class SparkIcebergEngine(TableSchemas):
         return MergeResult(inserted=inserted, updated=updated + removed, skipped=skipped, deleted=removed)
 
     def _merge_base_scd2(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
-        """SCD2 base: a changed row closes the current version at load time and adds a new current one."""
+        """SCD2 base: a changed row closes the current version at load time and adds a new current one. A deleted key
+        only closes it (D214)."""
         from pyspark.sql import functions as F
 
         rh = self.settings.col("record_hash")
@@ -1561,8 +1600,12 @@ class SparkIcebergEngine(TableSchemas):
             "key_hash", F.col(rh).alias("_old_hash"), F.lit(True).alias("_exists"))
         j = incoming.join(current, "key_hash", "left").withColumn("_exists", F.coalesce(F.col("_exists"),
                                                                                          F.lit(False)))
-        j = j.where(~(F.col("_exists") & (F.col("_old_hash") == F.col(rh)))).cache()
+        gone = F.coalesce(F.col(self.settings.col("op_type")) == OP_DELETE, F.lit(False)) if spec.source.connector == "cdc" \
+            else F.lit(False)
+        j = j.withColumn("_gone", gone).where(F.when(F.col("_gone"), F.col("_exists")).otherwise(
+            ~(F.col("_exists") & (F.col("_old_hash") == F.col(rh))))).cache()
         n = j.agg(F.sum(F.when(F.col("_exists"), 1).otherwise(0)).alias("changed"),
+                  F.sum(F.when(F.col("_gone"), 1).otherwise(0)).alias("gone"),
                   F.sum(F.when(~F.col("_exists"), 1).otherwise(0)).alias("new")).collect()[0]
         inserted, updated = n["new"] or 0, n["changed"] or 0
         skipped += incoming.count() - inserted - updated
@@ -1570,7 +1613,7 @@ class SparkIcebergEngine(TableSchemas):
         now_lit = F.lit(now).cast("timestamp")
         cols = [f.name for f in self.schema(spec, "base")]
         typed = {f.name: spark_sql_type(f.type) for f in self.schema(spec, "base")}
-        versions = (j.withColumn("created_ts", now_lit).withColumn("updated_ts", now_lit)
+        versions = (j.where(~F.col("_gone")).withColumn("created_ts", now_lit).withColumn("updated_ts", now_lit)
                     .withColumn(eff_col, now_lit).withColumn(exp_col, self._open_end())
                     .withColumn(cur_col, F.lit(self._flag["current"]))
                     .select(*cols, F.lit(None).cast("string").alias("_merge_key")))
@@ -1583,8 +1626,8 @@ class SparkIcebergEngine(TableSchemas):
             self.spark.sql(f"""
                 MERGE INTO {ident} t USING {view} s
                 ON t.key_hash = s._merge_key AND (t.{_q(cur_col)} = '{self._flag['current']}' OR t.{_q(cur_col)} IS NULL)
-                WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = {now_sql}, t.{_q(cur_col)} = '{self._flag['expired']}',
-                    t.updated_ts = {now_sql}
+                WHEN MATCHED THEN UPDATE SET t.{_q(eff_col)} = coalesce(t.{_q(eff_col)}, t.created_ts), t.{_q(exp_col)} = {now_sql},
+                    t.{_q(cur_col)} = '{self._flag['expired']}', t.updated_ts = {now_sql}
                 WHEN NOT MATCHED AND s._merge_key IS NULL THEN INSERT ({', '.join(_q(x) for x in cols)})
                     VALUES ({', '.join('s.' + _q(x) for x in cols)})
             """)
@@ -1595,7 +1638,7 @@ class SparkIcebergEngine(TableSchemas):
         incoming.unpersist()
         batch.unpersist()
         self._snapshots["base"] = self._current_snapshot(ident)
-        return MergeResult(inserted=inserted, updated=updated, skipped=skipped)
+        return MergeResult(inserted=inserted, updated=updated, skipped=skipped, deleted=n["gone"] or 0)
 
     # Controls (D64) ----------------------------------------------------------------------------
     def layer_controls(self, spec: ObjectSpec, layer: str, batch_id: str) -> list[CheckResult]:
@@ -1662,8 +1705,9 @@ class SparkIcebergEngine(TableSchemas):
         return out
 
     # Models on Spark (D66) ----------------------------------------------------------------------
-    def table_frame(self, layer: str, name: str, save: int | None = None):
-        """A Spark table as a DataFrame, now or as of one of its saves; None when it does not exist or is empty."""
+    def table_frame(self, layer: str, name: str, save: int | None = None, versions: bool = False):
+        """A Spark table as a DataFrame, now or as of one of its saves; None when it does not exist or is empty. Of a model
+        that keeps history only the latest rows, unless `versions` asks for all (D214)."""
         ident = f"{self.cat}.{layer}.{name}"
         if not self._exists(ident):
             return None
@@ -1673,7 +1717,21 @@ class SparkIcebergEngine(TableSchemas):
         if layer == "datalake":  # not loaded since a standard column got a new name: read it under that name
             for old, new in standard_columns.earlier_names(self.settings, df.columns).items():
                 df = df.withColumnRenamed(old, new)
+        elif versions or self.kept_versions(layer, name) is not None:
+            df = self._model_rows(ident, df, versions)
         return df if self._has_rows(ident) else None
+
+    def _model_rows(self, ident: str, df, versions: bool):
+        df = spark_versions.every_version(self.settings, df)
+        if versions:
+            return df
+        left = {model_history.LEFT_COLUMNS: self._property(ident, model_history.LEFT_COLUMNS) or ""}
+        return df.where(spark_versions.is_latest(self.settings)).drop(*model_history.hidden(self.settings, df.columns, left))
+
+    def kept_versions(self, layer: str, name: str) -> str | None:
+        """The print of the logic behind the latest versions of a model that keeps history; None for any other table."""
+        ident = f"{self.cat}.{layer}.{name}"
+        return self._property(ident, model_history.PROPERTY) if self._exists(ident) else None
 
     def _has_rows(self, ident: str) -> bool:
         return self._surely_has_rows(ident) or self.spark.table(ident).limit(1).count() > 0
@@ -1813,10 +1871,14 @@ class SparkIcebergEngine(TableSchemas):
         elif keep == "table":
             log(f"Work table {ident} is no longer read; it is dropped after the run")
 
-    def load_arrow(self, layer: str, name: str) -> pa.Table | None:
+    def load_arrow(self, layer: str, name: str, save: int | None = None, versions: bool = False) -> pa.Table | None:
+        """The whole table as Arrow, as on the local engine."""
         ident = f"{self.cat}.{layer}.{name}"
         if not self._exists(ident):
             return None
+        if self.kept_versions(layer, name) is not None:
+            df = self.spark.table(ident) if save is None else self.spark.read.option("versionAsOf", save).table(ident)
+            return self._model_rows(ident, df, versions).toArrow()
         return standard_columns.arrange(self.settings, layer, self.spark.table(ident).toArrow())
 
     def replace_table(self, layer: str, name: str, data: pa.Table) -> None:
@@ -1825,13 +1887,15 @@ class SparkIcebergEngine(TableSchemas):
         log(f"Wrote {data.num_rows} rows to {self.cat}.{layer}.{name}")
 
     def _replace(self, layer: str, name: str, df, one_row_per_key: bool, hashed_key: str = "",
-                 wanted: int = table_format.DEFAULT) -> None:
+                 wanted: int = table_format.DEFAULT, split_by: str | None = None, says: dict[str, str] | None = None) -> None:
         self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {self.cat}.{layer}")
         ident = f"{self.cat}.{layer}.{name}"
         writer = df.writeTo(ident).using("iceberg")
         for key, value in {**table_properties(self._in_format(ident, wanted)), ONE_ROW_PER_KEY: str(one_row_per_key).lower(),
-                           HASHED_KEY: hashed_key}.items():
+                           HASHED_KEY: hashed_key, **(says or {})}.items():
             writer = writer.tableProperty(key, value)
+        if split_by:
+            writer = writer.partitionedBy(split_by)
         writer.createOrReplace()
 
     # What a model reads to build only the changed rows (D192) ------------------------------------
@@ -1951,13 +2015,15 @@ class SparkIcebergEngine(TableSchemas):
 
     def write_model(self, layer: str, name: str, rows, key: list[str], now: datetime, *, pattern: str = "merge",
                     detect: bool = True, delete_missing: bool = False, rebuild: Any = None, ops: Any = None,
-                    wanted: int = table_format.DEFAULT) -> tuple[dict[str, int], int]:
+                    wanted: int = table_format.DEFAULT, keep: model_history.Keep | None = None
+                    ) -> tuple[dict[str, int], int, model_history.Counts | None]:
         """Write a model's rows (from `with_hashes` and `staged`) and return the counts and the rows in the table.
         merge: one MERGE with only the new, changed and gone rows; append: the rows are added. The table is written
         again as a whole only when its columns are not the same any more, or it has more than one row for a key.
 
         With `rebuild` (changed_rows.Rebuild) the save also carries the place in the inputs. When it built only the
-        touched rows, they are compared with the old rows of the touched keys (`rebuild.old`), and only those can go."""
+        touched rows, they are compared with the old rows of the touched keys (`rebuild.old`), and only those can go.
+        With `keep` the old versions of the rows stay in the table (D214)."""
         from pyspark.sql import functions as F
 
         ident = f"{self.cat}.{layer}.{name}"
@@ -1967,6 +2033,9 @@ class SparkIcebergEngine(TableSchemas):
                 rows = rows.withColumn(column, F.col(column).cast("timestamp"))
         new = rows.withColumn("created_ts", stamp).withColumn("updated_ts", stamp)
         self._in_format(ident, wanted)
+        if keep is not None:
+            counts, versions = spark_versions.Write(self, layer, name, new, key, keep, wanted).run(delete_missing, rebuild, ops)
+            return counts, versions.latest, versions
         old = self.spark.table(ident) if self._exists(ident) else None
         if old is not None and "key_hash" not in old.columns:
             old = None
@@ -1982,7 +2051,7 @@ class SparkIcebergEngine(TableSchemas):
             else:
                 parts = [new] if old is None else [self._fit_rows(old, new), new]
                 self._replace(layer, name, _union(parts), one_row_per_key=False, wanted=wanted)
-            return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, self.spark.table(ident).count()
+            return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, self.spark.table(ident).count(), None
 
         def carry(rows_after: int, n: int = 0, listed: Callable[[], Any] = lambda: None) -> dict[str, str]:
             """What the save carries; the change list is written here, just before that save (D196)."""
@@ -1993,7 +2062,7 @@ class SparkIcebergEngine(TableSchemas):
         if old is None:
             with self._carrying(carry(total)):
                 self._replace(layer, name, new, one_row_per_key=True, hashed_key=",".join(key), wanted=wanted)
-            return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, total
+            return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, total, None
         few = rebuild is not None and not rebuild.all_rows
 
         whole = not same_columns or not self._one_row_per_key(ident)
@@ -2040,7 +2109,7 @@ class SparkIcebergEngine(TableSchemas):
                 if rebuild is not None and (rebuild.moved(after) or not has_list):
                     self.save_model_place(layer, name, carry(after))
             return ({"inserted": inserted, "updated": updated, "unchanged": total - inserted - updated,
-                     "deleted": deleted}, after)
+                     "deleted": deleted}, after, None)
         finally:
             touched.unpersist()
             if changes is not None:
@@ -2132,9 +2201,10 @@ class SparkIcebergEngine(TableSchemas):
         return self.with_hashes(df, [k for k in key if k in df.columns], business) \
             .select(*[F.col("__prism_key").alias(c) if c == "key_hash" else c for c in old.columns], "record_hash")
 
-    def _fit_rows(self, old, new):
+    def _fit_rows(self, old, new, remedy: str = "Give the column a new name, or turn on delete_missing to remove these rows",
+                  exact: bool = False):
         """Old rows with the columns the model has now: a new column is blank, one that is gone is dropped. Refused
-        when a value does not fit the new type of its column."""
+        when a value does not fit the new type of its column. `exact`: also when the value would be rounded or cut."""
         from pyspark.errors import AnalysisException
         from pyspark.sql import functions as F
 
@@ -2146,15 +2216,17 @@ class SparkIcebergEngine(TableSchemas):
             elif have[c] != t:
                 filled = old.where(value.isNotNull())
                 try:
-                    lost = filled.where(value.try_cast(t).isNull()).count()
+                    fits = value.try_cast(t).isNotNull()
+                    if exact:
+                        fits &= value.try_cast(t).try_cast(_wide(have[c], t)).eqNullSafe(value.try_cast(_wide(have[c], t)))
+                    lost = filled.where(~fits).count()
                     value = value.try_cast(t)
                 except AnalysisException:  # Spark has no such cast at all
                     lost, value = filled.count(), F.lit(None).cast(t)
                 if lost:
                     raise RowsDoNotFit(
                         f"Column {c} is now {t}, but was {have[c]}. {lost} rows that stay in the table have a value "
-                        "that does not fit. Nothing is written. Give the column a new name, or turn on "
-                        "delete_missing to remove these rows")
+                        f"that does not fit. Nothing is written. {remedy}")
             columns.append(value.alias(c))
         return old.select(*columns)
 
@@ -2334,6 +2406,8 @@ def read_spark_layer(settings: Settings, layer: str, name: str, limit: int | Non
     path = meta / f"v{hint.read_text(encoding='utf-8').strip()}.metadata.json"
     tbl = StaticTable.from_metadata(str(path), properties=file_io_properties())
     data = standard_columns.arrange(settings, layer, tbl.scan().to_arrow(), of_object)
+    if model_history.keeps(tbl.properties):
+        data = model_history.latest(settings, data, tbl.properties)
     if ROW_NUMBER in data.column_names:
         data = data.drop_columns([ROW_NUMBER])
     total = data.num_rows

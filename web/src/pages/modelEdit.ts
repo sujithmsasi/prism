@@ -29,8 +29,9 @@ export function emptySpec(domain: string): ModelSpec {
 }
 
 /** What a person sets on a model and no suggestion or agent draft may change (D183). `inputs`: the ones of the new draft. */
-export function ownSettings(spec: ModelSpec, inputs: ModelInput[] = spec.inputs): Pick<ModelSpec, "owner" | "freshness_tier" | "refresh" | "day_check"> {
-  return { owner: spec.owner, freshness_tier: spec.freshness_tier, refresh: spec.refresh, day_check: checksOf(spec, inputs) };
+export function ownSettings(spec: ModelSpec, inputs: ModelInput[] = spec.inputs): Partial<ModelSpec> & Pick<ModelSpec, "owner"> {
+  const history = keepsHistory(spec) ? { history: spec.history, versions: spec.versions, load: spec.load } : {}; // it needs its load
+  return { owner: spec.owner, freshness_tier: spec.freshness_tier, refresh: spec.refresh, day_check: checksOf(spec, inputs), master_type: spec.master_type, ...history };
 }
 
 /** The lines of the end of day check whose input is still there (D209). */
@@ -283,13 +284,50 @@ export const DEFAULT_LOAD: ModelLoad = { pattern: "merge", change_detection: "re
 
 /** Read a model live, or its saved table (D211). A live mart builds all its rows, removes the ones that are gone, and by
  * default runs after each load. */
-export function setRead(spec: ModelSpec, index: number, read: "current" | "live"): ModelSpec {
+export function setRead(spec: ModelSpec, index: number, read: "current" | "live" | "history"): ModelSpec {
   const inputs = spec.inputs.map((i, n) => (n === index ? { ...i, read } : i));
   if (inputs.some((i) => i.read === "live")) {
     const load: ModelLoad = { ...DEFAULT_LOAD, ...spec.load, pattern: "merge", delete_missing: true, rebuild: "all", full_every: null };
     return { ...spec, inputs, load: { ...load, run_after_load: spec.load?.run_after_load ?? true, when_no_rows: "succeed_empty" } };
   }
   return { ...spec, inputs, load: spec.load ? { ...spec.load, run_after_load: false } : spec.load };
+}
+
+// Old versions of a row (D214) ---------------------------------------------------------------------
+
+export const keepsHistory = (spec: ModelSpec): boolean => spec.history === "scd2";
+
+/** Keep old versions, or not. They need a merge that finds the version a row replaces. `daily`: columns with another value in
+ *  each run, which would start a version of every row. */
+export function setHistory(spec: ModelSpec, on: boolean, daily: string[] = []): ModelSpec {
+  if (!on) return { ...spec, history: "scd1", versions: null };
+  const load: ModelLoad = { ...DEFAULT_LOAD, delete_missing: true, ...spec.load, pattern: "merge", change_detection: "record_hash" };
+  return setVersions({ ...spec, history: "scd2", load }, daily.length && !spec.versions ? { not_for: daily } : {});
+}
+
+export function setVersions(spec: ModelSpec, change: NonNullable<ModelSpec["versions"]>): ModelSpec {
+  const next = { ...spec.versions, ...change };
+  const kept = {
+    ...(next.starts && next.starts !== "run" ? { starts: next.starts } : {}),
+    ...(next.not_for?.length ? { not_for: next.not_for } : {}),
+    ...(next.new_logic === "new_version" ? { new_logic: next.new_logic } : {}),
+  };
+  return { ...spec, versions: Object.keys(kept).length ? kept : null };
+}
+
+/** A gold master keeps no history, a transaction master always does, and a component master has the choice: off at first.
+ *  `kept`: the saved model keeps history, which a component master can go on with. */
+export function setMasterType(spec: ModelSpec, type: ModelSpec["master_type"], kept = false): ModelSpec {
+  const next = { ...spec, master_type: type ?? null };
+  if (type === "transaction") return setHistory(next, true);
+  return type === "component" && (kept || spec.master_type !== "transaction") ? next : setHistory(next, false);
+}
+
+/** Another layer: only a master has a type, and a mart keeps no history. A new base table keeps it as standard. */
+export function setLayer(spec: ModelSpec, layer: ModelSpec["layer"], isNew = false): ModelSpec {
+  const next = { ...spec, layer, master_type: layer === "master" ? spec.master_type : null };
+  if (isNew && layer === "base") return setHistory(next, true);
+  return keepsHistory(spec) && layer !== spec.layer ? setHistory(next, false) : next;
 }
 
 // Only the changed rows (D192) ---------------------------------------------------------------------

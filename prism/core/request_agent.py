@@ -19,7 +19,7 @@ from typing import Any
 
 import yaml
 
-from prism.core import ai_log, catalog, context_budget, llm as llm_mod, model_agent, modelling, sensitive_data
+from prism.core import ai_log, catalog, context_budget, llm as llm_mod, model_agent, model_history, modelling, sensitive_data
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
 
@@ -54,10 +54,12 @@ TOPICS: dict[str, dict[str, Any]] = {
                  "why": "Knowing the reader keeps the outcome in their terms and names who accepts it.",
                  "options": ["Finance reporting dashboard", "A reconciliation check", "Another model reads it"]},
     "history": {"answered": re.compile(r"\b(history|historic\w*|scd2|latest|current|as of|over time)\b", re.I),
-                "text": "Keep history of changes, or only the current state?",
+                "text": "Keep the old versions of a row, or only the latest one?",
                 "why": "Keeping history adds date columns to the table and uses more storage.",
-                "options": ["Current state only", "Full history: keep every old version (SCD2)"]},
+                "options": list(model_history.ANSWERS["base"])},
 }
+MASTER_HISTORY = {"text": "What type of master is it?", "why": "The type decides if the table keeps the old versions of a row.",
+                  "options": list(model_history.ANSWERS["master"])}
 GRAIN_OPTIONS = {
     "mart": ["One row per merchant per day", "One row per merchant per month", "One row per transaction"],
     "base": ["One row per transaction", "One row per source record, latest version", "One row per business key"],
@@ -233,6 +235,9 @@ def analyse(settings: Settings, req: dict[str, Any]) -> dict[str, Any]:
     layer = req.get("layer") or guess_layer(text, model_layer)
     answered = {t for t, spec in TOPICS.items() if spec["answered"].search(text)}
     answers = inferred(text)
+    if latest := model_history.said(layer, text):
+        answered.add("history")
+        answers["history"] = latest
     for q in req.get("questions", []):
         if q.get("answer") and q.get("topic"):
             answered.add(q["topic"])
@@ -395,8 +400,12 @@ def _questions(analysis: dict[str, Any], existing: list[dict[str, Any]]) -> list
                     "options": names + ["It is not loaded yet"],
                     "why": "The agent could not match your words to loaded data."})
     for topic, spec in TOPICS.items():
-        if topic in analysis["answered"] or topic in asked:
-            continue
+        said = topic in analysis["answered"] and not (  # words such as "keep history" do not give the type of a master
+            topic == "history" and analysis["layer"] == "master" and topic not in analysis["answers"])
+        if said or topic in asked or (topic == "history" and analysis["layer"] == "mart"):
+            continue  # a mart keeps no history (D214)
+        if topic == "history" and analysis["layer"] == "master":
+            spec = MASTER_HISTORY
         options = GRAIN_OPTIONS[analysis["layer"]] if topic == "grain" else spec["options"]
         out.append({"topic": topic, "text": spec["text"], "options": list(options), "why": spec["why"]})
     return out[:MAX_QUESTIONS]
