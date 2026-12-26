@@ -47,6 +47,11 @@ describe("a tick on a column of an input", () => {
     expect(names(tickColumn(s, "txn", "amount", false))).toEqual(["transaction_id", "double", "amount"]);
   });
 
+  it("taken away leaves a key column that is not a target column, such as one from a code list", () => {
+    const s = tickColumn({ ...joined(), key: ["transaction_id", "pan_id", "country_code"] }, "txn", "pan_id", false);
+    expect(s.key).toEqual(["transaction_id", "country_code"]);
+  });
+
   it("for all columns of an input, or for none of them", () => {
     let s = tickAll(joined(), "txn", columnsOf("txn"), true);
     expect(names(s)).toEqual(["transaction_id", "pan_id", "double", "amount", "merchant_account", "psp_reference", "txn_amount"]);
@@ -78,6 +83,17 @@ describe("Choose columns on the Visual tab", () => {
 
     expect(box("stl.net_credit").disabled).toBe(true); // not joined yet, so its columns cannot be read
     expect(list.getByText(/Join stl first/)).toBeTruthy();
+
+    // A join that is removed leaves the chosen columns of its input. They can still be taken out, one by one or all.
+    fireEvent.click(screen.getByRole("button", { name: "Remove join card" }));
+    expect(box("card.card_scheme").disabled).toBe(false);
+    expect(box("card.pan_id").disabled).toBe(true);
+    expect(list.getByText(/card is not joined/)).toBeTruthy();
+    fireEvent.click(list.getByRole("button", { name: "No columns of card" }));
+    expect(targets()).toEqual(["double"]);
+    expect((list.getByRole("button", { name: "No columns of card" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Add a join"), { target: { value: "card" } });
+    fireEvent.click(box("card.card_scheme"));
 
     fireEvent.change(list.getByLabelText("Search columns"), { target: { value: "scheme" } });
     expect(list.queryByLabelText("txn.amount")).toBeNull();
