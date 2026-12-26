@@ -20,6 +20,7 @@ import { DayCheckPage } from "@/pages/DayCheckPage";
 import { RegisterPage } from "@/pages/RegisterPage";
 import { CodeListsPage } from "@/pages/CodeListsPage";
 import { GlossaryPage } from "@/pages/GlossaryPage";
+import { KnowledgePage } from "@/pages/KnowledgePage";
 import { RequestPage } from "@/pages/RequestPage";
 import { RequestsPage } from "@/pages/RequestsPage";
 import { WorkItemsSettingsPage } from "@/pages/WorkItemsSettings";
@@ -46,6 +47,9 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   if (route.page === "activity") return [{ label: "Activity log" }];
   if (route.page === "logs") return [{ label: "App logs" }];
   if (route.page === "ai-use") return [{ label: "AI use" }];
+  if (route.page === "knowledge") {
+    return route.note || route.fresh ? [{ label: "Knowledge", href: href.knowledge() }, { label: route.note ?? "New note" }] : [{ label: "Knowledge" }];
+  }
   if (route.page === "settings") {
     const label =
       { "domain-repos": "Domain repositories", lumen: "LUMEN releases", logging: "Logging", "jira-confluence": "Jira and Confluence", "sensitive-data": "Sensitive data", standards: "Standards" }[route.section] ?? "LLM connection";
@@ -115,6 +119,7 @@ export function App() {
       {route.page === "activity" && <ActivityPage kind={route.kind} />}
       {route.page === "logs" && <LogsPage level={route.level} request={route.request} q={route.q} />}
       {route.page === "ai-use" && <AiUsePage feature={route.feature} request={route.request} />}
+      {route.page === "knowledge" && <KnowledgePage key={`${route.note}/${route.fresh}`} note={route.note} fresh={route.fresh} />}
       {route.page === "domain" && <DomainHome key={route.domain} domain={route.domain} />}
       {route.page === "system" && (
         <SourceSystemPage key={`${route.domain}/${route.system}`} domain={route.domain} system={route.system} tab={route.tab} query={route.query} />

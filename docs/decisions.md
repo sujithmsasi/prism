@@ -1730,7 +1730,22 @@ Alternatives: guess one meaning for `IST`. A wrong guess moves a time by hours, 
 Extends: D29 (AI draft), D130 (names from a sample file).
 Revisit if: a source sends local times without a time zone column. Then a column needs a fixed time zone of its own.
 
+## D221. A knowledge note is a text file that a person approves, and only approved notes reach the AI
+- **What a note is.** A short text on how the business or a source system works: "one row of this report is one entry, not one payment". It has a title, a kind (industry, company, learned in PRISM, technology), what it is about (source systems, objects, columns), the glossary terms it uses, and its source. A note says how something works. The meaning of a term stays in the glossary (D195), and the note names the term by its id.
+- **One text file for each note.** A block of fields at the top, then the text, in `<area>/<name>.md`. The id is `<area>/<name>`, made from the first title, and it never changes. A person can read the file without PRISM, and any other tool can read the folder.
+- **Three states.** A draft is in `<warehouse>/_prism/knowledge/drafts`. An approved note is in the folder named by `knowledge.folder` in config, which can be a folder of a private repository. A retired note stays in that folder with its reason. A change to an approved note is a draft with the same id, and the approved text stays in use until a person approves the change.
+- **A person approves.** Approval needs a signed-in person and a source. The file keeps who wrote the note, who approved it and when. After six months (`knowledge.check_again_months`) the note is marked "Check again", and it stays in use.
+- **Only approved notes reach the AI.** Ask PRISM has two new tools, `search_knowledge` and `read_note`. Both give approved notes only. Ask PRISM names the note and its source, and says so when no approved note covers a question. The sensitive-data guard (D154) reads these calls like every other AI call.
+- **The search reads the files.** Notes about the system, object or column asked about come first, then the words count. There is no index, no database and no search service.
+- **Starter notes.** PRISM comes with ten notes on the Adyen settlement details report, a public format. They are added from the Knowledge page as drafts, so a person reads each one before it is used.
+- The page is Knowledge in the side menu. The command is `python -m prism knowledge list` and `python -m prism knowledge search`. The design is in `docs/knowledge.md`.
+Why: a wrong fact about a source system gives wrong models, and nothing fails. An answer from the memory of an AI model has no source, so nobody can check it. A note with a source and an approver can be checked, corrected and retired. Text files outside the specs keep the notes free of any one tool, make no new spec version, and never reach LUMEN. A thousand one-page notes are searched in about 10 milliseconds, so an index would only be one more thing to keep right.
+Alternatives: keep the notes in a database or a search service. People could not read or review them without the tool, and a laptop would need the service. Let the AI read source pages directly at question time. Nobody approves what it reads, and the same question can get a different answer. Put the notes in the specs. A note about a report is true for many objects, and a new note would make a new spec version.
+Extends: D100 (assistant), D195 (glossary).
+Revisit if: the notes grow past about 500 pages or good notes are missed by the word search. Then a managed search service can read the same folder, and the files stay the main copy.
+
 ## Open
+- Knowledge notes (D221): which role may approve a note of each kind, and whether the writer may approve their own note; whether short notes may be made from each public source; who commits the notes folder to its repository; notes in AI drafts of objects, requests and models, with a test that shows they help
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader
 - Code lists (D218): which codes come first, and who in the business agrees on the standard values
