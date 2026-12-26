@@ -268,7 +268,6 @@ export function SqlFlow({ nodes, selected, onSelect, onLink, label = "Flow of th
                 />
               );
             })}
-            {pulling?.moved && <path d={path(start(pulling.from), { x: pulling.x + 2, y: pulling.y }, [], box.width)} fill="none" stroke="var(--primary)" strokeWidth={1.5} strokeDasharray="4 3" />}
           </svg>
           {nodes.map((n) => {
             const spot = at(n.id);
@@ -327,6 +326,12 @@ export function SqlFlow({ nodes, selected, onSelect, onLink, label = "Flow of th
               </div>
             );
           })}
+          {pulling?.moved && (
+            // The line that is being pulled. It is drawn after the boxes, so a box does not hide it.
+            <svg width={far.x} height={far.y} className="pointer-events-none absolute inset-0" aria-hidden>
+              <path data-line="pull" d={`M ${start(pulling.from).x} ${start(pulling.from).y} L ${pulling.x} ${pulling.y}`} fill="none" stroke="var(--primary)" strokeWidth={2} strokeDasharray="5 4" strokeLinecap="round" />
+            </svg>
+          )}
         </div>
       </div>
       {(pulling || Object.keys(moved).length > 0) && (
