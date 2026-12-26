@@ -1,0 +1,78 @@
+{
+  "contract": "prism-shared-cases/v1",
+  "name": "full_file_closes_missing_keys",
+  "title": "A key that a full file no longer has is closed in the datalake",
+  "rules": [
+    "datalake:scd2",
+    "load:full_file",
+    "source:file_csv"
+  ],
+  "spec": "spec.yaml",
+  "compare": {
+    "datalake": [
+      "batch_ref",
+      "currency",
+      "total_amount",
+      "instruction_count",
+      "record_hash",
+      "record_effective_date",
+      "record_expiration_date",
+      "latest_row_indicator"
+    ]
+  },
+  "steps": [
+    {
+      "file": "files/batch_summary_1.csv",
+      "now": "2026-11-30T06:00:00Z",
+      "business_date": "2026-11-30",
+      "status": "succeeded",
+      "counts": {
+        "file": 3,
+        "staging": 3,
+        "datalake": 3,
+        "datalake_inserted": 3,
+        "datalake_updated": 0,
+        "datalake_skipped": 0
+      },
+      "tables": {
+        "datalake": "expected/01_datalake.jsonl"
+      }
+    },
+    {
+      "file": "files/batch_summary_2.csv",
+      "now": "2026-12-01T06:00:00Z",
+      "business_date": "2026-12-01",
+      "status": "succeeded",
+      "counts": {
+        "file": 2,
+        "staging": 2,
+        "datalake": 2,
+        "datalake_inserted": 0,
+        "datalake_updated": 0,
+        "datalake_skipped": 2,
+        "datalake_deleted": 1
+      },
+      "tables": {
+        "datalake": "expected/02_datalake.jsonl"
+      }
+    },
+    {
+      "file": "files/batch_summary_3.csv",
+      "now": "2026-12-02T06:00:00Z",
+      "business_date": "2026-12-02",
+      "status": "succeeded",
+      "counts": {
+        "file": 2,
+        "staging": 2,
+        "datalake": 2,
+        "datalake_inserted": 1,
+        "datalake_updated": 0,
+        "datalake_skipped": 1,
+        "datalake_deleted": 1
+      },
+      "tables": {
+        "datalake": "expected/03_datalake.jsonl"
+      }
+    }
+  ]
+}

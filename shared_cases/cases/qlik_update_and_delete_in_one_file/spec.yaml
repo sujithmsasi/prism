@@ -1,0 +1,54 @@
+spec_version: 1
+domain: finance_accounting
+object: payment_in_transit
+description: "Payments sent but not yet settled, from the finance platform's Qlik Replicate change feed: inserts, updates and deletes (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: fin
+  connector: cdc
+  location: landing/finance_accounting/fin/payment_in_transit/
+  file_pattern: "payment_in_transit__ct_*.csv"
+  op_column: header__operation
+  op_values:
+    insert: INSERT
+    update: UPDATE
+    delete: DELETE
+    before_image: BEFOREIMAGE
+  sequence_column: header__change_seq
+  timestamp_column: header__timestamp
+  header_prefix: header__
+  description: "Qlik Replicate change table files (__ct); changes apply in header__change_seq order."
+group: treasury
+tags:
+- cdc
+freshness_tier: intraday
+load_mode: incremental_file
+columns:
+- {name: header__change_seq, source: header__change_seq, type: string, required: true, description: "Qlik change sequence: commit time and a 19-digit change number, increases monotonically"}
+- {name: header__change_oper, source: header__change_oper, type: string, required: true, description: "I, U, D or B (before-image)"}
+- {name: header__timestamp, source: header__timestamp, type: timestamp, required: true, description: "Original change time in UTC"}
+- {name: header__change_mask, source: header__change_mask, type: string, description: "Bit mask of the changed columns (hex)"}
+- {name: header__stream_position, source: header__stream_position, type: string, description: "Position in the source log"}
+- {name: header__operation, source: header__operation, type: string, required: true, description: "INSERT, UPDATE, DELETE or BEFOREIMAGE"}
+- {name: header__transaction_id, source: header__transaction_id, type: string, description: "Source transaction id"}
+- {name: payment_id, source: payment_id, type: bigint, required: true}
+- {name: payment_reference, source: payment_reference, type: string, required: true}
+- {name: legal_entity_code, source: legal_entity_code, type: string, required: true}
+- {name: bank_account_id, source: bank_account_id, type: int, required: true}
+- {name: currency_code, source: currency_code, type: string, required: true}
+- {name: amount, source: amount, type: "decimal(18,2)", required: true}
+- {name: transit_status, source: transit_status, type: string, required: true, description: "initiated, in_transit, settled or returned"}
+- {name: value_date, source: value_date, type: date, required: true}
+- {name: expected_settlement_date, source: expected_settlement_date, type: date}
+key: [payment_id]
+datalake:
+  history: scd2
+  effective_date: column
+  effective_date_column: header__timestamp
+base:
+  enabled: true
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse]

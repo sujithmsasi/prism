@@ -1,0 +1,70 @@
+{
+  "contract": "prism-shared-cases/v1",
+  "name": "file_every_row_kept",
+  "title": "A datalake that keeps every landed row",
+  "rules": [
+    "datalake:append",
+    "load:incremental_file",
+    "source:file_csv",
+    "time_zone:column"
+  ],
+  "spec": "spec.yaml",
+  "compare": {
+    "datalake": [
+      "company_account",
+      "merchant_account",
+      "psp_reference",
+      "merchant_reference",
+      "payment_method",
+      "creation_ts",
+      "time_zone",
+      "journal_type",
+      "modification_reference",
+      "gross_currency",
+      "gross_debit",
+      "gross_credit",
+      "exchange_rate",
+      "net_currency",
+      "net_debit",
+      "net_credit",
+      "commission",
+      "markup",
+      "scheme_fees",
+      "interchange",
+      "payment_method_variant",
+      "modification_merchant_reference",
+      "batch_number",
+      "record_hash"
+    ]
+  },
+  "steps": [
+    {
+      "file": "files/settlement_detail_report_batch_101.csv",
+      "now": "2026-11-30T06:00:00Z",
+      "business_date": "2026-11-30",
+      "status": "succeeded",
+      "counts": {
+        "file": 12,
+        "staging": 12,
+        "datalake": 12
+      },
+      "tables": {
+        "datalake": "expected/01_datalake.jsonl"
+      }
+    },
+    {
+      "file": "files/settlement_detail_report_batch_101_corrected.csv",
+      "now": "2026-12-01T06:00:00Z",
+      "business_date": "2026-12-01",
+      "status": "succeeded",
+      "counts": {
+        "file": 10,
+        "staging": 10,
+        "datalake": 10
+      },
+      "tables": {
+        "datalake": "expected/02_datalake.jsonl"
+      }
+    }
+  ]
+}

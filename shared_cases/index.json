@@ -1,0 +1,279 @@
+{
+  "contract": "prism-shared-cases/v1",
+  "settings": {
+    "landing_columns": {
+      "batch_id": "batch_id",
+      "load_timestamp": "load_timestamp",
+      "record_hash": "record_hash",
+      "op_type": "op_type",
+      "schema_version": "schema_version",
+      "source_file": "source_file",
+      "etl_business_date": "etl_business_date"
+    },
+    "scd2": {
+      "columns": {
+        "effective_from": "record_effective_date",
+        "effective_to": "record_expiration_date",
+        "is_current": "latest_row_indicator"
+      },
+      "flags": {
+        "current": "Y",
+        "expired": "N"
+      },
+      "open_end": "9999-12-31T00:00:00+00:00"
+    }
+  },
+  "cases": [
+    {
+      "name": "file_changed_rows_keep_history",
+      "title": "A corrected file: a changed row gets a new version, and a row that is gone stays",
+      "rules": [
+        "datalake:scd2",
+        "load:incremental_file",
+        "source:file_csv",
+        "time_zone:column"
+      ],
+      "digest": "6b1f29e31a0ff7698549798116fea1e3d4b1f393b7a5abd5302fac58eed7471d"
+    },
+    {
+      "name": "file_same_rows_in_another_order",
+      "title": "The same rows again in another order add no version",
+      "rules": [
+        "datalake:scd2",
+        "load:incremental_file",
+        "source:file_csv",
+        "time_zone:column"
+      ],
+      "digest": "a1e3d26c9137a467f46474c0866f76eccaea3c94900f15e554fd88b3defe3873"
+    },
+    {
+      "name": "file_same_file_again_is_skipped",
+      "title": "A file that was loaded before is skipped",
+      "rules": [
+        "datalake:scd2",
+        "load:incremental_file",
+        "source:file_csv",
+        "time_zone:column"
+      ],
+      "digest": "cc8ece44e8899cacba866b334c70cfb80edd31f0daa6662c49255e9a5a58cb2c"
+    },
+    {
+      "name": "file_new_column_stops_the_load",
+      "title": "A file with a column that the spec does not have stops, and the tables stay",
+      "rules": [
+        "datalake:scd2",
+        "load:incremental_file",
+        "source:file_csv",
+        "time_zone:column"
+      ],
+      "digest": "f6c4e92e6dac23b7ba0ee6061e0ee10dc315ddebd2a372a981d5bf90b0cf7c18"
+    },
+    {
+      "name": "file_bad_data_stops_the_load",
+      "title": "A file that fails its tests stops, and the tables stay",
+      "rules": [
+        "datalake:scd2",
+        "load:incremental_file",
+        "source:file_csv",
+        "time_zone:column"
+      ],
+      "digest": "030aee7410112851a65fd8690965466744070b2197dc8a01a3d7244848ed149c"
+    },
+    {
+      "name": "file_every_row_kept",
+      "title": "A datalake that keeps every landed row",
+      "rules": [
+        "datalake:append",
+        "load:incremental_file",
+        "source:file_csv",
+        "time_zone:column"
+      ],
+      "digest": "7607383a1b18b4f30850d307165c6fb195cc7205b0a71f5d9c23a19435debc35"
+    },
+    {
+      "name": "file_base_copy",
+      "title": "Base has the current rows of the datalake",
+      "rules": [
+        "base:scd1",
+        "datalake:scd2",
+        "load:incremental_file",
+        "source:file_csv",
+        "time_zone:column"
+      ],
+      "digest": "c207ea44e02489d1cbd33b7ac18a515565b1a5f28b363d9c38ae9da2d5a7dc46"
+    },
+    {
+      "name": "file_base_history",
+      "title": "Base keeps history too",
+      "rules": [
+        "base:scd2",
+        "datalake:scd2",
+        "load:incremental_file",
+        "source:file_csv",
+        "time_zone:column"
+      ],
+      "digest": "c12163d1093e9750c1fee707fcb9a2f2f8c30c99abd48222101f07f72563d95f"
+    },
+    {
+      "name": "full_file_closes_missing_keys",
+      "title": "A key that a full file no longer has is closed in the datalake",
+      "rules": [
+        "datalake:scd2",
+        "load:full_file",
+        "source:file_csv"
+      ],
+      "digest": "0489e31d9a2444862d62f08246cd58e7a3c7977cc6e6b2dab5cbd31f9116b4d2"
+    },
+    {
+      "name": "full_file_base_copy",
+      "title": "A key that a full file no longer has leaves base",
+      "rules": [
+        "base:scd1",
+        "datalake:scd2",
+        "load:full_file",
+        "source:file_csv"
+      ],
+      "digest": "954764c2e82599da155eaf87607cbd4d05f6843e648c2797fe975285a334d39d"
+    },
+    {
+      "name": "full_file_base_history",
+      "title": "A key that a full file no longer has is closed in a base with history",
+      "rules": [
+        "base:scd2",
+        "datalake:scd2",
+        "load:full_file",
+        "source:file_csv"
+      ],
+      "digest": "256f4c3765363c4a6725124f19b3350f41978bce70cd98c2f94ac8193f6749a8"
+    },
+    {
+      "name": "qlik_two_days",
+      "title": "Change files of two days: inserts, then updates, a delete and new rows",
+      "rules": [
+        "base:scd1",
+        "datalake:scd2",
+        "effective_date:column",
+        "load:incremental_file",
+        "source:cdc"
+      ],
+      "digest": "ca2c9b5145d94f98263c58b790195fa629d58c00b7d4ae316d93af9c183f92f6"
+    },
+    {
+      "name": "qlik_two_days_by_arrival",
+      "title": "The same two days, with versions dated by the time of the load",
+      "rules": [
+        "datalake:scd2",
+        "load:incremental_file",
+        "source:cdc"
+      ],
+      "digest": "9a70a384a860abe2c7db4df5fa67d6396d9b6f6f961c4715443dd91b81228f2b"
+    },
+    {
+      "name": "qlik_older_file_comes_again",
+      "title": "The first day's changes come again after the second day and change nothing",
+      "rules": [
+        "base:scd1",
+        "datalake:scd2",
+        "effective_date:column",
+        "load:incremental_file",
+        "source:cdc"
+      ],
+      "digest": "7613ed5736802d5ced27a720e81bca775fec4555fca763aa233e9af17ca378ad"
+    },
+    {
+      "name": "qlik_update_and_delete_in_one_file",
+      "title": "An update and its delete in one file leave no current row",
+      "rules": [
+        "base:scd1",
+        "datalake:scd2",
+        "effective_date:column",
+        "load:incremental_file",
+        "source:cdc"
+      ],
+      "digest": "ae9c25904fac35d34c5e3e09ad08984e6323006b62352c0c3c37d824a86ba7b6"
+    },
+    {
+      "name": "qlik_change_stories",
+      "title": "21 stories of late, repeated and mixed changes, with base",
+      "rules": [
+        "base:scd1",
+        "datalake:scd2",
+        "effective_date:column",
+        "load:incremental_file",
+        "source:cdc"
+      ],
+      "digest": "ce624a682125ae2a275e28d339c2a08cbe8489d8e647684cbc2308bb1130c01d"
+    },
+    {
+      "name": "qlik_change_stories_datalake_only",
+      "title": "The same 21 stories without base",
+      "rules": [
+        "datalake:scd2",
+        "effective_date:column",
+        "load:incremental_file",
+        "source:cdc"
+      ],
+      "digest": "8061a536496e4feb8e636def6bc0312d8aa38a69cfcd0fb1f8dad77565fd81f2"
+    },
+    {
+      "name": "qlik_change_stories_base_history",
+      "title": "The same 21 stories with a base that keeps history",
+      "rules": [
+        "base:scd2",
+        "datalake:scd2",
+        "effective_date:column",
+        "load:incremental_file",
+        "source:cdc"
+      ],
+      "digest": "2c4b496c72ddd5f497723bba779d332feefc7aac251a183c3a3ba9b5cdc6e93d"
+    },
+    {
+      "name": "qlik_random_changes",
+      "title": "40 keys with random changes, and an older file that comes again",
+      "rules": [
+        "base:scd1",
+        "datalake:scd2",
+        "effective_date:column",
+        "load:incremental_file",
+        "source:cdc"
+      ],
+      "digest": "e50c6cfe1252b9c739bf1376e33a86b071af533d7afb3e2c9c4839247f115a0c"
+    },
+    {
+      "name": "dms_full_load_then_changes",
+      "title": "AWS DMS files without a header row: a full load, then changes",
+      "rules": [
+        "base:scd1",
+        "cdc:full_load_files",
+        "cdc:no_header_row",
+        "datalake:scd2",
+        "effective_date:column",
+        "load:incremental_file",
+        "source:cdc"
+      ],
+      "digest": "6aec84c85d079fc04ad39994fd4df5b6c1320090cdd9ec74638019283d1837c3"
+    },
+    {
+      "name": "file_time_zone_codes",
+      "title": "A time is read with the time zone code or offset in its own row",
+      "rules": [
+        "datalake:scd2",
+        "load:incremental_file",
+        "source:file_csv",
+        "time_zone:column"
+      ],
+      "digest": "1317fce2d880b1cefa4ad7cc4dc21c1bde2862a37861cc247fa611b75c3598ef"
+    },
+    {
+      "name": "file_unclear_time_zone_stops",
+      "title": "IST can mean three time zones, so the load stops and the table stays",
+      "rules": [
+        "datalake:scd2",
+        "load:incremental_file",
+        "source:file_csv",
+        "time_zone:column"
+      ],
+      "digest": "f237562e76e2f80ff937361d3a77423acb75f7ef843fd58accfa41aafee882ca"
+    }
+  ]
+}

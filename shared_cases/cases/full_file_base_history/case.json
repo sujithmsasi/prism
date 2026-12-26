@@ -1,0 +1,104 @@
+{
+  "contract": "prism-shared-cases/v1",
+  "name": "full_file_base_history",
+  "title": "A key that a full file no longer has is closed in a base with history",
+  "rules": [
+    "base:scd2",
+    "datalake:scd2",
+    "load:full_file",
+    "source:file_csv"
+  ],
+  "spec": "spec.yaml",
+  "compare": {
+    "datalake": [
+      "batch_ref",
+      "currency",
+      "total_amount",
+      "instruction_count",
+      "record_hash",
+      "record_effective_date",
+      "record_expiration_date",
+      "latest_row_indicator"
+    ],
+    "base": [
+      "batch_ref",
+      "currency",
+      "total_amount",
+      "instruction_count",
+      "record_hash",
+      "record_effective_date",
+      "record_expiration_date",
+      "latest_row_indicator"
+    ]
+  },
+  "steps": [
+    {
+      "file": "files/batch_summary_1.csv",
+      "now": "2026-11-30T06:00:00Z",
+      "business_date": "2026-11-30",
+      "status": "succeeded",
+      "counts": {
+        "file": 3,
+        "staging": 3,
+        "datalake": 3,
+        "datalake_inserted": 3,
+        "datalake_updated": 0,
+        "datalake_skipped": 0,
+        "base_inserted": 3,
+        "base_updated": 0,
+        "base_skipped": 0,
+        "base_total": 3
+      },
+      "tables": {
+        "datalake": "expected/01_datalake.jsonl",
+        "base": "expected/01_base.jsonl"
+      }
+    },
+    {
+      "file": "files/batch_summary_2.csv",
+      "now": "2026-12-01T06:00:00Z",
+      "business_date": "2026-12-01",
+      "status": "succeeded",
+      "counts": {
+        "file": 2,
+        "staging": 2,
+        "datalake": 2,
+        "datalake_inserted": 0,
+        "datalake_updated": 0,
+        "datalake_skipped": 2,
+        "datalake_deleted": 1,
+        "base_inserted": 0,
+        "base_updated": 0,
+        "base_skipped": 2,
+        "base_total": 2
+      },
+      "tables": {
+        "datalake": "expected/02_datalake.jsonl",
+        "base": "expected/02_base.jsonl"
+      }
+    },
+    {
+      "file": "files/batch_summary_3.csv",
+      "now": "2026-12-02T06:00:00Z",
+      "business_date": "2026-12-02",
+      "status": "succeeded",
+      "counts": {
+        "file": 2,
+        "staging": 2,
+        "datalake": 2,
+        "datalake_inserted": 1,
+        "datalake_updated": 0,
+        "datalake_skipped": 1,
+        "datalake_deleted": 1,
+        "base_inserted": 1,
+        "base_updated": 0,
+        "base_skipped": 1,
+        "base_total": 2
+      },
+      "tables": {
+        "datalake": "expected/03_datalake.jsonl",
+        "base": "expected/03_base.jsonl"
+      }
+    }
+  ]
+}

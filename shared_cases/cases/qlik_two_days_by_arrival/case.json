@@ -1,0 +1,72 @@
+{
+  "contract": "prism-shared-cases/v1",
+  "name": "qlik_two_days_by_arrival",
+  "title": "The same two days, with versions dated by the time of the load",
+  "rules": [
+    "datalake:scd2",
+    "load:incremental_file",
+    "source:cdc"
+  ],
+  "spec": "spec.yaml",
+  "compare": {
+    "datalake": [
+      "header__change_seq",
+      "header__change_oper",
+      "header__timestamp",
+      "header__change_mask",
+      "header__stream_position",
+      "header__operation",
+      "header__transaction_id",
+      "payment_id",
+      "payment_reference",
+      "legal_entity_code",
+      "bank_account_id",
+      "currency_code",
+      "amount",
+      "transit_status",
+      "value_date",
+      "expected_settlement_date",
+      "record_hash",
+      "record_effective_date",
+      "record_expiration_date",
+      "latest_row_indicator"
+    ]
+  },
+  "steps": [
+    {
+      "file": "files/payment_in_transit__ct_20261129T080000.csv",
+      "now": "2026-11-30T06:00:00Z",
+      "business_date": "2026-11-30",
+      "status": "succeeded",
+      "counts": {
+        "file": 8,
+        "staging": 8,
+        "datalake": 8,
+        "datalake_inserted": 8,
+        "datalake_updated": 0,
+        "datalake_skipped": 0
+      },
+      "tables": {
+        "datalake": "expected/01_datalake.jsonl"
+      }
+    },
+    {
+      "file": "files/payment_in_transit__ct_20261130T080000.csv",
+      "now": "2026-12-01T06:00:00Z",
+      "business_date": "2026-12-01",
+      "status": "succeeded",
+      "counts": {
+        "file": 13,
+        "staging": 13,
+        "datalake": 13,
+        "datalake_inserted": 2,
+        "datalake_updated": 6,
+        "datalake_skipped": 5,
+        "datalake_deleted": 1
+      },
+      "tables": {
+        "datalake": "expected/02_datalake.jsonl"
+      }
+    }
+  ]
+}
