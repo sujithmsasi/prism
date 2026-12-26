@@ -1797,6 +1797,17 @@ Alternatives: a builder with a row for each condition and value. It covers one p
 Extends: D50, D223.
 Revisit if: people ask for more patterns (then make the list a setting), or want the formula checked while it is typed.
 
+## D228. Small fixes of the model designer: short names, the "no match" note, the first step, a new short name in SQL and steps
+- **A name of one word is its own short name.** `onetimetransaction` gets `onetimetransaction`, not the first eight letters. A name of more words still gets its first letters (`gl_journal_line` gives `gjl`). Core (`default_alias`) and the page (`aliasFor`) give the same name.
+- **The "no match" note of Verify counts the rows that pass the filters.** A filter is used in the count when it reads only inputs that are joined by then. A filter with no input name before a column, or with a query of its own, is left out of the count, as before. A row that a filter takes out is not in the table, so it was wrong to count it as a row with no match. The note about a join that gives more rows still counts all rows, because it is about the key of the joined input.
+- **The Steps tab of a model with no build starts with no step.** The person chooses the kind of the first step. A model that has a mapping or SQL still gets it as the first step, in SQL.
+- **A new short name is carried into the SQL and the steps of a model** (`input_rename`). Only the name changes, at its places in the text: the layout, the comments and the texts in quotes stay. In steps, the fields that name a step or an input change, and every expression that reads `old.column`. The page asks core for this when the short name is saved, and says what was done.
+- **Core leaves the SQL alone when the change is not safe**, and the page says why: the SQL gives the old name to a part of its own (a `WITH` part or another name for a table), uses the new name for one, or cannot be read.
+Why: a cut name such as `onetimet` reads as a mistake. A note that counts rows the filter removes points at a problem that is not there. An empty SQL step had to be deleted before the first real step. A model in SQL or steps broke when an input got another short name, because only the list of inputs changed.
+Alternatives: write the SQL out again from its parsed form after the change. It is simpler, but it changes the layout and drops comments of a person's SQL. A search and replace of the word in the text. It also changes comments, texts in quotes and columns with the same name.
+Extends: D115, D197, D221.
+Revisit if: models read an input under a name with capital letters or special signs (the short name is small letters, numbers and `_` today).
+
 ## Open
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader

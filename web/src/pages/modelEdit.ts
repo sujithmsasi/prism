@@ -8,10 +8,11 @@ const RESERVED = new Set(["as", "at", "by", "do", "if", "in", "is", "of", "on", 
   "only", "over", "some", "then", "true", "case", "cast", "else", "when", "with", "false", "group",
   "inner", "limit", "order", "outer", "right", "table", "union", "using", "where", "select"]);
 
-/** Short alias from a name's initials (gl_journal_line -> gjl), unique among the taken ones. Mirrors core. */
+/** Short alias from a name's initials (gl_journal_line -> gjl), unique among the taken ones. A name of one word is its
+ *  own short name and is not cut (D228). Mirrors core. */
 export function aliasFor(ref: string, taken: string[]): string {
   const words = ref.split("_").filter(Boolean);
-  let base = words.length > 1 ? words.map((w) => w[0]).join("") : ref.slice(0, 8);
+  let base = words.length > 1 ? words.map((w) => w[0]).join("") : (words[0] ?? ref);
   if (!/^[a-z]/.test(base)) base = `t${base}`;
   let alias = base;
   let n = 2;
@@ -55,7 +56,7 @@ export function aliasProblem(spec: ModelSpec, index: number, alias: string): str
 }
 
 /** Another name for an input, also where the visual mapping (D221), the worked examples and the end of day check read
- *  it. A model written in SQL or in steps keeps its text: the person changes the name there. */
+ *  it. The SQL or the steps of a model are text that core reads, so core puts the new name there (D228). */
 export function renameInput(spec: ModelSpec, index: number, alias: string): ModelSpec {
   const old = spec.inputs[index].alias;
   const inputs = spec.inputs.map((x, i) => (i === index ? { ...x, alias } : x));
@@ -488,9 +489,11 @@ export function newStep(spec: ModelSpec, type: StepType): ModelStep {
   }
 }
 
-/** Turn a mapping or SQL model into a multi-step model: its SQL becomes the first step. */
+/** Turn a mapping or SQL model into a multi-step model: its SQL becomes the first step. A model with no build yet
+ *  starts with no step, so the person chooses the kind of the first one (D228). */
 export function toSteps(spec: ModelSpec): ModelSpec {
   if (spec.build.mode === "steps") return spec;
+  if (!hasBuild(spec)) return { ...spec, build: { mode: "steps", steps: [], output: null, mapping: null, sql: null } };
   const sql = toSql(spec).build.sql?.trim() || `SELECT *\nFROM ${spec.inputs[0]?.alias ?? ""}`;
   const name = uniqueName("result", spec.inputs.map((i) => i.alias));
   return { ...spec, build: { mode: "steps", steps: [{ name, type: "sql", sql }], output: name, mapping: null, sql: null } };

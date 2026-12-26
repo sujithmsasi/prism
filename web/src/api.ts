@@ -2822,6 +2822,9 @@ export const api = {
     request<FillProgress>(`/api/domains/${domain}/models/${model}/fill-history`, { method: "DELETE" }),
   sqlParts: (domain: string, spec: Pick<ModelSpec, "inputs" | "build" | "params">, edit?: SqlEdit) =>
     request<SqlParts>(`/api/domains/${domain}/models/sql-parts`, { method: "POST", body: JSON.stringify({ spec, edit: edit ?? null }) }),
+  /** A new short name of an input, put into the SQL or the steps by core (D228). `notes`: what it could not change. */
+  renameModelInput: (domain: string, build: ModelSpec["build"], old: string, next: string) =>
+    request<{ build: ModelSpec["build"]; notes: string[] }>(`/api/domains/${domain}/models/rename-input`, { method: "POST", body: JSON.stringify({ build, old, new: next }) }),
   changedRows: (domain: string, spec: ModelSpec) =>
     request<ChangedRowsOptions>(`/api/domains/${domain}/models/changed-rows`, { method: "POST", body: JSON.stringify({ spec }) }),
   dayCheckLines: (domain: string, spec: ModelSpec) =>

@@ -53,7 +53,7 @@ describe("a new short name in a model written in SQL (A12)", () => {
     fireEvent.mouseDown(screen.getByRole("tab", { name: /SQL/ }));
     fireEvent.change(screen.getByLabelText("Model SQL"), { target: { value: sql } });
   };
-  const call = (fetched: ReturnType<typeof vi.spyOn>) => fetched.mock.calls.find(([url]) => String(url).endsWith("/models/rename-input"));
+  const call = (fetched: { mock: { calls: unknown[][] } }) => fetched.mock.calls.find(([url]) => String(url).endsWith("/models/rename-input"));
 
   it("is carried into the SQL by core", async () => {
     const { next, fetched } = await openVisual([TXN, CARD], { [rename]: { build: { mode: "sql", sql: "SELECT pay.pan_id FROM pay" }, notes: [] } });

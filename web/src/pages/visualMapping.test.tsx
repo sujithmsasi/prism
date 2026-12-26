@@ -33,14 +33,14 @@ function mapped(): ModelSpec {
     primary: "txn",
     joins: [
       { input: "card", how: "left", on: [{ left: "txn.pan_id", right: "pan_id" }] },
-      { input: "settleme", how: "inner", on: [{ left: "txn.merchant_account", right: "merchant_account" }, { left: "txn.psp_reference", right: "psp_reference" }] },
-      { input: "batch", how: "left", on: [{ left: "settleme.batch_number", right: "batch_number" }] },
+      { input: "settlement", how: "inner", on: [{ left: "txn.merchant_account", right: "merchant_account" }, { left: "txn.psp_reference", right: "psp_reference" }] },
+      { input: "batch", how: "left", on: [{ left: "settlement.batch_number", right: "batch_number" }] },
     ],
-    filters: ["txn.amount > 0", "settleme.net_credit IS NOT NULL"],
+    filters: ["txn.amount > 0", "settlement.net_credit IS NOT NULL"],
     columns: [
       { name: "transaction_id", expr: "txn.transaction_id" },
       { name: "card_scheme", expr: "card.card_scheme" },
-      { name: "net", expr: "COALESCE(settleme.net_credit, 0) - txn.amount" },
+      { name: "net", expr: "COALESCE(settlement.net_credit, 0) - txn.amount" },
     ],
   };
   s.key = ["transaction_id"];
@@ -91,8 +91,8 @@ describe("another primary input", () => {
     expect(m.primary).toBe("card");
     expect(m.joins).toEqual([
       { input: "txn", how: "left", on: [{ left: "card.pan_id", right: "pan_id" }] },
-      { input: "settleme", how: "inner", on: [{ left: "txn.merchant_account", right: "merchant_account" }, { left: "txn.psp_reference", right: "psp_reference" }] },
-      { input: "batch", how: "left", on: [{ left: "settleme.batch_number", right: "batch_number" }] },
+      { input: "settlement", how: "inner", on: [{ left: "txn.merchant_account", right: "merchant_account" }, { left: "txn.psp_reference", right: "psp_reference" }] },
+      { input: "batch", how: "left", on: [{ left: "settlement.batch_number", right: "batch_number" }] },
     ]);
   });
 
@@ -100,8 +100,8 @@ describe("another primary input", () => {
     const m = setPrimary(mapped(), "batch", columnsOf, keyOf).build.mapping!;
     expect(compileMapping({ ...m, filters: [], columns: [{ name: "x", expr: "1" }] })).toBe(
       "SELECT\n  1 AS x\nFROM batch\n" +
-        "LEFT JOIN settleme ON batch.batch_number = settleme.batch_number\n" +
-        "JOIN txn ON settleme.merchant_account = txn.merchant_account AND settleme.psp_reference = txn.psp_reference\n" +
+        "LEFT JOIN settlement ON batch.batch_number = settlement.batch_number\n" +
+        "JOIN txn ON settlement.merchant_account = txn.merchant_account AND settlement.psp_reference = txn.psp_reference\n" +
         "LEFT JOIN card ON txn.pan_id = card.pan_id",
     );
   });
@@ -109,10 +109,10 @@ describe("another primary input", () => {
   it("joins the old primary input by the columns with the same name when the new one had no join", () => {
     const start = mapped();
     start.build.mapping!.joins = start.build.mapping!.joins.slice(0, 1); // settlement and batch are not joined yet
-    const m = setPrimary(start, "settleme", columnsOf, keyOf).build.mapping!;
-    expect(m.primary).toBe("settleme");
+    const m = setPrimary(start, "settlement", columnsOf, keyOf).build.mapping!;
+    expect(m.primary).toBe("settlement");
     expect(m.joins).toEqual([
-      { input: "txn", how: "left", on: [{ left: "settleme.merchant_account", right: "merchant_account" }] },
+      { input: "txn", how: "left", on: [{ left: "settlement.merchant_account", right: "merchant_account" }] },
       { input: "card", how: "left", on: [{ left: "txn.pan_id", right: "pan_id" }] },
     ]);
   });
@@ -135,9 +135,9 @@ describe("a join added by hand", () => {
     const s = mapped();
     s.build.mapping!.joins = [];
     expect(nextPair(s, "card", [], columnsOf, keyOf)).toEqual({ left: "txn.pan_id", right: "pan_id" });
-    const first = nextPair(s, "settleme", [], columnsOf, keyOf);
+    const first = nextPair(s, "settlement", [], columnsOf, keyOf);
     expect(first).toEqual({ left: "txn.merchant_account", right: "merchant_account" });
-    expect(nextPair(s, "settleme", [first], columnsOf, keyOf)).toEqual({ left: "txn.psp_reference", right: "psp_reference" });
+    expect(nextPair(s, "settlement", [first], columnsOf, keyOf)).toEqual({ left: "txn.psp_reference", right: "psp_reference" });
   });
 
   it("starts on the first columns when no name is the same", () => {
@@ -178,7 +178,7 @@ describe("the Visual tab", () => {
     fireEvent.change(screen.getByLabelText("Add a join"), { target: { value: "card" } });
     expect(value("Column in the primary input")).toBe("txn.pan_id");
     expect(value("Column in the joined input")).toBe("pan_id");
-    fireEvent.change(screen.getByLabelText("Add a join"), { target: { value: "settleme" } });
+    fireEvent.change(screen.getByLabelText("Add a join"), { target: { value: "settlement" } });
     fireEvent.click(screen.getAllByText("Key pair")[1]);
     expect([1, 2].map((n) => value("Column in the joined input", n))).toEqual(["merchant_account", "psp_reference"]);
     expect((screen.getByLabelText("Filters") as HTMLTextAreaElement).placeholder).toBe("txn.transaction_id <> 'value'");

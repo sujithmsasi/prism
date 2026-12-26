@@ -47,15 +47,15 @@ def unmatched(result):
 def test_the_no_match_note_counts_only_rows_that_pass_a_filter_on_the_primary_input(settings):
     plain = modelling.preview(settings, D, mapping([]))
     assert plain["ok"], plain
-    kinds = {r["transaction_type"] for r in plain["rows"]}
-    assert "sale" in kinds and len(kinds) > 1, "the sample must have sales and other rows for this test"
-    sales = [r for r in plain["rows"] if r["transaction_type"] == "sale"]
-    off = [r for r in sales if r["pan_token"] is None]
-    assert 0 < len(off) < len(sales)
     assert unmatched(plain) == [f"{sum(r['pan_token'] is None for r in plain['rows'])} of {plain['row_count']} rows find no match in pan (kept with empty columns)."]
-    result = modelling.preview(settings, D, mapping(["txn.transaction_type = 'sale'"]))
-    assert result["ok"] and result["row_count"] == len(sales), result
-    assert unmatched(result) == [f"{len(off)} of {len(sales)} rows find no match in pan (kept with empty columns)."]
+    kinds = {r["transaction_type"] for r in plain["rows"]}
+    mixed = [k for k in sorted(kinds) if len({r["pan_token"] is None for r in plain["rows"] if r["transaction_type"] == k}) == 2]
+    assert len(kinds) > 1 and mixed, "the sample must have a kind of transaction with and without a match for this test"
+    some = [r for r in plain["rows"] if r["transaction_type"] == mixed[0]]
+    off = [r for r in some if r["pan_token"] is None]
+    result = modelling.preview(settings, D, mapping([f"txn.transaction_type = '{mixed[0]}'"]))
+    assert result["ok"] and result["row_count"] == len(some), result
+    assert unmatched(result) == [f"{len(off)} of {len(some)} rows find no match in pan (kept with empty columns)."]
 
 
 def test_a_filter_that_takes_out_the_rows_without_a_match_leaves_no_note(settings):
@@ -92,9 +92,15 @@ def test_a_new_short_name_goes_into_the_sql_of_a_model():
     """A12. Only the name of the input changes: the comment, the text in quotes and the layout stay."""
     build, notes = modelling.rename_input(Build.model_validate({"mode": "sql", "sql": SQL}), "txn", "pay")
     assert notes == []
-    assert build.sql == (SQL.replace("txn.transaction_id", "pay.transaction_id").replace("SELECT txn.transaction_id, txn.amount ", "SELECT pay.transaction_id, pay.amount ")
-                         .replace("FROM txn", "FROM pay").replace("WHERE txn.transaction_type", "WHERE pay.transaction_type").replace("AND txn.created_at", "AND pay.created_at")
-                         .replace('"txn".pan_id', "pay.pan_id").replace("JOIN txn ON", "JOIN pay ON").replace("= txn.pan_id", "= pay.pan_id"))
+    assert build.sql == """WITH paid AS (
+  SELECT pay.transaction_id, pay.amount  -- txn.amount is the paid amount
+  FROM pay
+  WHERE pay.transaction_type = 'txn.sale' AND pay.created_at >= :business_date
+)
+SELECT paid.*, c.card_scheme, pay.pan_id
+FROM paid
+JOIN pay ON pay.transaction_id = paid.transaction_id
+LEFT JOIN pan AS c ON c.pan_id = pay.pan_id"""
     assert "-- txn.amount is the paid amount" in build.sql and "'txn.sale'" in build.sql
     assert build.sql.count("txn") == 2
     again, _ = modelling.rename_input(build, "pan", "card")  # an input read under another name in the SQL

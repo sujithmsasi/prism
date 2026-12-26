@@ -28,7 +28,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import {
+import { hasBuild,
   DEFAULT_LOAD,
   STEP_TYPES,
   addStep,
@@ -413,7 +413,7 @@ export function StepsBuilder({ spec, setSpec, preview, onVerify, verifying }: {
         </Button>
       }>
         A chain of named steps, such as latest per key, join, aggregate or SQL. Each step is checked and shown on its own.
-        Good for a master with many inputs. The current build becomes the first step. A copy of it is kept, so you can go back.
+        Good for a master with many inputs.{hasBuild(spec) ? " The current build becomes the first step. A copy of it is kept, so you can go back." : " You choose the kind of the first step."}
       </Callout>
     );
   }
@@ -475,6 +475,8 @@ export function StepsBuilder({ spec, setSpec, preview, onVerify, verifying }: {
         </div>
         <p className="text-xs text-muted-foreground">{STEP_TYPES.find((t) => t.type === adding)?.hint}</p>
       </div>
+
+      {!step && <p className="self-start rounded-lg border border-dashed p-4 text-sm text-muted-foreground">No step yet. Choose the kind of the first step, and add it.</p>}
 
       {step && (
         <div className="space-y-4">

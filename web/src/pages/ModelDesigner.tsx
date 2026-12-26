@@ -773,6 +773,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const [step, setStep] = useState(0);
   const leftOut = useRef(new Set<string>()); // columns whose change starts no version, left out by PRISM (D214)
   const [tab, setTab] = useState(isNew ? "agent" : "visual");
+  const [renamed, setRenamed] = useState<string | null>(null); // what happened to the SQL or the steps after a new short name
   // What the page says about the last line drawn in the flow picture. It is shown while the joins are as they were then.
   const [flowSays, setFlowSays] = useState<{ text: string; bad: boolean; joins: string } | null>(null);
   const joinsNow = JSON.stringify(spec?.build.mapping?.joins ?? []);
@@ -1068,9 +1069,24 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 pickOf={pickOf}
                 preview={preview}
                 onRemove={(alias) => setSpec(removeInput(spec, alias))}
-                onAlias={(i, alias) => setSpec(renameInput(spec, i, alias))}
+                onAlias={(i, alias) => {
+                  const old = spec.inputs[i].alias;
+                  const next = renameInput(spec, i, alias);
+                  setSpec(next);
+                  setRenamed(null);
+                  if (spec.build.mode === "mapping" || !hasBuild(spec) || !old) return;
+                  // The SQL and the steps are text that core reads, so core puts the new name there (D228).
+                  const where = spec.build.mode === "sql" ? "SQL" : "steps";
+                  api.renameModelInput(domain, spec.build, old, alias).then((got) => {
+                    const now = latest.current ?? next;
+                    const same = JSON.stringify(got.build) === JSON.stringify(now.build);
+                    if (now.build === next.build && !same) setSpec({ ...now, build: got.build }); // not when the person typed in the meantime
+                    setRenamed(got.notes.length ? got.notes.join(" ") : same ? null : `The ${where} of the model now ${where === "SQL" ? "reads" : "read"} ${alias} where ${where === "SQL" ? "it" : "they"} read ${old}.`);
+                  }).catch(() => setRenamed(`PRISM could not put ${alias} in the ${where} of the model. Change ${old} to ${alias} there.`));
+                }}
                 setSpec={setSpec}
               />
+              {renamed && <p className="text-xs text-muted-foreground" role="status">{renamed}</p>}
             </div>
             <div className="space-y-2">
               <div className="text-sm font-medium">Catalog</div>
