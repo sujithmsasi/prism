@@ -1730,6 +1730,16 @@ Alternatives: guess one meaning for `IST`. A wrong guess moves a time by hours, 
 Extends: D29 (AI draft), D130 (names from a sample file).
 Revisit if: a source sends local times without a time zone column. Then a column needs a fixed time zone of its own.
 
+## D221. Build says what stops a model, and marks the row that has it
+- **A check that builds nothing.** `modelling.check` validates a model and gives the errors by field path (`POST /api/domains/{domain}/models/check`). The Build step asks for it a moment after the last change. Verify still runs the model, as before.
+- **A repeated column name names its rows.** The check gives one error for each target column that shares its name, with the number of the other column. The message of the spec itself names the repeated names and their column numbers too, so Verify, Save and the agent say the same.
+- **The page shows the place.** The target columns table has row numbers. A row with a fault is red, with the message under the name. "Show the next one" goes from one such row to the next. A list under the tabs has every fault, in any tab, and "Show in Build" on a failed Verify goes to the first row.
+- The rule stays in core only (D10). The page reads the row from the path in the answer.
+Why: a model can have 65 target columns. "Names must be unique" after a trip to Verify does not say which two, and reading every row to find them takes long and is easy to get wrong.
+Alternatives: check the names in the browser. It is quicker by a moment, but it is a second copy of a rule, and the other faults of a model would still wait for Verify. Stop "Next: Verify" while there is a fault. The key is typed in Verify, so a fault of the key could not be corrected.
+Extends: D10 (Pydantic in core is the only validator), D50 (models).
+Revisit if: the check is slow for a very large model. Then it runs when a person leaves a field, not while they type.
+
 ## Open
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader
