@@ -2164,6 +2164,12 @@ export interface ModelFieldError {
   message: string;
 }
 
+/** A repeated column name comes as one error for each row, with the path `build.mapping.columns.<row>.name` (D221). */
+export interface ModelCheck {
+  ok: boolean;
+  errors: ModelFieldError[];
+}
+
 export interface ModelPreview {
   ok: boolean;
   errors: ModelFieldError[];
@@ -2843,6 +2849,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ spec, engine: engine ?? null, log_id: logId ?? null, params: params ?? null }),
     }),
+  /** What is wrong with a model as it stands, by field path. Nothing is built, so it can be asked while typing (D221). */
+  checkModel: (domain: string, spec: ModelSpec) =>
+    request<ModelCheck>(`/api/domains/${domain}/models/check`, { method: "POST", body: JSON.stringify({ spec }) }),
   rewriteChecks: (domain: string, spec: ModelSpec, params?: Record<string, string>) =>
     request<CheckRewrites>(`/api/domains/${domain}/models/rewrite-checks`, { method: "POST", body: JSON.stringify({ spec, params: params ?? null }) }),
   workflows: (domain: string) => request<WorkflowListItem[]>(`/api/domains/${domain}/workflows`),

@@ -16,7 +16,7 @@ type Commit = (edit: SqlEdit) => Promise<void>;
 const partsKey = (domain: string, spec: ModelSpec) => ["sql-parts", domain, spec.build, spec.inputs, spec.params ?? []];
 
 /** The value once it has stayed the same for a moment, so that typing does not send a call for each letter. */
-function useSettled<T>(value: T, ms = 400): T {
+export function useSettled<T>(value: T, ms = 400): T {
   const [settled, setSettled] = useState(value);
   useEffect(() => {
     const timer = setTimeout(() => setSettled(value), ms);
