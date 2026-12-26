@@ -2,7 +2,7 @@
 // core carries into the SQL or the steps of a model.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { aliasFor, toSteps } from "./modelEdit";
+import { aliasFor, aliasProblem, toSteps } from "./modelEdit";
 import { CARD, TXN, draft, openVisual } from "./visualTestKit";
 
 afterEach(() => {
@@ -56,7 +56,7 @@ describe("a new short name in a model written in SQL (A12)", () => {
   const call = (fetched: { mock: { calls: unknown[][] } }) => fetched.mock.calls.find(([url]) => String(url).endsWith("/models/rename-input"));
 
   it("is carried into the SQL by core", async () => {
-    const { next, fetched } = await openVisual([TXN, CARD], { [rename]: { build: { mode: "sql", sql: "SELECT pay.pan_id FROM pay" }, notes: [] } });
+    const { next, fetched } = await openVisual([TXN, CARD], { [rename]: { build: { mode: "sql", sql: "SELECT pay.pan_id FROM pay" }, notes: [], changed: true } });
     type("SELECT txn.pan_id FROM txn");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     const alias = screen.getByLabelText("Alias of txn");
@@ -71,7 +71,7 @@ describe("a new short name in a model written in SQL (A12)", () => {
 
   it("says what core could not change", async () => {
     const note = "The SQL gives the name txn to a part of its own, so it was not changed. Check the SQL.";
-    const { fetched } = await openVisual([TXN, CARD], { [rename]: { build: { mode: "sql", sql: "WITH txn AS (SELECT 1) SELECT * FROM txn" }, notes: [note] } });
+    const { fetched } = await openVisual([TXN, CARD], { [rename]: { build: { mode: "sql", sql: "WITH txn AS (SELECT 1) SELECT * FROM txn" }, notes: [note], changed: false } });
     type("WITH txn AS (SELECT 1) SELECT * FROM txn");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     const alias = screen.getByLabelText("Alias of txn");
@@ -79,6 +79,46 @@ describe("a new short name in a model written in SQL (A12)", () => {
     fireEvent.blur(alias);
     await waitFor(() => expect(call(fetched)).toBeTruthy());
     expect((await screen.findByRole("status")).textContent).toBe(note);
+  });
+
+  const setAlias = (ref: string, alias: string) => {
+    const box = screen.getByLabelText(`Alias of ${ref}`);
+    fireEvent.change(box, { target: { value: alias } });
+    fireEvent.blur(box);
+  };
+
+  it("says nothing when the SQL does not read the input", async () => {
+    const { fetched } = await openVisual([TXN, CARD], { [rename]: { build: { mode: "sql", sql: "SELECT 1 AS one" }, notes: [], changed: false } });
+    type("SELECT 1 AS one");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    setAlias("txn", "pay");
+    await waitFor(() => expect(call(fetched)).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("sends a second new name with the SQL that the first one gave", async () => {
+    const { fetched } = await openVisual([TXN, CARD]);
+    type("SELECT txn.pan_id FROM txn");
+    const sent: { build: { sql: string }; old: string; new: string }[] = [];
+    fetched.mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      sent.push(body);
+      await new Promise((r) => setTimeout(r, 5)); // the answer of the first is still on its way when the second is asked
+      return new Response(JSON.stringify({ build: { mode: "sql", sql: body.build.sql.replaceAll(body.old, body.new) }, notes: [], changed: true }), { status: 200 });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    setAlias("txn", "pay");
+    setAlias("txn", "paid");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent.map((b) => [b.build.sql, b.old, b.new])).toEqual([["SELECT txn.pan_id FROM txn", "txn", "pay"], ["SELECT pay.pan_id FROM pay", "pay", "paid"]]);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The SQL of the model now reads paid where it read pay."));
+  });
+
+  it("cannot be the name of a step", () => {
+    const s = { ...draft(), build: { mode: "steps" as const, steps: [{ name: "latest", type: "sql" as const, sql: "SELECT * FROM txn" }], output: "latest", mapping: null, sql: null } };
+    expect(aliasProblem(s, 0, "latest")).toBe("A step of the model has this name. Choose another.");
+    expect(aliasProblem(s, 0, "pay")).toBeNull();
   });
 
   it("is not asked of core for a visual mapping, which the page changes itself", async () => {

@@ -150,6 +150,48 @@ def test_a_new_short_name_goes_into_the_steps_of_a_model():
     assert build.output == "result" and [s.name for s in build.steps] == ["latest", "joined", "both", "result"]
 
 
+@pytest.mark.parametrize("name", ["date", "first", "index", "comment", "format", "row", "text"])
+def test_a_short_name_that_is_also_a_word_of_sql_is_found_before_a_column(name):
+    """A table can be named date or index. The tokenizer reads such a name as a word of SQL, not as a name."""
+    build, notes = modelling.rename_input(Build.model_validate({"mode": "sql", "sql": f"SELECT {name}.id, {name.upper()}.x FROM {name}"}), name, "d2")
+    assert (build.sql, notes) == ("SELECT d2.id, d2.x FROM d2", [])
+    steps = [{"name": "one", "type": "latest_per_key", "from": name, "partition_by": [f"{name}.id"], "order_by": [f"{name}.id"]}]
+    build, _ = modelling.rename_input(Build.model_validate({"mode": "steps", "steps": steps, "output": "one"}), name, "d2")
+    assert build.steps[0].partition_by == ["d2.id"] and build.steps[0].source == "d2"
+
+
+def test_a_new_short_name_goes_into_the_hints_of_a_join_step():
+    steps = [{"name": "joined", "type": "join", "primary": "txn", "hints": {"broadcast": ["pan"], "repartition": {"by": ["pan_id"], "partitions": 4}},
+              "joins": [{"input": "pan", "how": "left", "on": [{"left": "txn.pan_id", "right": "pan_id"}]}]}]
+    build, notes = modelling.rename_input(Build.model_validate({"mode": "steps", "steps": steps, "output": "joined"}), "pan", "card")
+    assert notes == []
+    assert build.steps[0].hints.broadcast == ["card"] and build.steps[0].hints.repartition.by == ["pan_id"]
+    assert build.steps[0].joins[0].input == "card"
+
+
+def test_a_short_name_that_a_step_has_is_refused():
+    """The two would be one name, and the next change of it would also change what reads the step."""
+    before = Build.model_validate({"mode": "steps", "steps": STEPS, "output": "result"})
+    build, notes = modelling.rename_input(before, "txn", "latest")
+    assert build == before
+    assert notes == ["A step of the model is named latest, so nothing was changed. Choose another short name."]
+
+
+def test_the_build_of_the_page_keeps_its_shape_and_an_unfinished_step_does_not_stop_the_change():
+    page = {"mode": "steps", "mapping": None, "sql": None, "output": "one", "steps": [
+        {"name": "one", "type": "latest_per_key", "from": "txn", "partition_by": ["txn.transaction_id"], "order_by": []},  # no order yet
+        {"name": "two", "type": "derive", "from": "one", "columns": [{"name": "", "expr": "txn.amount"}]}]}
+    got = modelling.rename_input_from_client(page, "txn", "pay")
+    assert got["changed"] is True and got["notes"] == []
+    assert got["build"] == {**page, "steps": [
+        {"name": "one", "type": "latest_per_key", "from": "pay", "partition_by": ["pay.transaction_id"], "order_by": []},
+        {"name": "two", "type": "derive", "from": "one", "columns": [{"name": "", "expr": "pay.amount"}]}]}
+    same = modelling.rename_input_from_client(page, "card", "c2")  # the model does not read card
+    assert same == {"build": page, "notes": [], "changed": False}
+    sql = {"mode": "sql", "sql": "SELECT 1 AS one", "mapping": None}
+    assert modelling.rename_input_from_client(sql, "txn", "pay") == {"build": sql, "notes": [], "changed": False}
+
+
 def test_a_mapping_and_an_unknown_name_stay_as_they_are():
     sql = Build.model_validate({"mode": "sql", "sql": "SELECT txn.pan_id FROM txn"})
     assert modelling.rename_input(sql, "card", "c2") == (sql, [])
@@ -161,6 +203,6 @@ def test_the_page_asks_core_to_carry_a_new_short_name(settings):
     url = f"/api/domains/{D}/models/rename-input"
     got = client.post(url, json={"build": {"mode": "sql", "sql": "SELECT txn.pan_id FROM txn"}, "old": "txn", "new": "pay"})
     assert got.status_code == 200, got.text
-    assert got.json()["build"]["sql"] == "SELECT pay.pan_id FROM pay" and got.json()["notes"] == []
+    assert got.json() == {"build": {"mode": "sql", "sql": "SELECT pay.pan_id FROM pay"}, "notes": [], "changed": True}
     bad = client.post(url, json={"build": {"mode": "sql", "sql": "SELECT 1"}, "old": "txn", "new": "select"})
     assert bad.status_code == 409 and "short name" in bad.json()["detail"]
