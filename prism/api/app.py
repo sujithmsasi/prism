@@ -49,7 +49,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import change_list, changed_check, day_check, day_check_models, freshness, glossary, glossary_agent, glossary_sheet, lineage, live_model, register, table_format, work_items
+from prism.core import change_list, changed_check, code_lists, day_check, day_check_models, fill_history, freshness, glossary, glossary_agent, glossary_sheet, lineage, live_model, register, table_format, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -340,6 +340,7 @@ class ModelBody(BaseModel):
     log_id: str | None = None  # live log id, polled at /api/run-logs/{log_id}
     params: dict[str, Any] | None = None  # test values for a model's parameters (D115)
     earlier: dict[str, Any] | None = None  # saving: the model before its SQL or mapping was replaced (D197)
+    keep_versions: bool = False  # saving: confirmed on the page that old versions stay in the table too (D214)
 
 
 class SqlPartsBody(BaseModel):
@@ -366,6 +367,11 @@ class GlueJobPick(BaseModel):
 class RepoFilePick(BaseModel):
     repo: str
     path: str
+
+
+class CodeListBody(BaseModel):
+    description: str | None = None
+    values: list[dict[str, Any]]
 
 
 class WorkflowBody(BaseModel):
@@ -425,6 +431,14 @@ class ProposalDraft(BaseModel):
     object: str
     spec_yaml: str
     checked: list[str] | None = None  # ids of the check list items the person ticked (D153)
+
+
+class FillHistory(BaseModel):
+    """Fill the past of a model that keeps history (D217)."""
+
+    first: date | None = None  # the first day; none: the first day of the datalake
+    every: fill_history.Every = "day"
+    engine: str | None = None
 
 
 class QueryRun(BaseModel):
@@ -1727,7 +1741,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.put("/api/domains/{domain}/models/{model}")
     def model_save(domain: str, model: str, req: ModelBody) -> dict[str, Any]:
         return model_call(modelling.save_model_from_client, settings, domain, {**req.spec, "model": model},
-                          req.earlier)
+                          req.earlier, req.keep_versions)
 
     @app.post("/api/domains/{domain}/models/sql-parts")
     def model_sql_parts(domain: str, req: SqlPartsBody) -> dict[str, Any]:
@@ -1742,6 +1756,16 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/domains/{domain}/models/changed-rows")
     def model_changed_rows(domain: str, req: ModelBody) -> dict[str, Any]:
         return model_call(modelling.changed_rows_options, settings, domain, req.spec)
+
+    @app.post("/api/domains/{domain}/models/keep-history")
+    def model_keep_history(domain: str, req: ModelBody) -> dict[str, Any]:
+        """For a model that may not be saved yet: its table now, and the columns that should start no version (D214)."""
+        return model_call(modelling.history_options, settings, domain, req.spec)
+
+    @app.post("/api/domains/{domain}/models/link-options")
+    def model_link_options(domain: str, req: ModelBody) -> dict[str, Any]:
+        """The surrogate key that PRISM proposes, and the models that this one can point to (D216). Saves nothing."""
+        return model_call(modelling.link_options, settings, domain, req.spec)
 
     @app.post("/api/domains/{domain}/models/day-check-lines")
     def model_day_check_lines(domain: str, req: ModelBody) -> dict[str, Any]:
@@ -2089,6 +2113,33 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return model_call(modelling.run_model, settings, domain, model, engine=engine, log_id=log_id, params=params,
                           all_rows=all_rows)
 
+    @app.get("/api/domains/{domain}/models/{model}/history")
+    def model_history(domain: str, model: str) -> dict[str, Any]:
+        """The same for a saved model."""
+        return model_call(modelling.history, settings, domain, model)
+
+    @app.get("/api/domains/{domain}/models/{model}/versions-of-row")
+    def model_versions_of_row(domain: str, model: str, key_hash: str, engine: str | None = None) -> dict[str, Any]:
+        return model_call(modelling.versions_of_row, settings, domain, model, key_hash, engine)
+
+    @app.get("/api/domains/{domain}/models/{model}/fill-history")
+    def model_fill_plan(domain: str, model: str, engine: str | None = None, first: date | None = None,
+                        every: fill_history.Every = "day") -> dict[str, Any]:
+        """What Fill history will do. It reads the days of every version in the datalake, so ask for it only when it is shown."""
+        return model_call(fill_history.plan, settings, domain, model, engine, first, every)
+
+    @app.get("/api/domains/{domain}/models/{model}/fill-history/progress")
+    def model_fill_progress(domain: str, model: str) -> dict[str, Any]:
+        return {"running": model_call(fill_history.progress, settings, domain, model)}
+
+    @app.post("/api/domains/{domain}/models/{model}/fill-history", status_code=202)
+    def model_fill_start(domain: str, model: str, req: FillHistory) -> dict[str, Any]:
+        return {"running": model_call(fill_history.start, settings, domain, model, req.engine, req.first, req.every)}
+
+    @app.delete("/api/domains/{domain}/models/{model}/fill-history")
+    def model_fill_stop(domain: str, model: str) -> dict[str, Any]:
+        return {"running": model_call(fill_history.stop, settings, domain, model)}
+
     @app.get("/api/domains/{domain}/models/{model}/data")
     def model_data(domain: str, model: str, engine: str | None = None) -> dict[str, Any]:
         return model_call(modelling.model_data, settings, domain, model, engine=engine)
@@ -2114,9 +2165,9 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.get("/api/domains/{domain}/query/starter")
     def query_starter(domain: str, object: str | None = None, model: str | None = None,  # noqa: A002
-                      batch_id: str | None = None, layer: str | None = None) -> dict[str, Any]:
+                      batch_id: str | None = None, layer: str | None = None, engine: str | None = None) -> dict[str, Any]:
         return query_call(query_ops.starter, settings, domain, object=object, model=model, batch_id=batch_id,
-                          layer=layer)
+                          layer=layer, engine=engine)
 
     @app.post("/api/domains/{domain}/query")
     def query_run(domain: str, req: QueryRun) -> dict[str, Any]:
@@ -2202,6 +2253,52 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return workflow_call(workflows.run_workflow, settings, domain, name, engine=req.engine,
                              business_date=req.business_date, params=req.params, ignore_waits=req.ignore_waits,
                              start_at=req.start_at, log_id=req.log_id)
+
+    # Code lists (D218) ------------------------------------------------------------------------------
+    def code_list_call(fn, *args) -> Any:
+        try:
+            return fn(*args)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=code_lists.validation_errors(exc)) from exc
+        except code_lists.CodeListError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/domains/{domain}/code-lists")
+    def code_list_list(domain: str) -> list[dict[str, Any]]:
+        return code_list_call(code_lists.overview, settings, domain)
+
+    @app.post("/api/domains/{domain}/code-lists/read-excel")
+    async def code_list_read_excel(domain: str, request: Request) -> dict[str, Any]:
+        """The values in an Excel file. Saves nothing."""
+        return code_list_call(code_lists.from_excel, await request.body())
+
+    @app.get("/api/domains/{domain}/code-lists/{name}")
+    def code_list_detail(domain: str, name: str) -> dict[str, Any]:
+        return code_list_call(code_lists.detail, settings, domain, name)
+
+    @app.put("/api/domains/{domain}/code-lists/{name}")
+    def code_list_save(domain: str, name: str, req: CodeListBody) -> dict[str, Any]:
+        return code_list_call(code_lists.save, settings, domain, name, req.model_dump())
+
+    @app.post("/api/domains/{domain}/code-lists/{name}/publish")
+    def code_list_publish(domain: str, name: str) -> dict[str, Any]:
+        return code_list_call(code_lists.publish, settings, domain, name)
+
+    @app.delete("/api/domains/{domain}/code-lists/{name}/draft")
+    def code_list_discard(domain: str, name: str) -> dict[str, Any]:
+        return {"detail": code_list_call(code_lists.discard, settings, domain, name)}
+
+    @app.delete("/api/domains/{domain}/code-lists/{name}")
+    def code_list_delete(domain: str, name: str) -> dict[str, Any]:
+        return code_list_call(code_lists.delete, settings, domain, name)
+
+    @app.get("/api/domains/{domain}/code-lists/{name}/excel")
+    def code_list_excel(domain: str, name: str) -> Response:
+        return Response(code_list_call(code_lists.to_excel, settings, domain, name),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
 
     @app.get("/api/domains/{domain}/run-groups")
     def run_group_list(domain: str) -> list[dict[str, Any]]:

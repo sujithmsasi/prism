@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal
 from pydantic import ConfigDict, Field, ValidationInfo, field_validator, model_serializer, model_validator
 
 from prism.core.freshness import Tier, interval
+from prism.core.row_hash import MODEL_COLUMNS
 from prism.core.spec import Refresh, _check_snake, _Model, checked_refresh
 
 ModelTest = Literal["key_unique", "key_not_null", "row_counts"]
@@ -566,11 +567,89 @@ class ModelDayCheck(_Model):
         return v
 
 
-class ModelSpec(_Model):
+class Versions(_Quiet):
+    """How a table with `history: scd2` makes its versions (D214)."""
+
+    starts: str = Field("run", description="When a version starts: run, the time of the run; or a date or time column of "
+                                           "the model")
+    not_for: list[str] = Field([], description="Columns whose change starts no new version. Their new value goes into the "
+                                               "latest version")
+    new_logic: Literal["correct", "new_version"] = Field(
+        "correct", description="When the logic of the model changed. correct: the latest versions get the new values. "
+                               "new_version: each row that differs gets a new version")
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        return "starts", "not_for", "new_logic"
+
+    @field_validator("not_for")
+    @classmethod
+    def _once(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(v))
+
+
+class Link(_Quiet):
+    """The surrogate key of a row in another model, worked out from the columns of this one (D216)."""
+
+    model: str = Field(description="The model to point to. It has a surrogate key")
+    column: str = Field(description="Name of the new column, for example payment_card_sk")
+    on: dict[str, str] = Field(description="Key column there: column of this model")
+    as_of: str | None = Field(None, description="A date or time column of this model. <column>_version then names the version "
+                                                "of that time. The other model keeps history")
+    no_match: Literal["warn", "fail"] = Field("warn", description="What a row without a match does to the run")
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        return "as_of", "no_match"
+
+    @field_validator("column")
+    @classmethod
+    def _column(cls, v: str) -> str:
+        return _check_snake(v, "link column")
+
+    @field_validator("on")
+    @classmethod
+    def _on(cls, v: dict[str, str]) -> dict[str, str]:
+        if not v or not all(v.values()):
+            raise ValueError("choose a column of this model for each key column of the other model")
+        return v
+
+
+class CodeColumn(_Quiet):
+    """A column with the standard value of a source code, from a code list of the domain (D218)."""
+
+    column: str = Field(description="Name of the new column, for example transaction_kind")
+    list: str = Field(description="The code list, for example transaction_type")
+    system: str = Field(description="The source system whose codes the rows have")
+    from_column: str = Field(description="The column of this model with the source code")
+    gives: Literal["value", "meaning"] = Field("value", description="The standard value, or its meaning in words")
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        return ("gives",)
+
+    @field_validator("column")
+    @classmethod
+    def _column(cls, v: str) -> str:
+        return _check_snake(v, "column name")
+
+    @field_validator("list", "system", "from_column")
+    @classmethod
+    def _chosen(cls, v: str, info: ValidationInfo) -> str:
+        if not v.strip():
+            what = {"list": "a code list", "system": "a source system", "from_column": "the column with the source code"}
+            raise ValueError(f"choose {what[info.field_name]}")
+        return v
+
+
+class ModelSpec(_Quiet):
     spec_version: int = 1
     domain: str
     model: str
     layer: Literal["base", "master", "mart"] = "base"
+    master_type: Literal["gold", "transaction", "component"] | None = Field(
+        None, description="Only for a master, and it decides about history (D214). gold: never; transaction: always; "
+                          "component: a choice. Blank: not chosen yet, so no history")
     description: str | None = None
     owner: str = "domain owner"
     freshness_tier: Tier | None = Field(None, description="Latency; blank: not chosen yet (D183)")
@@ -579,7 +658,15 @@ class ModelSpec(_Model):
     inputs: list[ModelInput] = Field(min_length=1)
     build: Build
     key: list[str] = Field(min_length=1)
-    history: Literal["scd1"] = "scd1"
+    history: Literal["scd1", "scd2"] = Field("scd1", description="scd1: only the latest row of each key; scd2: the old "
+                                                                 "versions stay in the table too (D214)")
+    versions: Versions | None = Field(None, description="Only with history: scd2. How versions are made")
+    surrogate_key: str | None = Field(None, description="Name of a column with one number for each row, made from the key "
+                                                        "(D216)")
+    surrogate_key_type: Literal["number", "text"] = Field("number", description="text: 64 characters, for a table with "
+                                                                                "very many rows")
+    links: list[Link] = Field([], description="Surrogate keys of rows in other models")
+    codes: list[CodeColumn] = Field([], description="Columns with the standard value of a source code, from a code list")
     params: list[ModelParam] = Field(default_factory=list)
     load: Load | None = None
     table: TableOptions | None = None
@@ -587,6 +674,15 @@ class ModelSpec(_Model):
     day_check: ModelDayCheck | None = Field(None, description="Numbers the end of day check compares (D209)")
     columns: list[OutputColumn] = Field(default_factory=list, description="Target columns, filled from the build")
     agent: AgentNote | None = None
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        return "master_type", "versions", "surrogate_key", "surrogate_key_type", "links", "codes"
+
+    @field_validator("versions")
+    @classmethod
+    def _versions(cls, v: Versions | None) -> Versions | None:
+        return None if v == Versions() else v
 
     @field_validator("domain", "model")
     @classmethod
@@ -612,14 +708,27 @@ class ModelSpec(_Model):
             raise ValueError("key columns must be unique")
         return v
 
+    @field_validator("surrogate_key")
+    @classmethod
+    def _surrogate_key(cls, v: str | None) -> str | None:
+        return _check_snake(v, "surrogate key") if v else None
+
     @model_validator(mode="after")
     def _cross_checks(self) -> "ModelSpec":
+        if why := _why_not_these_keys(self):
+            raise ValueError(why)
+        for link in self.links:  # a link to a version reads the versions; a new one there builds nothing here again
+            if link.as_of and self.versions_for(link) is None:
+                alias, n, taken = f"{link.model}_history", 2, {i.alias for i in self.inputs}
+                while alias in taken:
+                    alias, n = f"{link.model}_history_{n}", n + 1
+                self.inputs.append(ModelInput(ref=link.model, alias=alias, kind="model", read="history", on_change="ignore"))
         aliases = [i.alias for i in self.inputs]
         if len(set(aliases)) != len(aliases):
             raise ValueError("input aliases must be unique")
         if any(i.kind == "model" and i.ref == self.model for i in self.inputs):
             raise ValueError("a model cannot read itself")
-        if why := _why_not_live(self):
+        if why := _why_not_live(self) or _why_not_this_history(self):
             raise ValueError(why)
         for ln in self.day_check.lines if self.day_check else []:
             if ln.input not in aliases:
@@ -642,7 +751,7 @@ class ModelSpec(_Model):
             names = [c.name for c in m.columns]
             if len(set(names)) != len(names):
                 raise ValueError("target column names must be unique")
-            missing = [k for k in self.key if k not in names]
+            missing = [k for k in self.key if k not in names and k not in [c.column for c in self.codes]]
             if missing:
                 raise ValueError(f"key columns {missing} are not target columns")
         for i in self.inputs:
@@ -670,6 +779,65 @@ class ModelSpec(_Model):
     @property
     def table_name(self) -> str:
         return self.model
+
+    def versions_for(self, link: Link) -> str | None:
+        """The input with every version of the model of a link. One with a filter does not have them all."""
+        return next((i.alias for i in self.inputs if i.kind == "model" and i.ref == link.model and i.read == "history"
+                     and not (i.filter or "").strip()), None)
+
+    @property
+    def keeps_history(self) -> bool:
+        return self.history == "scd2"
+
+
+def _why_not_these_keys(spec: ModelSpec) -> str | None:
+    """Why this model cannot have this surrogate key, these links (D216) or these columns of code lists (D218)."""
+    if spec.surrogate_key_type != "number" and not spec.surrogate_key:
+        return "Give the surrogate key a name, or leave surrogate_key_type out"
+    names = [spec.surrogate_key] if spec.surrogate_key else []
+    if spec.surrogate_key and spec.keeps_history:
+        names.append(f"{spec.surrogate_key}_version")
+    for link in spec.links:
+        if link.model == spec.model:
+            return f"The link {link.column} points to this model itself. Choose another model"
+        names += [link.column, *([f"{link.column}_version"] if link.as_of else [])]
+    for n in names:
+        if n in spec.key:
+            return f"{n} is a key column. PRISM adds this column, so give it another name"
+        if n in MODEL_COLUMNS:
+            return f"PRISM adds {n} to every model table. Give the surrogate key or the link another name"
+        if names.count(n) > 1:
+            return f"The surrogate key and the links would add two columns with the name {n}. Give each one its own name"
+    for use in spec.codes:  # one of these can be a key column
+        names.append(use.column)
+        if use.column in MODEL_COLUMNS:
+            return f"PRISM adds {use.column} to every model table. Give the column from the code list another name"
+        if names.count(use.column) > 1:
+            return f"PRISM would add two columns with the name {use.column}. Give each one its own name"
+    return None
+
+
+def _why_not_this_history(spec: ModelSpec) -> str | None:
+    """Why this table cannot keep, or leave out, its old versions (D214)."""
+    if spec.master_type and spec.layer != "master":
+        return f"Only a master has a type, and this is a {spec.layer} table. Leave the type out"
+    if not spec.keeps_history:
+        if spec.master_type == "transaction":
+            return "A transaction master always keeps history. Turn on Keep history, or choose another type"
+        return "versions is set, but this table keeps no history. Turn on Keep history, or leave versions out" if spec.versions else None
+    if spec.layer == "mart":
+        return "A mart keeps no history. Keep it in the master or the base table that the mart reads"
+    if spec.master_type == "gold":
+        return "A gold master keeps only the latest row of each key. Turn off Keep history, or choose another type"
+    if spec.layer == "master" and spec.master_type is None:
+        return "Choose the type of this master first: gold, transaction or component. Only the last two can keep history"
+    if spec.load is None or spec.load.pattern != "merge":
+        return "A table that keeps history needs a load with pattern: merge, so that a run finds the version it replaces"
+    if spec.load.change_detection != "record_hash":
+        return "A table that keeps history needs change_detection: record_hash. Else each run would start a version of every row"
+    if spec.versions and (key := [c for c in spec.versions.not_for if c in spec.key]):
+        return f"{', '.join(key)} is a key column. Another key is another row, so it cannot be left out of the versions"
+    return None
 
 
 def reads_live(spec: ModelSpec) -> bool:

@@ -1699,7 +1699,17 @@ export interface ModelSpec {
     output?: string | null;
   };
   key: string[];
+  /** Only for a master: gold keeps no history, transaction always does, component can (D214). */
+  master_type?: "gold" | "transaction" | "component" | null;
+  /** scd1: only the latest row of each key. scd2: old versions stay in the table too (D214). */
   history?: string;
+  versions?: { starts?: string; not_for?: string[]; new_logic?: "correct" | "new_version" } | null;
+  /** The name of a column with one number for each row, made from the key columns (D216). */
+  surrogate_key?: string | null;
+  surrogate_key_type?: "number" | "text";
+  links?: ModelLink[];
+  /** Columns with the standard value of a source code (D218). */
+  codes?: CodeColumn[];
   params?: ModelParam[];
   load?: ModelLoad | null;
   table?: { partition_by: string[]; options: Record<string, string> } | null;
@@ -1707,6 +1717,88 @@ export interface ModelSpec {
   day_check?: { lines: CheckLine[] } | null;
   columns?: OutputColumn[];
   agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
+}
+
+/** The surrogate key of a row in another model, in a column of this one (D216). */
+export interface ModelLink {
+  model: string;
+  column: string;
+  /** Key column there -> column here. */
+  on: Record<string, string>;
+  /** A time column of this model: the link then also names the version of that time. */
+  as_of?: string | null;
+  no_match?: "warn" | "fail";
+}
+
+/** A column that a code list of the domain fills (D218). */
+export interface CodeColumn {
+  column: string;
+  list: string;
+  system: string;
+  from_column: string;
+  gives?: "value" | "meaning";
+}
+
+export interface CodeValue { value: string; meaning: string; codes: Record<string, string[]> }
+
+export interface CodeListBrief {
+  list: string;
+  description: string | null;
+  status: "draft" | "published" | "unreadable";
+  values: number;
+  codes: number;
+  systems: string[];
+  /** The source systems of the published copy; null when there is none yet. */
+  published: string[] | null;
+  problem?: string;
+}
+
+export interface CodeChange { system: string; code: string; value: string; before?: string }
+
+export interface CodeListDetail extends Omit<CodeListBrief, "published"> {
+  spec: { list: string; description?: string | null; values: CodeValue[] };
+  versions: { version: number; published_by: string | null; published_at: string }[];
+  used_by: { model: string; layer: string; columns: { column: string; system: string }[]; checks_changed_rows: boolean }[];
+  in_repo: boolean;
+  has_published: boolean;
+  /** Only for a draft: what its publish changes. */
+  difference: { new: CodeChange[]; gone: CodeChange[]; changed: CodeChange[] } | null;
+  /** Models that read a source system for which the draft has no codes. */
+  missing: string[];
+}
+
+/** What the form offers for the surrogate key and the links (D216). */
+export interface LinkOptions {
+  surrogate_key: string;
+  models: { model: string; layer: string; surrogate_key: string | null; keeps_history: boolean; on: Record<string, string>; fits: Record<string, string[]> }[];
+}
+
+/** Fill history (D217): what it will do, or why it cannot, and how far it is. */
+export interface FillPlan {
+  why: string | null;
+  earliest: string | null; // the first day on which the datalake has all inputs
+  first: string | null;
+  every: "day" | "month";
+  builds: number;
+  seconds: number | null; // a guess from the last run
+  engine: string;
+  notes: string[];
+  first_build: string | null;
+  every_day: boolean; // a value of the run goes into the rows, so no day is left out
+}
+export interface FillProgress {
+  running: { done: number; builds: number; day: string | null; stopping: boolean } | null;
+}
+
+/** A model's table now, and the columns that PRISM proposes to leave out of the versions (D214). */
+export interface HistoryAbout {
+  readers: string[];
+  keeps: boolean;
+  rows: number;
+  old: number;
+  not_for: string[];
+  /** Columns that the day of the run has a part in: a person decides. */
+  maybe?: string[];
 }
 
 // Workflows (D94, D117) ---------------------------------------------------------------------------
@@ -2009,6 +2101,8 @@ export interface PickableInput {
   key: string[];
   columns: { name: string; type: string; description?: string | null }[];
   data: string;
+  /** A model whose table keeps old versions too (D214). */
+  keeps_history?: boolean;
 }
 
 export interface ModelTestResult {
@@ -2486,6 +2580,10 @@ export interface DomainPublishStatus {
         deploy?: CheckSummary | null;
         behind: boolean;
         current_version: number;
+        /** Code lists of a model that changed after this publish */
+        changed_lists?: string[];
+        /** Links whose job looks for the old keys of the other model */
+        changed_links?: string[];
       })
     | null;
   error: string | null;
@@ -2689,8 +2787,30 @@ export const api = {
     ),
   modelSkills: () => request<ModelSkill[]>("/api/model-skills"),
   model: (domain: string, model: string) => request<ModelDetail>(`/api/domains/${domain}/models/${model}`),
-  saveModel: (domain: string, model: string, spec: ModelSpec, earlier?: ModelSpec | null) =>
-    request<ModelDetail>(`/api/domains/${domain}/models/${model}`, { method: "PUT", body: JSON.stringify(earlier ? { spec, earlier } : { spec }) }),
+  /** keepVersions: the person has seen who reads the table that starts to keep old versions (D214). */
+  saveModel: (domain: string, model: string, spec: ModelSpec, earlier?: ModelSpec | null, keepVersions?: boolean) =>
+    request<ModelDetail>(`/api/domains/${domain}/models/${model}`, {
+      method: "PUT",
+      body: JSON.stringify({ spec, ...(earlier ? { earlier } : {}), ...(keepVersions ? { keep_versions: true } : {}) }),
+    }),
+  keepHistory: (domain: string, spec: ModelSpec) =>
+    request<HistoryAbout>(`/api/domains/${domain}/models/keep-history`, { method: "POST", body: JSON.stringify({ spec }) }),
+  linkOptions: (domain: string, spec: ModelSpec) =>
+    request<LinkOptions>(`/api/domains/${domain}/models/link-options`, { method: "POST", body: JSON.stringify({ spec }) }),
+  versionsOfRow: (domain: string, model: string, keyHash: string, engine?: string) =>
+    request<{ columns: string[]; history: string[]; rows: Record<string, unknown>[] }>(
+      `/api/domains/${domain}/models/${model}/versions-of-row${query({ key_hash: keyHash, engine })}`,
+    ),
+  fillPlan: (domain: string, model: string, engine: string, first: string, every: string) =>
+    request<FillPlan>(`/api/domains/${domain}/models/${model}/fill-history${query({ engine, first: first || undefined, every })}`),
+  fillProgress: (domain: string, model: string) =>
+    request<FillProgress>(`/api/domains/${domain}/models/${model}/fill-history/progress`),
+  fillStart: (domain: string, model: string, engine: string, first: string, every: string) =>
+    request<FillProgress>(`/api/domains/${domain}/models/${model}/fill-history`, {
+      method: "POST", body: JSON.stringify({ engine, first: first || null, every }),
+    }),
+  fillStop: (domain: string, model: string) =>
+    request<FillProgress>(`/api/domains/${domain}/models/${model}/fill-history`, { method: "DELETE" }),
   sqlParts: (domain: string, spec: Pick<ModelSpec, "inputs" | "build" | "params">, edit?: SqlEdit) =>
     request<SqlParts>(`/api/domains/${domain}/models/sql-parts`, { method: "POST", body: JSON.stringify({ spec, edit: edit ?? null }) }),
   changedRows: (domain: string, spec: ModelSpec) =>
@@ -2713,7 +2833,7 @@ export const api = {
       { method: "POST" },
     ),
   modelData: (domain: string, model: string, engine?: string) =>
-    request<Omit<DataPreview, "layer"> & { engine?: string }>(
+    request<Omit<DataPreview, "layer"> & { engine?: string; old_versions?: number | null }>(
       `/api/domains/${domain}/models/${model}/data${query({ engine })}`,
     ),
   formatSql: (sql: string) =>
@@ -2948,6 +3068,17 @@ export const api = {
     request<DayCheck>(`/api/domains/${domain}/day-check`, { method: "POST", body: JSON.stringify({ business_date: date || null, tables: tables ?? null }) }),
   dayCheckExportUrl: (domain: string, format: "csv" | "json", date: string) =>
     `/api/domains/${domain}/day-check/export?${new URLSearchParams({ format, ...(date ? { date } : {}) })}`,
+  codeLists: (domain: string) => request<CodeListBrief[]>(`/api/domains/${domain}/code-lists`),
+  codeList: (domain: string, list: string) => request<CodeListDetail>(`/api/domains/${domain}/code-lists/${list}`),
+  saveCodeList: (domain: string, list: string, body: { description: string | null; values: CodeValue[] }) =>
+    request<CodeListDetail>(`/api/domains/${domain}/code-lists/${list}`, { method: "PUT", body: JSON.stringify(body) }),
+  publishCodeList: (domain: string, list: string) => request<CodeListDetail>(`/api/domains/${domain}/code-lists/${list}/publish`, { method: "POST" }),
+  discardCodeList: (domain: string, list: string) =>
+    request<{ detail: CodeListDetail | null }>(`/api/domains/${domain}/code-lists/${list}/draft`, { method: "DELETE" }),
+  deleteCodeList: (domain: string, list: string) => request<{ deleted: boolean }>(`/api/domains/${domain}/code-lists/${list}`, { method: "DELETE" }),
+  readCodesFromExcel: (domain: string, file: File) =>
+    request<{ values: CodeValue[] }>(`/api/domains/${domain}/code-lists/read-excel`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file }),
+  codeListExcelUrl: (domain: string, list: string) => `/api/domains/${domain}/code-lists/${list}/excel`,
   sidebar: (domain: string) => request<SidebarData>(`/api/domains/${domain}/sidebar`),
   sourceSystem: (domain: string, system: string) => request<SourceSystemPage>(`/api/domains/${domain}/systems/${system}`),
   search: (q: string) => request<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
@@ -3244,6 +3375,8 @@ export interface QueryTable {
   columns: { name: string; type: string }[];
   snapshot_id: number | null;
   updated: string | null;
+  /** Only for a table that keeps old versions: the condition that leaves them out (D214). */
+  latest_only?: string;
 }
 
 export interface QueryTables {

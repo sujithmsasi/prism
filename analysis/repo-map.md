@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200); live marts 2026-12-24 (D211). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200); live marts 2026-12-24 (D211); history in models 2026-12-24 (D214); code lists 2026-12-25 (D218); history in AWS 2026-12-25 (D219). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -148,6 +148,23 @@ Core (`prism/core/`):
 - Live marts (D211): `live_model` (the SQL of the followed models inside the SQL of the mart, runs after a load, the draft of
   Make a live mart). `modelling` builds from `live_model.expanded`; the spec on disk stays short. Web: `LiveMart.tsx`. Risky: a
   model whose table is not equal to the rows of its SQL must be refused in `_why_not`. Tests: `tests/test_live_mart.py`.
+- History in base and master models (D214): `model_history` (what a version is, the names, the check, the rows of the local engine),
+  `prism/engine/spark_versions.py` (the same rows with a MERGE). A table with versions has the property `prism.versions`, and both engines
+  give only the latest rows unless `versions=True` is asked. Web: `KeepHistory.tsx`. Risky: a new reader that opens an Iceberg table
+  itself counts old versions too. Read through the engine, or use `model_history.latest`. Tests: `tests/test_model_history.py`.
+- Surrogate keys and links (D216): `surrogate_keys` (the number, the SQL around the SQL of a model, the checks of a run).
+  `modelling.with_keys` gives the model as it runs, and `live_model.expand` calls it. The version numbers are written by
+  `model_history.Local` and `spark_versions.Write`. Web: `KeysAndLinks.tsx`. Risky: the number must stay the same on each engine
+  and in each release, or links find nothing. Tests: `tests/test_model_links.py`.
+- Fill the past (D217): `fill_history` (the plan, the days, the builds in the background), `past_join` (the end: the filled versions
+  and what only the table knows, as one SQL for both engines). An engine with `as_of` gives the
+  datalake rows of that time, and the build code stays the same. The rows go to `<model>__fill`, which takes the place of the
+  table at the end. Web: `FillHistory.tsx`. Risky: a new way to read an input must know `as_of`. Tests: `tests/test_fill_history.py`.
+- Code lists (D218): `code_lists` (the spec, its files and page, the Excel file, the join, the warning), called by
+  `surrogate_keys.with_keys`. `xlsx.read_first_sheet` reads the file. Web: `CodeListsPage.tsx`, `CodeColumns.tsx`. Risky: a place
+  that reads `spec.build` without `modelling.with_keys` does not see these columns. Tests: `tests/test_code_lists.py`.
+- History, keys and code lists in AWS (D219): `history_job` (the blocks of the job config, the notes, and the jobs of the domain that
+  read the table), called by `modelling.spark_compiled` and by the publish of a model. Tests: `tests/test_history_job.py`.
 - Lineage (D193): `sql_lineage` (follows the columns of one query to its inputs), `lineage` (the graph of a domain from
   the published specs: map, table, column, impact of a spec change, CSV and JSON export). Worked out on request, not
   stored. Web: `LineagePage.tsx`, `LineageMap.tsx`, `ImpactList.tsx` (in the spec editor).

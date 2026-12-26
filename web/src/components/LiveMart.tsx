@@ -143,20 +143,23 @@ export function LiveBanner({ domain, live, failed, draft, now }: { domain: strin
 }
 
 /** How a mart reads an input: a model from its saved table or live, an object from the datalake or with the rows that wait in
- * staging too. Nothing to choose in a base or a master. */
-export function ReadChoice({ spec, index, setSpec }: { spec: ModelSpec; index: number; setSpec: (s: ModelSpec) => void }) {
+ * staging too. A model that keeps history can be read with its old versions, in any layer (D214). */
+export function ReadChoice({ spec, index, setSpec, hasVersions = false }: { spec: ModelSpec; index: number; setSpec: (s: ModelSpec) => void; hasVersions?: boolean }) {
   const input = spec.inputs[index];
-  if (spec.layer !== "mart" && input.read !== "live") return null;
   const isModel = input.kind === "model";
+  const versions = isModel && (hasVersions || input.read === "history");
+  const live = spec.layer === "mart" || input.read === "live";
+  if (!live && !versions) return null;
   if (!isModel && !["current", "live"].includes(input.read ?? "current")) return null; // it reads every version
   const inputs = (where: string) => spec.inputs.map((i, n) => (n === index ? { ...i, filter: where || null } : i));
   return (
     <>
     <label className="flex items-center gap-1.5">
       read
-      <NativeSelect value={input.read ?? "current"} onChange={(e) => setSpec(setRead(spec, index, e.target.value as "current" | "live"))} className="h-7 text-xs" aria-label={`How to read ${input.ref}`}>
+      <NativeSelect value={input.read ?? "current"} onChange={(e) => setSpec(setRead(spec, index, e.target.value as "current" | "live" | "history"))} className="h-7 text-xs" aria-label={`How to read ${input.ref}`}>
         <option value="current">{isModel ? "Its saved table" : "The datalake"}</option>
-        <option value="live">{isModel ? "Live, from the newest rows" : "Live, with the rows that wait in staging"}</option>
+        {live && <option value="live">{isModel ? "Live, from the newest rows" : "Live, with the rows that wait in staging"}</option>}
+        {versions && <option value="history">Every version, old ones too</option>}
       </NativeSelect>
     </label>
     {input.read === "live" && (

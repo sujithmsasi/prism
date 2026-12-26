@@ -74,7 +74,8 @@ statuses or numbers. Say so when the tools do not show something.
 - Standards: snake_case column names, decimal amounts, UTC timestamps. Datalake history is SCD2 by default. \
 Landing columns and SCD2 column names come from config. Data in this workspace is synthetic.
 - Querying data: list_query_tables shows the domain's tables (`<layer>.<table>`, such as `datalake.x` or \
-`base.<model>`) and their columns; query_data runs one SELECT. To check a requirement, write a SELECT that \
+`base.<model>`) and their columns; query_data runs one SELECT. A table with latest_only keeps old versions of its rows: put that \
+condition in WHERE, unless the question is about the past. To check a requirement, write a SELECT that \
 returns the rows that BREAK it and call check_requirement with expect no_rows (or some_rows when a case must be \
 present, or row_count). Report the verdict and the numbers the tool returned, never numbers you did not query. \
 Only SELECT runs; you cannot change data. Local data is synthetic test data, not production.
@@ -590,6 +591,7 @@ class _Session:
         found = query.list_tables(self.settings, domain)
         return {"engine": found["engine"], "tables": [
             {"name": t["name"], "kind": t["kind"], "ref": t["ref"], "has_data": t["exists"], "rows": t["rows"],
+             **({"latest_only": t["latest_only"]} if "latest_only" in t else {}),
              "columns": [f"{c['name']} {c['type']}" for c in t["columns"]]} for t in found["tables"]]}
 
     def _query_link(self, domain: str, sql: str, label: str = "Open in query") -> None:

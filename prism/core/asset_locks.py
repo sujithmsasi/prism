@@ -1,6 +1,6 @@
 """Asset locks (D171): only the person who holds an asset's lock changes it.
 
-An asset is an ingestion object, a model, a run group or a workflow. When roles are on (people come from
+An asset is an ingestion object, a model, a run group, a workflow or a code list. When roles are on (people come from
 directory groups, D169):
 
 - A published asset is read-only for everyone. Only a request changes a model: the request locks the model to its
@@ -40,7 +40,8 @@ from typing import Any
 from prism.core import access
 from prism.core.config import Settings
 
-KINDS = {"object": "ingestion object", "model": "model", "run_group": "run group", "workflow": "workflow"}
+KINDS = {"object": "ingestion object", "model": "model", "run_group": "run group", "workflow": "workflow",
+         "code_list": "code list"}
 ACTIONS = ("save", "approve", "publish", "discard", "rename", "delete")
 DRAFT_ONLY = ("save", "discard")  # what a request's engineer may do outside the request
 HISTORY_KEEP = 50
@@ -112,7 +113,7 @@ def _write(settings: Settings, data: dict[str, Any]) -> None:
 
 def _key(kind: str, domain: str, name: str) -> str:
     if kind not in KINDS:
-        raise LockError("Pick an ingestion object, a model, a run group or a workflow.")
+        raise LockError("Pick an ingestion object, a model, a run group, a workflow or a code list.")
     return f"{kind}:{domain}:{name}"
 
 
@@ -152,12 +153,12 @@ def area_of(settings: Settings, kind: str, domain: str, name: str, layer: str | 
 
 def is_published(settings: Settings, kind: str, domain: str, name: str) -> bool:
     """Whether the asset has a published version (in this workspace or in the repo)."""
-    from prism.core import catalog, modelling, run_groups, workflows  # they call this module
+    from prism.core import catalog, code_lists, modelling, run_groups, workflows  # they call this module
 
     _key(kind, domain, name)
     if kind == "object":
         return name in catalog._object_paths(settings, domain)
-    module = {"model": modelling, "run_group": run_groups, "workflow": workflows}[kind]
+    module = {"model": modelling, "run_group": run_groups, "workflow": workflows, "code_list": code_lists}[kind]
     p = module._paths(settings, domain, name)
     return p["published"].exists() or p["baseline"].exists()
 

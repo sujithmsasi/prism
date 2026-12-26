@@ -4,6 +4,7 @@ import { AlertTriangle, AlignLeft, ArrowLeft, ArrowRight, BookA, Bot, Check, Che
 import {
   api,
   type EngineOption,
+  type HistoryAbout,
   type LogLine,
   type ModelAgentResult,
   type ModelPreview,
@@ -30,6 +31,10 @@ import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/ca
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SpeedFields } from "@/components/SpeedFields";
+import { CodeColumns } from "@/components/CodeColumns";
+import { KeysAndLinks } from "@/components/KeysAndLinks";
+import { FillHistory } from "@/components/FillHistory";
+import { ConfirmHistory, KeepHistory, MasterTypeField, ModelRows } from "@/components/KeepHistory";
 import { fieldErrors, formatTime, plainError, speedLabel } from "@/format";
 import { cn } from "@/lib/utils";
 import { useEngines, useLlmStatus, useModel, useModelData, useModelInputs, useModelSkills } from "@/queries";
@@ -37,7 +42,7 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, type CheckChange, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, toSql, undoChecks, undoTitle, warningTitle, withSuggestion } from "./modelEdit";
+import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, keepsHistory, type CheckChange, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, toSql, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
 import { ModelDayCheck } from "./ModelDayCheck";
 import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
@@ -54,6 +59,8 @@ const SOURCE_LABEL: Record<string, { label: string; tone: "good" | "warn" | "inf
   base: { label: "base table", tone: "good" },
   "base table": { label: "base table", tone: "good" },
   "master table": { label: "master table", tone: "good" },
+  "base table, every version": { label: "base table, every version", tone: "good" },
+  "master table, every version": { label: "master table, every version", tone: "good" },
 };
 
 function SourceBadge({ source }: { source: string }) {
@@ -155,7 +162,7 @@ function InputTray({
                 alias
                 <Input value={inp.alias} onChange={(e) => onAlias(i, e.target.value)} className="h-7 w-24 font-mono text-xs" aria-label={`Alias of ${inp.ref}`} />
               </label>
-              <ReadChoice spec={spec} index={i} setSpec={setSpec} />
+              <ReadChoice spec={spec} index={i} setSpec={setSpec} hasVersions={pick?.keeps_history} />
               <span>{pick?.columns.length ?? "?"} columns</span>
               <span>key {pick?.key.join(", ")}</span>
               {seen && <span>{seen.rows} rows in preview</span>}
@@ -644,11 +651,13 @@ function newSpec(domain: string, layer?: string | null, prompt?: string | null):
   const spec = emptySpec(domain);
   const layers: ModelSpec["layer"][] = ["base", "master", "mart"];
   const chosen = layers.find((l) => l === layer) ?? spec.layer;
-  return { ...spec, layer: chosen, agent: prompt ? { prompt, requirements: [], rationale: [] } : spec.agent };
+  return { ...setLayer(spec, chosen, true), agent: prompt ? { prompt, requirements: [], rationale: [] } : spec.agent };
 }
 
-/** What a preview depends on: all of the model but the end of day check, which reads tables and not the preview (D209). */
-const previewed = (spec: ModelSpec) => JSON.stringify({ ...spec, day_check: null });
+/** What a preview depends on: all of the model but the end of day check, which reads tables and not the preview (D209), and the
+ *  links that are not complete. */
+const forPreview = (spec: ModelSpec) => ({ ...withoutOpenLinks(spec), day_check: null });
+const previewed = (spec: ModelSpec) => JSON.stringify(forPreview(spec));
 
 export function ModelDesigner({ domain, model, startLayer = null, startPrompt = null }: {
   domain: string;
@@ -666,24 +675,34 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const suggested = useRef<ModelSpec | null>(null); // a build that PRISM made and nobody changed yet
   const [dirty, setDirty] = useState(false);
   const [step, setStep] = useState(0);
+  const leftOut = useRef(new Set<string>()); // columns whose change starts no version, left out by PRISM (D214)
   const [tab, setTab] = useState(isNew ? "agent" : "visual");
   const [preview, setPreview] = useState<ModelPreview | null>(null);
   const [previewOf, setPreviewOf] = useState<string>("");
   const [keyText, setKeyText] = useState("");
   const [notes, setNotes] = useState<string[]>([]);
   const [earlier, setEarlier] = useState<ModelSpec | null>(null); // what a suggestion, the agent or a switch replaced (D197)
-  const [modal, setModal] = useState<"data" | "sql" | "table" | null>(null);
+  const [modal, setModal] = useState<"data" | "sql" | "table" | "history" | null>(null);
+  const [readers, setReaders] = useState<HistoryAbout | null>(null); // of a table that would start to keep old versions (D214)
   const [undo, setUndo] = useState<CheckChange[]>([]); // removed and rewritten checks, until the next save
   const rewrites = useCheckRewrites(domain);
   const busy = rewrites.ask.isPending; // the agent rewrites checks: nothing may change the model until it is done
   const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const [testValues, setTestValues] = useState<Record<string, string>>({});
 
+  const said = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (message?.tone === "bad") said.current?.scrollIntoView?.({ block: "center" }); // the buttons are also far below it
+  }, [message]);
+
+  const show = (s: ModelSpec) => {
+    latest.current = withoutLinkInputs(s);
+    setSpecState(latest.current);
+  };
   useEffect(() => {
     // Only from a read made now: an agent build may have changed the model since this page last had it (D207).
     if (detail.data && detail.isFetchedAfterMount && !spec) {
-      latest.current = detail.data.spec;
-      setSpecState(detail.data.spec);
+      show(detail.data.spec);
       setEarlier(detail.data.earlier ?? null);
       setTab(TAB_OF[detail.data.spec.build.mode]);
       setStep(WIZARD_STEPS.length - 1); // an existing model opens on its review
@@ -693,10 +712,6 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
     if (spec) setKeyText(spec.key.join(", "));
   }, [spec?.key.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const show = (s: ModelSpec) => {
-    latest.current = s;
-    setSpecState(s);
-  };
   const setSpec = (s: ModelSpec) => {
     show(s);
     setDirty(true);
@@ -740,7 +755,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   };
 
   const runPreview = useMutation({
-    mutationFn: (s: ModelSpec) => api.previewModel(domain, { ...s, day_check: null }, chosenEngine, startLog("preview"), testValues),
+    mutationFn: (s: ModelSpec) => api.previewModel(domain, forPreview(s), chosenEngine, startLog("preview"), testValues),
     onSuccess: (r, s) => {
       setPreview(r);
       setPreviewOf(previewed(s));
@@ -756,8 +771,8 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
     },
   });
   const save = useMutation({
-    mutationFn: (s: ModelSpec) => api.saveModel(domain, s.model, s, earlier),
-    onSuccess: (d, sent) => {
+    mutationFn: ({ spec: s, keepVersions }: { spec: ModelSpec; keepVersions?: boolean }) => api.saveModel(domain, s.model, s, earlier, keepVersions),
+    onSuccess: (d, { spec: sent }) => {
       if (latest.current === sent) { // what was typed while it was saving stays, as an unsaved change
         setDirty(false);
         show(d.spec);
@@ -771,7 +786,19 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
     onError: (e) => setMessage({ tone: "bad", text: plainError(e) }),
   });
   /** Save what is there after an edit that is still on its way. */
-  const saveNow = () => void edits.current.then(() => latest.current && save.mutate(latest.current));
+  const saveNow = () => void edits.current.then(async () => {
+    const s = latest.current;
+    if (!s) return;
+    if (!isNew && keepsHistory(s) && detail.data && !keepsHistory(detail.data.spec)) {
+      const about = await api.keepHistory(domain, s).catch(() => null); // the save itself says what is wrong
+      if (about && about.rows > 0 && !about.keeps) {
+        setReaders(about);
+        setModal("history");
+        return;
+      }
+    }
+    save.mutate({ spec: s });
+  });
   const publish = useMutation({
     mutationFn: () => api.publishModel(domain, model),
     onSuccess: (d) => {
@@ -894,8 +921,10 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
         </Callout>
       )}
       {message && (
-        <Callout tone={message.tone} icon={message.tone === "good" ? <CheckCircle2 /> : <XCircle />} title={message.text}
-          action={<Button size="icon" variant="ghost" onClick={() => setMessage(null)} aria-label="Dismiss"><X /></Button>} />
+        <div ref={said} className="scroll-mt-20">
+          <Callout tone={message.tone} icon={message.tone === "good" ? <CheckCircle2 /> : <XCircle />} title={message.text}
+            action={<Button size="icon" variant="ghost" onClick={() => setMessage(null)} aria-label="Dismiss"><X /></Button>} />
+        </div>
       )}
 
       {current.id === "target" && (
@@ -909,7 +938,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>Layer</Label>
-                <NativeSelect value={spec.layer} onChange={(e) => setSpec({ ...spec, layer: e.target.value as ModelSpec["layer"] })} className="mt-1" aria-label="Layer">
+                <NativeSelect value={spec.layer} onChange={(e) => setSpec(setLayer(spec, e.target.value as ModelSpec["layer"], isNew))} className="mt-1" aria-label="Layer">
                   <option value="base">base</option>
                   <option value="master">master</option>
                   <option value="mart">mart</option>
@@ -921,6 +950,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               </div>
             </div>
           </div>
+          <MasterTypeField spec={spec} setSpec={setSpec} kept={!isNew && !!detail.data && keepsHistory(detail.data.spec)} />
           <SpeedFields allowUnset value={spec} errors={fieldErrors(save.error)} onChange={(v) => setSpec({ ...spec, ...v })} />
           <div>
             <Label>Description</Label>
@@ -1066,7 +1096,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 <Summary label="Input rows" value={(preview.inputs ?? []).map((i) => i.rows).join(" + ")} />
                 <Summary label="Output rows" value={preview.row_count} />
                 <Summary label="Tests passed" value={`${tests.length - failing - warned} of ${tests.length}`} tone={failing ? "bad" : warned ? "warn" : "good"} />
-                <Summary label="Warnings" value={preview.warnings?.length ?? 0} tone={preview.warnings?.length ? "warn" : "good"} />
+                <Summary label="Warnings" value={(preview.warnings?.length ?? 0) + warned} tone={preview.warnings?.length || warned ? "warn" : "good"} />
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 {preview.inputs?.map((i) => (
@@ -1102,6 +1132,9 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             <Summary label="Key" value={<Mono className="text-sm">{spec.key.join(", ") || "none"}</Mono>} />
           </div>
           <LoadForm spec={spec} setSpec={setSpec} />
+          <KeepHistory domain={domain} spec={spec} setSpec={setSpec} columns={targets} leftOut={detail.data?.has_published ? undefined : leftOut} />
+          <CodeColumns domain={domain} spec={spec} setSpec={setSpec} columns={targets} />
+          <KeysAndLinks domain={domain} spec={spec} setSpec={setSpec} columns={targets} />
           {!spec.inputs.some((i) => i.read === "live") && <ChangedRows domain={domain} spec={spec} setSpec={setSpec} saved={!isNew && !dirty} check={detail.data?.changed_check} onChecked={refresh} />}
           {spec.load?.pattern === "merge" && (
             <div className="rounded-lg border p-4">
@@ -1142,11 +1175,15 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               {detail.data?.publish_blocked ? detail.data.publish_blocked : isNew ? "Save the draft first." : dirty ? "Save your changes before publishing or running." : status === "draft" ? "Publish makes this the version that runs." : "Run builds the table from the saved spec."}
             </span>
           </div>
+          {!isNew && detail.data?.has_published && keepsHistory(detail.data.spec) && (
+            <FillHistory domain={domain} model={model} engine={chosenEngine} oldVersions={dataEngine === chosenEngine ? data.data?.old_versions ?? 0 : 0}
+              blocked={run.isPending ? "Wait until the run has ended." : dirty ? "Save your changes first, or leave them out." : undefined} onDone={refresh} />
+          )}
           {!isNew && runs.length > 0 && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-medium">Runs</div>
-                {data.data && data.data.total > 0 && (
+                {data.data && data.data.total + (data.data.old_versions ?? 0) > 0 && (
                   <div className="flex gap-2">
                     <Button size="sm" variant="outline" onClick={() => setModal("table")}><Database /> View {data.data.table} ({data.data.total} rows)</Button>
                     <Button size="sm" variant="outline" asChild>
@@ -1207,7 +1244,15 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       )}
       {modal === "table" && data.data && (
         <Modal title={`${data.data.table}: ${data.data.total} rows`} onClose={() => setModal(null)}>
-          <DataTable columns={data.data.columns} rows={data.data.rows} systemColumns={["key_hash", "record_hash", "created_ts", "updated_ts"]} />
+          <ModelRows domain={domain} spec={spec} data={data.data} engine={dataEngine} />
+        </Modal>
+      )}
+      {modal === "history" && readers && (
+        <Modal title="Keep the old versions of this table?" onClose={() => setModal(null)}>
+          <ConfirmHistory table={`${spec.layer}.${spec.model}`} about={readers} onClose={() => setModal(null)} onSave={() => {
+            setModal(null);
+            if (latest.current) save.mutate({ spec: latest.current, keepVersions: true });
+          }} />
         </Modal>
       )}
       {liveLog?.open && (
@@ -1243,7 +1288,7 @@ function EngineSelect({
       disabled={disabled}
       aria-label="Engine"
       title={current?.available ? current.detail || current.label : current?.reason}
-      className="w-36"
+      className="w-40"
     >
       {engines.map((e) => (
         <option key={e.value} value={e.value} disabled={!e.available} title={e.available ? e.label : e.reason}>

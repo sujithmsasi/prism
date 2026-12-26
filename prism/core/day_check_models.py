@@ -21,13 +21,13 @@ import pyarrow as pa
 import sqlglot
 from sqlglot import exp
 
-from prism.core import (catalog, day_check, lineage, live_model, model_steps, modelling, pipeline, sensitive_data, standard_columns,
-                        waiting)
+from prism.core import (catalog, day_check, lineage, live_model, model_history, model_steps, modelling, pipeline, sensitive_data,
+                        standard_columns, waiting)
 from prism.core.config import Settings
 from prism.core.day_check import BEHIND, BLANK, DIFFERENT, NOT_CHECKED, SAME, CannotCheck
 from prism.core.model_spec import CheckLine, ModelInput, ModelSpec, model_sql, reads_live
 from prism.core.spec import ObjectSpec
-from prism.core.sql_lineage import _text as sql_text
+from prism.core.sql_lineage import CLOCK, _text as sql_text
 from prism.core.types import arrow_type
 
 _log = logging.getLogger("prism")
@@ -82,7 +82,7 @@ class _Now:
 
 def _now(settings: Settings, spec: ModelSpec, engine: str | None) -> _Now:
     with catalog._run_lock:  # noqa: SLF001 - wait for a load that is running
-        runs = modelling._runs(settings, spec.domain, spec.model)  # noqa: SLF001 - newest first
+        runs = modelling.table_runs(settings, spec.domain, spec.model)  # newest first
         built = [r for r in runs if r.get("status") == "passed" and engine in (None, r.get("engine"))]
         if not built:
             raise CannotCheck("This model has not run yet. Run it, then check.")
@@ -118,7 +118,7 @@ def _live_behind(settings: Settings, spec: ModelSpec, engine: str, run: dict[str
             return
         seen.add(ref)
         model = live_model.followed(settings, spec.domain, ref)
-        runs = [r for r in modelling._runs(settings, spec.domain, ref) if r.get("engine") == engine]  # noqa: SLF001
+        runs = [r for r in modelling.table_runs(settings, spec.domain, ref) if r.get("engine") == engine]
         built = next((r for r in runs if r.get("status") == "passed"), None)
         if built is None:
             out.append(f"{ref} has not run yet. Run {ref}, then check.")
@@ -317,7 +317,7 @@ def _keeps_other_rows(facts: _Facts, spec: ModelSpec) -> bool:
         return True
     relation, _ = facts.relation(spec)
     if relation is not None:
-        return bool(relation.params)
+        return bool(relation.params - {CLOCK})
     return any(model_steps.params_used(text) for text in _texts(spec.build.model_dump(exclude_none=True)))
 
 
@@ -354,7 +354,7 @@ class _Facts:
 
     def relation(self, spec: ModelSpec, formulas: bool = False) -> tuple[Any, str | None]:
         given = tuple((i.alias, tuple(self.schema(spec.domain, i).names)) for i in spec.inputs)
-        return lineage.model_relation(spec.model_dump_json(include=lineage.BUILD), given, formulas)
+        return lineage.model_relation(lineage.as_it_runs(self.settings, spec), given, formulas)
 
     def schema(self, domain: str, inp: ModelInput) -> pa.Schema:
         key = (inp.ref, inp.model_dump_json(include={"kind", "read"}))
@@ -583,7 +583,14 @@ class _Rows:
         self.stored = {new: old for old, new in
                        standard_columns.arranged(settings, layer, [f.name for f in table.schema().fields])}
         self.blank: dict[str, pa.DataType] = {}  # columns of the spec that no load has brought yet (D158)
+        self.versions = model_history.keeps(table.properties)
+        if self.versions:  # a model that keeps history (D214)
+            new = model_history.renamed(settings, self.stored)
+            self.stored = {new.get(n, n): old for n, old in self.stored.items()}
         self.names = list(self.stored)
+        if self.versions and not history:
+            hidden = model_history.hidden(settings, self.names, table.properties)
+            self.names = [n for n in self.names if n not in hidden]
         if spec is not None:
             self.blank = {c.name: arrow_type(c.type) for c in spec.in_datalake().columns if c.name not in self.stored}
             left_out = {c.name for c in spec.columns if c.staging_only}
@@ -604,7 +611,7 @@ class _Rows:
 
         where: Any = AlwaysTrue()
         current = self.settings.scd2("is_current")
-        if self.spec is not None and not self.history and current in self.stored:
+        if (self.spec is not None or self.versions) and not self.history and current in self.stored:
             flag = self.stored[current]
             where = Or(EqualTo(flag, self.settings.scd2_flags["current"]), IsNull(flag))
         if self.written_since is not None and "created_ts" in self.stored:
@@ -739,7 +746,7 @@ def propose(settings: Settings, data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _engine(settings: Settings, spec: ModelSpec) -> str:
-    runs = modelling._runs(settings, spec.domain, spec.model)  # noqa: SLF001
+    runs = modelling.table_runs(settings, spec.domain, spec.model)
     return next((r["engine"] for r in runs if r.get("engine")), None) or catalog.resolve_engine(settings)
 
 

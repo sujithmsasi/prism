@@ -38,7 +38,7 @@ from prism.core.checks import CheckResult
 from prism.core.config import Settings
 from prism.core.json_path import IN_ITEM
 from prism.core.ledger import Ledger
-from prism.core.pipeline import (FAILED, SKIPPED, SUCCEEDED, RunResult, _run_control, make_batch_id,
+from prism.core.pipeline import (FAILED, SKIPPED, SUCCEEDED, RunResult, _run_control, caught_up, make_batch_id,
                                  record_run_control, run_file, skip_message)
 from prism.core.run_log import lines_since, log, mark, save
 from prism.core.spec import PARENT_KEY, ObjectSpec
@@ -409,6 +409,8 @@ class TableLoad:
             if split.left_out:
                 rows["left_out_records"] = split.left_out
         out.rows = rows
+        if status == SUCCEEDED:
+            out.message += caught_up(out)
         return out
 
     def changes(self, results: list[RunResult]) -> list[dict[str, Any]]:

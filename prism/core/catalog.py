@@ -203,7 +203,7 @@ def baseline_paths(settings: Settings, domain: str, strict: bool = False) -> dic
     folder = settings.specs / domain
     paths: dict[str, Path] = {}
     for p in sorted(folder.glob("*.yaml")) + sorted(folder.glob("*/*.yaml")):
-        if p.name.startswith("_") or p.parent.name.startswith("_") or p.parent.name in ("models", "run_groups", "workflows"):
+        if p.name.startswith("_") or p.parent.name.startswith("_") or p.parent.name in ("models", "run_groups", "workflows", "codes"):
             continue  # models/ (D50), run_groups/ (D91) and workflows/ (D117) hold other specs, not source objects
         if p.stem in paths:  # one bad copy must not take every page down (D72): keep the first, say so
             if strict:
@@ -812,7 +812,10 @@ def discard_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
 # Data preview ------------------------------------------------------------------------------------
 
 def _json_value(value: Any) -> Any:
-    """Keep amounts exact (Decimal as text) and timestamps as ISO strings."""
+    """Keep amounts exact (Decimal as text), and timestamps as ISO strings. A browser rounds whole numbers over 2**53, such as
+    a surrogate key (D216), so these go as text too."""
+    if isinstance(value, int) and abs(value) >= 2**53:
+        return str(value)
     if isinstance(value, Decimal):
         return str(value)
     if isinstance(value, (datetime, date)):

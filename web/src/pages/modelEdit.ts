@@ -1,5 +1,5 @@
 // Pure helpers for the model designer. Core validates and runs everything; these only edit the draft.
-import type { CheckRewrite, ModelExample, ModelInput, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType } from "@/api";
+import type { CheckRewrite, CodeColumn, LinkOptions, ModelExample, ModelInput, ModelLink, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType } from "@/api";
 
 const RESERVED = new Set(["as", "by", "do", "if", "in", "is", "of", "on", "or", "to", "all", "and", "end", "for", "not", "set", "from", "join", "left", "case", "when", "with", "select", "where", "order", "group"]);
 
@@ -29,8 +29,10 @@ export function emptySpec(domain: string): ModelSpec {
 }
 
 /** What a person sets on a model and no suggestion or agent draft may change (D183). `inputs`: the ones of the new draft. */
-export function ownSettings(spec: ModelSpec, inputs: ModelInput[] = spec.inputs): Pick<ModelSpec, "owner" | "freshness_tier" | "refresh" | "day_check"> {
-  return { owner: spec.owner, freshness_tier: spec.freshness_tier, refresh: spec.refresh, day_check: checksOf(spec, inputs) };
+export function ownSettings(spec: ModelSpec, inputs: ModelInput[] = spec.inputs): Partial<ModelSpec> & Pick<ModelSpec, "owner"> {
+  const history = keepsHistory(spec) ? { history: spec.history, versions: spec.versions, load: spec.load } : {}; // it needs its load
+  return { owner: spec.owner, freshness_tier: spec.freshness_tier, refresh: spec.refresh, day_check: checksOf(spec, inputs), master_type: spec.master_type,
+    surrogate_key: spec.surrogate_key, surrogate_key_type: spec.surrogate_key_type, links: spec.links, codes: spec.codes, ...history };
 }
 
 /** The lines of the end of day check whose input is still there (D209). */
@@ -283,13 +285,90 @@ export const DEFAULT_LOAD: ModelLoad = { pattern: "merge", change_detection: "re
 
 /** Read a model live, or its saved table (D211). A live mart builds all its rows, removes the ones that are gone, and by
  * default runs after each load. */
-export function setRead(spec: ModelSpec, index: number, read: "current" | "live"): ModelSpec {
+export function setRead(spec: ModelSpec, index: number, read: "current" | "live" | "history"): ModelSpec {
   const inputs = spec.inputs.map((i, n) => (n === index ? { ...i, read } : i));
   if (inputs.some((i) => i.read === "live")) {
     const load: ModelLoad = { ...DEFAULT_LOAD, ...spec.load, pattern: "merge", delete_missing: true, rebuild: "all", full_every: null };
     return { ...spec, inputs, load: { ...load, run_after_load: spec.load?.run_after_load ?? true, when_no_rows: "succeed_empty" } };
   }
   return { ...spec, inputs, load: spec.load ? { ...spec.load, run_after_load: false } : spec.load };
+}
+
+// Old versions of a row (D214) ---------------------------------------------------------------------
+
+export const keepsHistory = (spec: ModelSpec): boolean => spec.history === "scd2";
+
+/** Keep old versions, or not. They need a merge that finds the version a row replaces. `daily`: columns with another value in
+ *  each run, which would start a version of every row. */
+export function setHistory(spec: ModelSpec, on: boolean, daily: string[] = []): ModelSpec {
+  if (!on) return { ...spec, history: "scd1", versions: null };
+  const load: ModelLoad = { ...DEFAULT_LOAD, delete_missing: true, ...spec.load, pattern: "merge", change_detection: "record_hash" };
+  return setVersions({ ...spec, history: "scd2", load }, daily.length && !spec.versions ? { not_for: daily } : {});
+}
+
+export function setVersions(spec: ModelSpec, change: NonNullable<ModelSpec["versions"]>): ModelSpec {
+  const next = { ...spec.versions, ...change };
+  const kept = {
+    ...(next.starts && next.starts !== "run" ? { starts: next.starts } : {}),
+    ...(next.not_for?.length ? { not_for: next.not_for } : {}),
+    ...(next.new_logic === "new_version" ? { new_logic: next.new_logic } : {}),
+  };
+  return { ...spec, versions: Object.keys(kept).length ? kept : null };
+}
+
+/** A gold master keeps no history, a transaction master always does, and a component master has the choice: off at first.
+ *  `kept`: the saved model keeps history, which a component master can go on with. */
+export function setMasterType(spec: ModelSpec, type: ModelSpec["master_type"], kept = false): ModelSpec {
+  const next = { ...spec, master_type: type ?? null };
+  if (type === "transaction") return setHistory(next, true);
+  return type === "component" && (kept || spec.master_type !== "transaction") ? next : setHistory(next, false);
+}
+
+/** Another layer: only a master has a type, and a mart keeps no history. A new base table keeps it as standard. */
+export function setLayer(spec: ModelSpec, layer: ModelSpec["layer"], isNew = false): ModelSpec {
+  const next = { ...spec, layer, master_type: layer === "master" ? spec.master_type : null };
+  if (isNew && layer === "base") return setHistory(next, true);
+  return keepsHistory(spec) && layer !== spec.layer ? setHistory(next, false) : next;
+}
+
+// Surrogate keys and links (D216) -------------------------------------------------------------------
+
+/** A model without the links that have no column yet. They build nothing, and a preview must still give the columns to choose from. */
+export function withoutOpenLinks(spec: ModelSpec): ModelSpec {
+  const open = (k: ModelLink) => !k.column || Object.values(k.on).some((c) => !c);
+  return spec.links?.some(open) ? { ...spec, links: spec.links.filter((k) => !open(k)) } : spec;
+}
+
+/** A model without the inputs that PRISM adds by itself for a link to a version. The form does not show them, and a save adds
+ *  them again. An input that the SQL reads stays. */
+export function withoutLinkInputs(spec: ModelSpec): ModelSpec {
+  const own = (i: ModelInput) => i.read !== "history" || !!i.filter?.trim() || !new RegExp(`^${i.ref}_history(_\\d+)?$`).test(i.alias) || !spec.links?.some((k) => k.model === i.ref)
+    || new RegExp(`\\b${i.alias}\\b`).test(JSON.stringify(spec.build));
+  return spec.inputs.every(own) ? spec : { ...spec, inputs: spec.inputs.filter(own) };
+}
+
+export const setLink = (spec: ModelSpec, index: number, change: Partial<ModelLink>): ModelSpec =>
+  ({ ...spec, links: (spec.links ?? []).map((k, i) => (i === index ? { ...k, ...change } : k)) });
+
+/** A new link with what PRISM proposes. A second link to the same model gets another name. */
+export function addLink(spec: ModelSpec, to: LinkOptions["models"][number]): ModelSpec {
+  const taken = [spec.surrogate_key, ...(spec.links ?? []).map((k) => k.column)];
+  let column = to.surrogate_key ?? "";
+  for (let n = 2; taken.includes(column); n++) column = `${to.surrogate_key}_${n}`;
+  return { ...spec, links: [...(spec.links ?? []), { model: to.model, column, on: to.on }] };
+}
+
+// Code lists (D218) ---------------------------------------------------------------------------------
+
+export const setCode = (spec: ModelSpec, index: number, change: Partial<CodeColumn>): ModelSpec =>
+  ({ ...spec, codes: (spec.codes ?? []).map((c, i) => (i === index ? { ...c, ...change } : c)) });
+
+/** A new column from a code list, with the name of the list. `columns`: the ones that the model has now. */
+export function addCode(spec: ModelSpec, list: string, systems: string[], columns: string[]): ModelSpec {
+  const taken = [...columns, ...(spec.codes ?? []).map((c) => c.column)];
+  let column = list;
+  for (let n = 2; taken.includes(column); n++) column = `${list}_${n}`;
+  return { ...spec, codes: [...(spec.codes ?? []), { column, list, system: systems.length === 1 ? systems[0]! : "", from_column: "" }] };
 }
 
 // Only the changed rows (D192) ---------------------------------------------------------------------

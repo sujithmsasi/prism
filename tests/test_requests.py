@@ -94,7 +94,7 @@ def test_rules_intent_keeps_every_template_heading(settings):
     assert f"> {TEXT}" in intent  # the originator's own words, quoted
     assert req["layer"] == "mart" and req["model_name"] == "settled_amount_merchant_day_reconciliation"
     assert "adyen_settlement_detail" in req["inputs"]
-    assert {q["topic"] for q in req["questions"]} == {"timing", "history"}  # grain and reader are in the words
+    assert {q["topic"] for q in req["questions"]} == {"timing"}  # grain and reader are in the words, and a mart keeps no history
     assert all(len(q["options"]) >= 2 for q in req["questions"])
     agent = req["messages"][-1]
     assert agent["role"] == "agent" and agent["drafter"] == "rules" and "No API key." in agent["notice"]

@@ -35,7 +35,7 @@ from typing import Any
 
 import pyarrow as pa
 
-from prism.core import catalog, change_list, modelling, standard_columns
+from prism.core import catalog, change_list, model_history, modelling, standard_columns
 from prism.core.config import Settings
 
 DEFAULT_LIMIT = 200
@@ -123,6 +123,15 @@ class _Reader:
         return modelling._utc(data)  # noqa: SLF001 - one UTC rule for every DuckDB result
 
 
+def _latest_only(settings: Settings, layer: str, tbl) -> str | None:
+    """The condition for a base or master table with old versions, else None. In a 1:1 base table a row from before it kept history
+    has no mark, and counts as the latest one. (A datalake table keeps them by standard, so it is not named here.)"""
+    if model_history.keeps(tbl.properties):
+        return model_history.latest_only(settings, tbl)
+    flag = settings.scd2("is_current")
+    return f"{flag} IS DISTINCT FROM '{settings.scd2_flags['expired']}'" if layer == "base" and flag in tbl.schema().column_names else None
+
+
 def _describe(settings: Settings, layer: str, tbl) -> dict[str, Any]:
     from prism.engine.spark_iceberg import count_rows
 
@@ -134,6 +143,8 @@ def _describe(settings: Settings, layer: str, tbl) -> dict[str, Any]:
     types = {f.name: str(f.field_type) for f in tbl.schema().fields}
     return {
         "rows": rows,
+        # A table that keeps old versions (D214): the condition that leaves them out
+        **({"latest_only": latest} if (latest := _latest_only(settings, layer, tbl)) else {}),
         "columns": [{"name": new, "type": types[old]}
                     for old, new in standard_columns.arranged(settings, layer, list(types))],
         "snapshot_id": snap.snapshot_id if snap is not None else None,
@@ -372,14 +383,27 @@ def check_requirement(settings: Settings, domain: str, sql: str, expect: str = "
 
 # Starter queries for "Open in query" ------------------------------------------------------------------------
 
+def _leave_out_old(settings: Settings, layer: str, name: str, engine: str | None) -> str:
+    """The WHERE line for a table with old versions. The table can be on one engine only."""
+    for eng in dict.fromkeys((engine or "local", "local", "spark")):
+        with _Reader(settings, eng) as reader:
+            tbl = reader.table(layer, name)
+        if tbl is not None:
+            latest = _latest_only(settings, layer, tbl)
+            return f"WHERE {latest}  -- latest rows only; without this line you also see old versions\n" if latest else ""
+    return ""
+
+
 def starter(settings: Settings, domain: str, *, object: str | None = None,  # noqa: A002 - the link's field
-            model: str | None = None, batch_id: str | None = None, layer: str | None = None) -> dict[str, Any]:
+            model: str | None = None, batch_id: str | None = None, layer: str | None = None,
+            engine: str | None = None) -> dict[str, Any]:
     """The SQL the panel opens with from an object, run or model page."""
     if model:
         spec, _ = modelling.load_model(settings, domain, model)
         table = f"{spec.layer}.{spec.model}"
         key = ", ".join(spec.key)
-        sql = f"SELECT *\nFROM {table}\n" + (f"ORDER BY {key}\n" if key else "")
+        where = _leave_out_old(settings, spec.layer, spec.model, engine)
+        sql = f"SELECT *\nFROM {table}\n{where}" + (f"ORDER BY {key}\n" if key else "")
         return {"sql": sql, "table": table, "scope": {"kind": "model", "ref": spec.model}}
     if object:
         spec = catalog.load_table_spec(settings, domain, object)
@@ -397,6 +421,8 @@ def starter(settings: Settings, domain: str, *, object: str | None = None,  # no
             if layer == "datalake" and spec.datalake.history == "scd2":
                 flag = settings.scd2_flags["current"].replace("'", "''")
                 sql += f"WHERE {cur} = '{flag}'  -- current versions only\n"
+            elif layer == "base":
+                sql += _leave_out_old(settings, layer, spec.table_name, engine)
         return {"sql": sql, "table": table, "scope": {"kind": "object", "ref": spec.object}}
     catalog.load_domain(settings, domain)
     return {"sql": "", "table": None, "scope": {"kind": "domain", "ref": domain}}

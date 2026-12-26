@@ -334,7 +334,7 @@ def draft_from_profile(profile: dict[str, Any], *, domain: str, system: str, obj
         "columns": columns,
         "key": [by_header[h] for h in key_headers],
         "key_description": "Suggested from the sample: the smallest set of filled columns with unique values.",
-        "base": {"enabled": False, "history": "scd1", "dedupe": "exact_duplicates", "description": None},
+        "base": {"enabled": False, "history": "scd2", "dedupe": "exact_duplicates", "description": None},
         "schema_change": "stop_and_flag",
         "tests": {"generated": list(GENERATED_TESTS), "business": []},
     }

@@ -245,7 +245,8 @@ def model_print(spec: ModelSpec) -> str:
 
 def fingerprint(spec: ModelSpec, inputs: Mapping[str, Any]) -> str:
     """Of what decides the rows: the model's inputs, SQL, key, parameters and load, and each input's columns and key. The
-    check and the saved place hold for this text only."""
+    check and the saved place hold for this text only. `spec` is the model as it runs (modelling.with_keys), because the
+    type of a key in another model decides the numbers of a link to it."""
     own = _own(spec)
     read = {}
     for alias, s in inputs.items():

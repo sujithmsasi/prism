@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from prism.core import ai_log, asked_changes, context_budget, grounding, llm as llm_mod, model_agent, model_steps
-from prism.core import modelling, request_agent
+from prism.core import model_history, modelling, request_agent
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
 from prism.core.model_spec import ModelSpec, SqlStep, model_sql
@@ -437,7 +437,12 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
                 ("build", "key", "tests", "description", "agent")}}
     elif earlier is not None:  # a rebuild of a new model keeps what an engineer set on the first draft
         mine = earlier.model_dump(exclude_none=True)
-        spec = {**spec, **{k: mine[k] for k in ("owner", "freshness_tier", "refresh", "day_check") if k in mine}}
+        spec = {**spec, **{k: mine[k] for k in ("owner", "freshness_tier", "refresh", "day_check", "master_type",
+                                                "surrogate_key", "surrogate_key_type", "links", "codes") if k in mine}}
+        if earlier.keeps_history:  # it needs its load
+            spec |= {k: mine[k] for k in ("history", "versions", "load") if k in mine}
+    else:
+        spec = model_history.answered(settings, domain, spec, request_agent.analyse(settings, req)["answers"].get("history"))
     spec["description"] = spec.get("description") or req["title"]
     spec = _keep_rules(current or earlier, spec)
     spec = _keep_examples(settings, domain, name, spec)

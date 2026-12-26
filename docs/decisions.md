@@ -1613,6 +1613,111 @@ Why: small batches reach the datalake in the same Lambda run, so most live marts
 Extends: D97 and D113 (Lambda staging), D155 (compiled SQL), D210 (end of day check in AWS), D211, D212.
 Revisit if: LUMEN gives the clock or the views other names, or can start a mart after a load.
 
+## D214. The type of a master decides about history, and old versions stay in the same table
+- A master has `master_type`: gold, transaction or component. A gold master never keeps old versions. A transaction master always does. A component master has a choice, which is off at first. A mart never keeps history.
+- **A new base table keeps history as standard.** This also holds for transactional data, such as payments. A person can turn it off for one table. It is the same for the model designer, for a request and for the 1:1 base table of a new object. A base table that is there already keeps the setting it has, because the spec default stays `scd1`. A job that is imported (D116) also does what it did before.
+- A master without a type works as before. History cannot be turned on before the type is chosen, and PRISM does not guess the type.
+- `history: scd2` keeps every version of a row in the same table, with the three history columns of D58. It needs `load.pattern: merge`.
+- **A plain read gives only the latest rows,** with the columns that the table had without history. So models, live marts, the end of day check and lineage give the same numbers as before. `read: history` gives every version. The query page shows a table as it is, as a tool outside PRISM does. It says which tables have old versions, and its first query for a model leaves them out.
+- The table itself says that it keeps versions, in its property `prism.versions`. The value is a print of the logic that built the latest versions. A reader does not need the spec, and a draft that was never run changes nothing.
+- A version starts at the time of the run, or at a date or time column of the model. When that date does not fit after the version before it, the time of the run is used.
+- `versions.not_for` names columns whose change starts no version. PRISM proposes each column that is only the day of the run, such as the business date, also when it comes through another model. Without this, each day would give a new version of every row. A column that the day only has a part in, such as the age of a payment, can also change with the source, so a person decides.
+- **When the logic of the model changes,** `new_logic: correct` (the standard) writes the new values into the latest versions. `new_version` starts a version of each row that differs. In a run with `correct`, a real change of the same run also gets no version, and the run says so.
+- On Spark the table is split by the mark of the latest version, so a merge does not read the old versions.
+- Turning on history for a table with rows keeps them. PRISM shows who reads the table, and the person confirms it. Turning it off, or making such a master gold, is refused, because versions would be lost.
+- Each run checks that a key has one latest version and that no version ends before it starts. If not, nothing is written. On Spark the check looks at the keys that the run writes.
+- The 1:1 base table of an object with `history: scd2` now closes a key that the source deleted: from a delete in a change file, and from a full file or extract without the key, when the datalake keeps versions too. Before, the row stayed as the latest one. With `scd1` a full file still removes nothing from base.
+- A request asks for the type of a master, or for history in a base table, and the new model gets that answer.
+- Publish waits for a LUMEN release that names `spec_field:model_history`. 0.14.0 is a proposal. `runtime.model_history_since` overrides it.
+Details in `docs/base-history.md`.
+Why: reports on events need the values of a past day, but a gold master must stay one agreed row. One table with a hidden history lets a table start to keep history without a change in its readers.
+Alternatives: a second table for the old versions. It needs two saves that can fail apart. A setting for the whole layer. It would give history to tables that must not have it.
+Extends: D56 and D58 (SCD2 columns), D94 (master models), D187 (change list), D192 (changed rows).
+Revisit if: old versions have to be removed after some years, or a tool outside PRISM reads these tables and cannot filter the latest rows.
+
+## D215. The 1:1 base table takes the rows that it missed
+- The 1:1 base table remembers the save of the datalake that it last followed (table property `prism.datalake-save`). When a load starts and that is not the latest save, base missed something. Then PRISM first compares the latest rows of the two tables, and copies each row that base does not have or has with other values. So a base table that is turned on later gets all rows with the next load, and not only the rows of that file. It is the same after the base table was off for some time.
+- A key that the source deleted while base was off also goes: with `scd1` the row is removed, and in a base with history its latest version gets its end. With `scd1` a full file still removes nothing from base (D214).
+- A delete row of any source ends the version in a base with history. Before, this was so only for change files, and the delete row of a JSON file or a REST API became the latest version.
+- The run says how many rows it copied, also when the file itself was loaded before and is skipped. They do not count as rows of the file, so the row checks of the run stay the same. A run that brings no file, because nothing changed at the source, copies nothing.
+- In a base with history such a row starts at the time of this load. The versions before that are only in the datalake.
+- This needs a datalake with history, which is the standard. With `append` the datalake has no mark for the latest rows, so base gets only the rows of later files there, as before.
+- When base followed the load before, nothing is compared. For 1 crore rows on Spark one comparison took 25 to 30 seconds, which is too much for each small load. A tool that rewrites the files of the datalake also makes a new save, so the next load compares once.
+Why: a run said "loaded and reconciled" when base had one row and the datalake had forty.
+Alternatives: compare in each load. See the time above. Do it only when the base table is empty. It would not find rows that changed while base was off. A button on the page. A person would have to know that rows are missing.
+Extends: D71 (1:1 base table), D205 and D214.
+Revisit if: a source with an `append` datalake needs its base table turned on later.
+
+## D216. A surrogate key is a number made from the key, and a link works it out again
+- `surrogate_key` on a model adds one column with a number for each row. The number is the first 16 characters of the SHA-256 hash of the key columns, without the sign bit. The hash is the `key_hash` of D51, so a table that has rows already can get its numbers.
+- `links` adds the surrogate key of a row in another model. PRISM makes it from the columns of this model, with the type of the key there. So the other table is not read, and the order of the two runs does not matter.
+- With `as_of` a link also names the version of that time, in `<column>_version`. For this PRISM reads the versions of the other table, as an input that starts no run here. A time before the first version gets the first version.
+- In a table with history each version has its own number, in `<surrogate key>_version`. It is made from the key and the start of the version, which never change. A plain read leaves it out, as it does with the history columns.
+- **All of it is SQL around the SQL of the model.** Both engines, live marts, lineage and the job in AWS get the same text, so nobody writes a hash by hand. In DuckDB the number is the function `prism_number`. Spark SQL gets it written out.
+- A surrogate key starts no version. A model that gets one corrects its latest versions, and the old versions get their numbers in the same run.
+- Keys can be whole numbers, decimals with up to 6 places, texts and dates. The text of other types is not the same on each engine, so they are refused. For the same reason a text that points to a number or a date must be written plainly.
+- Rows that a run does not build get their number from their `key_hash`. The key of the published model decides the links to it, and a draft changes none. When the type of that key changes, the logic of the linking model is new, so "Only the changed rows" builds all rows once.
+- The table says who made the numbers in it, in its property `prism.keys`, because a column does not show it. So a run finds rows that would keep a link to a number that is gone, and writes nothing.
+- **Two keys with the same number stop the run**, and nothing is written. Each run looks for this among its own rows and against the table. For 1 crore keys the chance is about 1 in 2 lakh, and for 100 crore keys about 1 in 20. `surrogate_key_type: text` keeps the whole hash instead.
+- A row without a match gets the number anyway, and a warning that counts such rows. When the other row comes later, the link is right without a new run. `no_match: fail` stops the run.
+- Publish waits for `spec_field:model_history`, as in D214.
+Why: a report that joins by many columns is slow and easy to get wrong. A join by number took 2.8 to 3.4 seconds for 1 crore rows on Spark, and by a text of 64 characters 7.3 to 11.5 seconds.
+Alternatives: a running number from a sequence. It needs one place that gives the numbers, a lookup in each load, and gives other numbers when a table is built again. Always text. See the times above. A number of the row's place in the table. It changes when rows are added.
+Extends: D51 (key hash), D94, D192 (changed rows), D211 (live marts) and D214.
+Revisit if: a tool cannot read whole numbers of 19 digits, or many tables have more than 10 crore rows.
+
+## D217. The past of a table with history is filled from the datalake, one day at a time
+- **Fill history** builds the model for each past day, or for the last day of each month, and writes the versions as a run on that day does. It starts on the first day on which the datalake has rows of all inputs.
+- The datalake gives its rows of a past time: a version that started later is not there, and one that ended later is still the latest. Only this reading is new. The build, the checks and the writing are the code of a normal run, on both engines.
+- A day on which no object changed is left out, because it gives the same rows. When a value of the run goes into the rows, such as the business date, each day is built.
+- A model behind this one is worked out from its own inputs for each day, because its table has only the rows of now. A link with `as_of` still reads the versions of the other table, as its next run will.
+- The versions go into `<model>__fill`. That table takes the place of the real one in one save at the end, so a fill that stops or fails changes nothing.
+- Nothing that the real table has is lost. The versions from the datalake come first. Then `past_join` adds what only the table knows: a row from before the first day, a key that the datalake does not give, and a start that is more exact. One SQL does this on both engines.
+- The model does not run and is not deleted during its fill. When the model, a model behind it or an object is published again, the fill stops.
+- It is refused when a past day cannot be built rightly: old versions are there already, an object without history, a value that differs in each run (the clock, `random()`), a link to a version in a table that is not there, or a model behind that keeps rows of earlier runs.
+- PRISM reads the datalake as it is now, so a file that came late counts on its business date, and not on the day of its load.
+- A past day that does not pass its checks, or the checks of a model behind, is left out and named. The rows of now must pass.
+- It runs in the background, and the engine is free between two builds. The page shows the number of builds and the time first.
+- It is not in AWS yet. That needs a job of its own.
+Why: a report that asks for the value on a past day needs the days before the first run too, and the datalake has them.
+Alternatives: one SQL over all versions at once. It is quicker, but each join, filter and total of a model would have to be written again with times, and a mistake there does not show. Writing into the real table day by day. A stop in the middle would leave a table with a part of the past.
+Extends: D51, D94, D214 and D216.
+Revisit if: a fill takes more than a night, or a table in AWS needs its past.
+
+## D218. A code list says once what the codes of each source mean, and a model joins to it
+- A code list belongs to a domain. It has the standard values, the meaning of each one in plain words, and the codes that each source system uses for it. It is a spec: a file in `specs/<domain>/codes/`, or a draft and a published copy in the workspace, with a page, versions and the lock of D171.
+- A list is made on the page **Code lists**, or read from an Excel file with one row for each code. The file only fills the form. A person looks at it, saves and publishes. PRISM reads the file with the standard library, so there is no new package.
+- `codes` on a model adds a column: the list, the source system, the column that has the source code, and if the new column gets the standard value or its meaning. The source code stays in the table beside it, so anybody can see what came from the source.
+- **The column is a join, never a `CASE`.** PRISM puts `LEFT JOIN (VALUES …)` around the SQL of the model, inside the surrogate key and the links of D216. So the new column can be a part of the key. Then the model cannot build only its changed rows. Both engines, live marts and the job in AWS get the same text.
+- Codes are compared as texts, without the spaces around them. `R` and `r` are two codes. A column with a time or a double cannot have codes, because its text is not the same on each engine.
+- A code that is not in the list gives a blank and a warning with the unknown codes and how many rows have each. The run passes, because a new code at the source must not stop a load. A blank source code gives a blank and no warning.
+- **A model runs with the published list only**, and one run, or one fill of the past, reads it one time. So a publish in the middle gives no mixed rows, and counts from the next run. A new version of a list is new logic for each model that uses it: with history it follows `new_logic` (D214), and a model that builds only changed rows needs its check again (D192). The page shows these models and what changes, before the publish. Another order of the rows is no change.
+- A list cannot be deleted, or lose the codes of a source system, while a model needs it.
+- A list can have up to 2,000 codes. A larger one is a table, and a model joins to it as an input.
+- The lineage shows that the new column comes from the column with the source code, by way of the list.
+- Publish of such a model waits for `spec_field:model_history`, as in D214, because an older LUMEN can refuse a spec with a new field.
+Why: when each model writes its own rules for codes, two models can give one code two meanings. For 1 crore rows on Spark and 300 codes a `CASE` took 73 to 80 seconds, and the join 2.0 to 2.3 seconds.
+Alternatives: a table for each list. It needs a load and an order of runs, for a few rows. A field on one column of the mapping. A model in SQL or in steps could not use it. A wrong value such as "unknown" in place of the blank. A report would count it as a real value.
+Extends: D94 (models), D171 (locks), D195 (glossary), D214 and D216.
+Revisit if: one table has rows of many source systems, and the system must come from a column of the row.
+
+## D219. A table that gets history in AWS takes the jobs that read it with it
+- The job config of a model with history has the block `compiled.history`: when a version starts, which columns start none, what new logic does, the split by the latest flag, the number of a version, and the properties that the table gets. The names of the columns stay in `settings.scd2`.
+- Keys, links and code lists are in the SQL of the job already (D216, D218). `compiled.checks` has their checks as SQL that gives a number of wrong rows, with `on_failure` as `fail` or `warn`. `compiled.keys` has the text of the property `prism.keys`, and the links that must be the same as before when rows stay in the table. PRISM and the job use the same SQL text for these checks.
+- **A job that reads a table with history gets `rows: latest` on that input.** LUMEN then looks at the table. If it has the property `prism.versions`, the job gets the latest rows without the history columns, as a plain read in PRISM does. If not, it gets all rows. So the order of the deploys does not matter.
+- **Publish of a model with history looks at every model job in the repositories of the domain.** A reader in the same repository gets the mark in the same pull request, as in D92. Only the mark, the needed capability and the digest of its end of day check change. Its spec version stays, because nobody approved a newer one here.
+- PRISM also looks where its own records say that a model was published: a repository that is no longer linked, an earlier folder, and the last pull request of a reader when it is still open.
+- The publish is refused when a reader is on a LUMEN release that cannot do this, when a reader is in another repository or in an open pull request and has no mark yet, or when PRISM cannot read a repository of the domain. One that is no longer linked and cannot be read gives only a warning, because it may be gone. A reader that is published later is refused in the same way, when the table keeps versions in AWS and its release is too old. A new default release cannot take such a job back to an older one.
+- The preview and the pull request say that reports outside PRISM must take only the latest rows. PRISM does not know these readers.
+- A job on an older release does not get the mark, because that release can refuse a field that it does not know.
+- When the key of a linked model changes, the jobs that link to it look for the old numbers. The preview and the page of the model name them. In AWS the check of the link then stops the run, because the column has another type.
+- `code_lists` in the job config names each list, its version and a digest of the values that the model takes. The page of the model says when the published list gives other values now.
+- Publish waits for `spec_field:model_history`, as in D214. No LUMEN release has it yet, so nothing of this ran in AWS. The contract is in `docs/domain-repo-publish.md`. To fill the past in AWS is a later step.
+Why: an old version is one more row. A reader that does not know it gives a total that is too high, and no run fails.
+Alternatives: the condition on the flag as SQL in each reader. It fails until the table has the column, and `SELECT *` gives the history columns too. A view with the latest rows. Each reader needs another table name, and somebody has to look after the view. A new render of each reader. It could publish a version that nobody asked for.
+Extends: D92, D96, D129, D155, D209, D214, D216 and D218.
+Revisit if: LUMEN reads the property of the table in every job. Then the mark is not needed.
+
 ## D220. A time in a file is read with the file's own time zone column, and the suggested name pattern fits the next file
 - **The draft links the time and its time zone.** A plain `TimeZone` column belongs to the time just before it, and `Transaction TimeZone` to `Transaction Date` (`onboard.link_time_zones`). A time that says its own zone in its name, such as `created_at_utc`, is left alone. When it is not clear which time is meant, nothing is linked. The spec field is `time_zone_from`, which was there already but was always blank in a new object. An AI draft keeps the link, also when it renames the columns. Only drafts from CSV, Parquet and change files get the link. For JSON files a person chooses it in the form.
 - **The form shows it.** Each time column of a file object has a choice under its type: UTC, or the time zone in a text column. A note says when a time zone column is not used while a time is read as UTC.
@@ -1627,6 +1732,9 @@ Revisit if: a source sends local times without a time zone column. Then a column
 
 ## Open
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
+- History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader
+- Code lists (D218): which codes come first, and who in the business agrees on the standard values
+- History in base and master tables (D214): which tables keep it first, how long old versions are kept, and which LUMEN release writes them
 - Live marts (D211): which numbers need it, how old they may be, and whether a dashboard may show numbers that are not final
 - Live marts in AWS (D213): which LUMEN release reads waiting rows, whether LUMEN starts a mart after a load, and how old saves of a table that is saved every few minutes are cleaned up
 - End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too

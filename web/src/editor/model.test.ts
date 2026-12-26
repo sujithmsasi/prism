@@ -11,6 +11,7 @@ import {
   pullsRecords,
   removeBusinessTest,
   removeColumn,
+  setBase,
   toggleGenerated,
   toggleKey,
   unusedTimeZones,
@@ -51,6 +52,12 @@ describe("spec editor model", () => {
     expect(next.key).toEqual(["a", "b2"]);
     expect(next.columns[1].name).toBe("b2");
     expect(spec.columns[1].name).toBe("b"); // unchanged input
+  });
+
+  it("keeps history in a 1:1 base table that starts now, and changes no table that is live", () => {
+    expect(setBase(spec, true, null).base).toMatchObject({ enabled: true, history: "scd2" });
+    expect(setBase(spec, true, { ...spec, base: { ...spec.base, enabled: true } }).base).toMatchObject({ enabled: true, history: "scd1" });
+    expect(setBase(spec, false, null).base).toMatchObject({ enabled: false, history: "scd1" });
   });
 
   it("toggles and reorders the key", () => {
