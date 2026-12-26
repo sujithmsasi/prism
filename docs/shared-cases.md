@@ -99,7 +99,8 @@ A case is listed only when every engine of that release gives its rows. PRISM re
 | Everything is passed | Nothing |
 
 By default this is a note, and the object can still be published. With `runtime.require_cases: true` in
-`config.yaml` it is a stop: the object is held back, like anything else the release cannot do. A run group shows the
+`config.yaml` it is a stop: the object is held back, like anything else the release cannot do. The stop also holds back an object
+with a setting that no case covers yet, such as a database extract. A run group shows the
 cases only with that setting, because any note holds a run group back.
 
 The check proves each rule of the object, not every mix of rules. Models have no shared cases yet, so they get no

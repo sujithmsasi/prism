@@ -56,8 +56,9 @@ def test_a_block_of_another_contract_is_not_read(settings, github):
 def test_the_cases_of_an_object_are_the_ones_whose_rules_it_uses(settings, github, transit):
     known(settings, github, {"0.5.0": release("0.5.0", {})})
     needed = case_proof.proof(settings, transit, "0.5.0").needed
-    assert "qlik_older_file_comes_again" in needed and "qlik_two_days_by_arrival" in needed
+    assert "qlik_older_file_comes_again" in needed and "qlik_two_days" in needed
     assert "qlik_change_stories_base_history" not in needed  # its base keeps history, and this object's does not
+    assert "qlik_two_days_by_arrival" not in needed  # its versions are dated by the load, and this object's by a column
     assert not [name for name in needed if name.startswith(("file_", "full_file", "dms_"))]
 
 
@@ -76,8 +77,8 @@ def test_a_case_that_did_not_pass_is_named(settings, github, transit):
     got = bundle(settings, transit, "0.5.0")
     note, = about_cases(got.warnings)
     assert note.startswith("LUMEN 0.5.0 has not passed 1 of the ")
-    assert "shared test cases for a load like payment_in_transit: qlik_older_file_comes_again." in note
-    assert "The rows in AWS can differ from the rows in PRISM." in note
+    assert note.endswith("shared test cases for a load like payment_in_transit. The rows in AWS can differ from the rows in "
+                         "PRISM. Not passed: qlik_older_file_comes_again.")
     assert got.publishable
 
 
@@ -141,3 +142,14 @@ def test_without_the_pack_nothing_is_said(settings, github, transit, monkeypatch
     monkeypatch.setattr(shared_cases, "PACK", tmp_path / "nothing here")
     assert case_proof.proof(settings, transit, "0.5.0") is None
     assert case_proof.notes(settings, [transit], "0.5.0") == []
+    assert case_proof.reasons(settings, [transit], "0.5.0") == []
+
+
+def test_without_the_pack_the_setting_still_holds_the_object_back(settings, github, transit, monkeypatch, tmp_path):
+    known(settings, github, {"0.5.0": release("0.5.0", DIGESTS)})
+    monkeypatch.setattr(shared_cases, "PACK", tmp_path / "nothing here")
+    (settings.root / "config.yaml").write_text("runtime:\n  require_cases: true\n", encoding="utf-8")
+    got = bundle(settings, transit, "0.5.0")
+    assert not got.publishable
+    assert got.refusal == ("This PRISM has no shared test cases to compare with, so nothing shows that payment_in_transit is "
+                           "loaded in AWS as in PRISM. So it cannot be published yet. It still runs in PRISM.")

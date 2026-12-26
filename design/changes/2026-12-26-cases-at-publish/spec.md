@@ -45,7 +45,8 @@
 ## Standards check
 - deploy-through-iris: only the pinned release's own file is read, through `lumen_releases`.
 - thin-front-ends: all logic in core; no route or screen changes.
-- plain-language: notes use common words; a rule id is never shown.
+- plain-language: notes use common words; a rule is shown in plain words (`case_rules.WORDS`), and a test fails when a
+  rule of a case or of a seeded object has none.
 - decisions-log: D222.
 
 ## Risks and rollback

@@ -21,6 +21,7 @@ WORDS = {
     "cdc:full_load_files": "full-load files beside the change files",
     "cdc:no_header_row": "change files without a header row",
     "cdc:parquet": "change files in Parquet",
+    "effective_date:arrival": "versions dated by the time of the load",
     "effective_date:business_date": "versions dated by the business date",
     "effective_date:column": "versions dated by a column",
     "effective_date:file_name": "versions dated by the file name",

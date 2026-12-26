@@ -69,8 +69,8 @@ def notes(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> li
     for name, p in found:
         if p.not_passed:
             out.append(f"LUMEN {lumen_version} has not passed {len(p.not_passed)} of the {len(p.needed)} shared test cases "
-                       f"for a load like {name}: {', '.join(p.not_passed)}. The rows in AWS can differ from the rows in "
-                       "PRISM.")
+                       f"for a load like {name}. The rows in AWS can differ from the rows in PRISM. Not passed: "
+                       f"{', '.join(p.not_passed)}.")
         if p.not_covered:
             what = ", ".join(case_rules.words(rule) for rule in p.not_covered)
             out.append(f"No shared test case covers this yet for {name}: {what}. So nothing shows that AWS loads it as "
@@ -82,4 +82,9 @@ def reasons(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> 
     """The notes as reasons that hold a publish back, when the setting asks for proof. Nothing without the setting."""
     if not required(settings):
         return []
-    return [f"{note} So it cannot be published yet. It still runs in PRISM." for note in notes(settings, specs, lumen_version)]
+    held = " So it cannot be published yet. It still runs in PRISM."
+    unknown = [spec.object for spec in specs if proof(settings, spec, lumen_version) is None]
+    if unknown:  # asked for proof, and nothing to compare with: never a silent pass
+        return [f"This PRISM has no shared test cases to compare with, so nothing shows that {', '.join(unknown)} is loaded "
+                f"in AWS as in PRISM.{held}"]
+    return [note + held for note in notes(settings, specs, lumen_version)]
