@@ -173,6 +173,19 @@ describe("a line that is being drawn", () => {
     expect(screen.queryByText(/Now click the input/)).toBeNull();
   });
 
+  it("shows as a straight line over the boxes, from the dot to the mouse", () => {
+    render(<SqlFlow nodes={mappingNodes(mapped())} onLink={vi.fn()} />);
+    expect(document.querySelector('path[data-line="pull"]')).toBeNull();
+    fireEvent.mouseDown(screen.getByRole("button", { name: "Draw a line from stl" }), { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.mouseMove(window, { clientX: 60, clientY: 80 });
+    const line = document.querySelector('path[data-line="pull"]')!;
+    expect(line.getAttribute("d")).toMatch(/^M [\d.]+ [\d.]+ L 60 80$/);
+    // drawn after the boxes, so a box does not hide it
+    expect(line.compareDocumentPosition(screen.getByTitle(/^rate:/)) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    fireEvent.mouseUp(window);
+    expect(document.querySelector('path[data-line="pull"]')).toBeNull();
+  });
+
   it("can be finished from the keyboard", () => {
     const onLink = vi.fn();
     render(<SqlFlow nodes={mappingNodes(mapped())} onLink={onLink} />);
