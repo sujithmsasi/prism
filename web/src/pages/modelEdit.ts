@@ -98,7 +98,12 @@ export function removeInput(spec: ModelSpec, alias: string): ModelSpec {
   const uses = (expr: string) => new RegExp(`\\b${alias}\\.`).test(expr);
   const mapping: ModelMapping = {
     primary: m.primary === alias ? (inputs[0]?.alias ?? "") : m.primary,
-    joins: m.joins.filter((j) => j.input !== alias).map((j) => ({ ...j, on: j.on.filter((k) => !k.left || !uses(k.left)) })),
+    // A join that loses its last pair of columns has only fixed values left, which would pair every row with every row.
+    // Its pairs go, so core asks for a pair, as it did before fixed values (D225).
+    joins: m.joins.filter((j) => j.input !== alias).map((j) => {
+      const on = j.on.filter((k) => !k.left || !uses(k.left));
+      return { ...j, on: on.length < j.on.length && !on.some((k) => k.left) ? [] : on };
+    }),
     filters: m.filters.filter((f) => !uses(f)),
     columns: m.columns.filter((c) => !uses(c.expr)),
   };
@@ -190,7 +195,7 @@ export const JOIN_OPS: { value: JoinOp; label: string }[] = [
   { value: "=", label: "=" }, { value: "<>", label: "≠" }, { value: "<", label: "<" }, { value: "<=", label: "≤" }, { value: ">", label: ">" }, { value: ">=", label: "≥" },
 ];
 const TURNED: Record<JoinOp, JoinOp> = { "=": "=", "<>": "<>", "<": ">", "<=": ">=", ">": "<", ">=": "<=" };
-const JOIN_VALUE = /^(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|(date|timestamp) '[^']*'|:[a-z_][a-z0-9_]*|true|false)$/i;
+const JOIN_VALUE = /^(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|(date|timestamp) *'[^']*'|:[a-z_][a-z0-9_]*|true|false)$/i;
 
 /** What a person typed as the fixed value of a join, as SQL: a text gets its quotes, the rest stays. */
 export function asJoinValue(text: string): string {
@@ -304,8 +309,9 @@ const leftAlias = (k: JoinPair) => (k.left ?? "").split(".")[0];
 
 /** Another primary input, with every join still right (D221). The join that brought the new one in is turned round, and
  *  so is each join on the way back to the old primary input: `a.x = b.y` with b joined becomes `b.y = a.x` with a
- *  joined, and `<` becomes `>` (D225). A fixed value of a turned join cannot stay in it, because it compares a column
- *  of the input that is now read first. It becomes a filter, where the person sees it. When the new one was not joined,
+ *  joined, and `<` becomes `>` (D225). A fixed value of a turned join compares a column of the input that the join
+ *  brought in. It moves to the join that brings that input in now, or becomes a filter when that input is the new
+ *  primary one, where the person sees it. When the new one was not joined,
  *  or by columns of two inputs, the old primary input is joined to it by the columns with the same name, or by the
  *  first columns when no name is the same: a join needs one pair, and the person sees it and sets it right. A join
  *  that still reads an input after it is left for core to name. */
@@ -321,8 +327,12 @@ export function setPrimary(spec: ModelSpec, alias: string, columnsOf: ColumnsOf,
     const from = pairs.length && new Set(pairs.map(leftAlias)).size === 1 ? leftAlias(pairs[0]) : null;
     if (!join || !from || turned.some((t) => t.input === from)) break;
     const here = at;
+    // A fixed value compares a column of `here`. When `here` is the new primary input, no join brings it in, so the value
+    // becomes a filter. Else `here` is now joined by the join turned just before this one, and the value goes there.
+    const values = join.on.filter((k) => !k.left);
+    if (here === alias) filters.push(...values.map((k) => pairSql(k, here)));
+    else turned[turned.length - 1].on.push(...values);
     turned.push({ input: from, how: join.how, on: pairs.map((k) => ({ left: `${here}.${k.right}`, ...signOf(TURNED[k.op ?? "="]), right: k.left!.split(".")[1] })) });
-    filters.push(...join.on.filter((k) => !k.left).map((k) => pairSql(k, here)));
     at = from;
   }
   const whole = at === m.primary;
@@ -332,7 +342,8 @@ export function setPrimary(spec: ModelSpec, alias: string, columnsOf: ColumnsOf,
   const ref = (a: string) => spec.inputs.find((i) => i.alias === a)?.ref ?? "";
   const lefts = columnsOf(ref(alias)).map((c) => `${alias}.${c}`);
   const old = { input: m.primary, how: "left" as const, on: [pairOf(lefts, columnsOf(ref(m.primary)), keyOf(ref(m.primary)), [])] };
-  return { ...spec, build: { ...spec.build, mapping: { ...m, primary: alias, joins: [old, ...rest] } } };
+  const own = (m.joins.find((j) => j.input === alias)?.on ?? []).filter((k) => !k.left).map((k) => pairSql(k, alias));
+  return { ...spec, build: { ...spec.build, mapping: { ...m, primary: alias, joins: [old, ...rest], filters: [...m.filters, ...own] } } };
 }
 
 export function parseKey(text: string): string[] {

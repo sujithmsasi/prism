@@ -47,6 +47,34 @@ describe("a join with a fixed value or a range", () => {
     expect(m.filters).toEqual(["'visa' <> card.card_scheme"]);
   });
 
+  it("moves the fixed value of a join further back to the join that now brings its input in", () => {
+    const s = ranged();
+    const m0 = s.build.mapping!;
+    // txn -> card (with a fixed value) -> rate, and rate becomes the primary input
+    m0.joins[1] = { input: "rate", how: "left", on: [{ left: "card.card_scheme", right: "currency_code" }, { value: "1", op: "<", right: "rate" }] };
+    const m = setPrimary(s, "rate", columnsOf, keyOf).build.mapping!;
+    expect(m.joins).toEqual([
+      { input: "card", how: "left", on: [{ left: "rate.currency_code", right: "card_scheme" }, { value: "'visa'", op: "<>", right: "card_scheme" }] },
+      { input: "txn", how: "left", on: [{ left: "card.pan_id", right: "pan_id" }] },
+    ]);
+    expect(m.filters).toEqual(["1 < rate.rate"]);
+  });
+
+  it("keeps the fixed values of a join that cannot be turned as filters", () => {
+    const s = ranged();
+    s.build.mapping!.joins[0] = { input: "card", how: "left", on: [{ value: "'visa'", right: "card_scheme" }] };
+    const m = setPrimary(s, "card", columnsOf, keyOf).build.mapping!;
+    expect(m.joins[0]).toEqual({ input: "txn", how: "left", on: [{ left: "card.pan_id", right: "pan_id" }] });
+    expect(m.filters).toEqual(["'visa' = card.card_scheme"]);
+  });
+
+  it("asks for a pair again when a join loses its last pair of columns", () => {
+    const s = ranged();
+    s.build.mapping!.joins[1] = { input: "rate", how: "left", on: [{ left: "card.card_scheme", right: "currency_code" }, { value: "1", right: "rate" }] };
+    s.build.mapping!.columns = [s.build.mapping!.columns[0]];
+    expect(removeInput(s, "card").build.mapping!.joins).toEqual([{ input: "rate", how: "left", on: [] }]);
+  });
+
   it("follows a new short name, and stays when another input goes", () => {
     const named = renameInput(ranged(), 0, "t").build.mapping!;
     expect(named.joins[0].on).toEqual([{ left: "t.pan_id", right: "pan_id" }, { value: "'visa'", op: "<>", right: "card_scheme" }]);
@@ -56,7 +84,7 @@ describe("a join with a fixed value or a range", () => {
   it("puts a typed text in quotes, and leaves a number, a date, a parameter and a quoted text as they are", () => {
     expect(asJoinValue(" visa ")).toBe("'visa'");
     expect(asJoinValue("it's")).toBe("'it''s'");
-    for (const v of ["12", "-0.5", "'visa'", "DATE '2026-01-31'", ":business_date", "true"]) expect(asJoinValue(v)).toBe(v);
+    for (const v of ["12", "-0.5", "'visa'", "DATE '2026-01-31'", "date'2026-01-31'", ":business_date", "true"]) expect(asJoinValue(v)).toBe(v);
     expect(asJoinValue("")).toBe("");
   });
 });

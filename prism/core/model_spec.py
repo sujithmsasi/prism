@@ -75,8 +75,8 @@ class ModelInput(_Quiet):
 JoinOp = Literal["=", "<>", "<", "<=", ">", ">="]
 # What a pair of a join can compare a column with (D225): a number, a text in quotes, a date, a parameter, true or
 # false. An empty value never matches, so it is not one of them. The page has the same rule (modelEdit.ts).
-JOIN_VALUE = re.compile(r"^(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|(date|timestamp) '[^']*'|:[a-z_][a-z0-9_]*|true|false)$",
-                        re.IGNORECASE)
+JOIN_VALUE = re.compile(r"^(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|(date|timestamp) *'[^']*'|:[a-z_][a-z0-9_]*|true|false)$",
+                        re.IGNORECASE | re.ASCII)
 
 
 class JoinKey(_Quiet):
@@ -138,7 +138,7 @@ TOTAL_SQL = {"sum": "SUM({})", "count": "COUNT({})", "count_distinct": "COUNT(DI
              "max": "MAX({})", "avg": "AVG({})", "own": "{}"}
 # A number, a text in quotes, a parameter, or a word for empty, true or false. The page has the same rule (modelEdit.ts).
 FIXED_VALUE = re.compile(r"^[ \t\r\n]*(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|:[a-z_][a-z0-9_]*|null|true|false)[ \t\r\n]*$",
-                         re.IGNORECASE)
+                         re.IGNORECASE | re.ASCII)
 _CALL = re.compile(r"[A-Za-z_]\w*\s*\(")
 
 

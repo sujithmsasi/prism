@@ -39,6 +39,7 @@ def test_a_join_can_compare_with_a_fixed_value_and_with_another_sign():
     ({"value": "1; DROP TABLE txn", "right": "pan_id"}, "fixed value"),
     ({"value": "txn.pan_id + 1", "right": "pan_id"}, "fixed value"),
     ({"value": "null", "right": "pan_id"}, "fixed value"),
+    ({"value": "fal\u017fe", "right": "pan_id"}, "fixed value"),
     ({"left": "txn.pan_id", "op": "like", "right": "pan_id"}, "op"),
     ({"left": "later.pan_id", "right": "pan_id"}, "must name an input joined before"),
 ])
@@ -47,7 +48,7 @@ def test_a_pair_that_is_not_a_comparison_is_refused(pair, message):
         ModelSpec.model_validate(spec_with([pair]))
 
 
-@pytest.mark.parametrize("value", ["1", "-2.50", "'a text'", "'it''s'", "DATE '2026-01-31'", "timestamp '2026-01-31 10:00:00'", "true", ":run_id"])
+@pytest.mark.parametrize("value", ["1", "-2.50", "'a text'", "'it''s'", "DATE '2026-01-31'", "date'2026-01-31'", "timestamp '2026-01-31 10:00:00'", "true", ":run_id"])
 def test_what_a_fixed_value_can_be(value):
     ModelSpec.model_validate(spec_with([PAIR, {"value": value, "right": "pan_token"}]))
 
