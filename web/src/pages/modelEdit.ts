@@ -41,16 +41,35 @@ function checksOf(spec: ModelSpec, inputs: ModelInput[]): ModelSpec["day_check"]
   return lines.length ? { lines } : null;
 }
 
-/** Another name for an input, also in the lines of the end of day check that read it. */
+/** Why an input cannot have this short name, in words for the page; null when it can. */
+export function aliasProblem(spec: ModelSpec, index: number, alias: string): string | null {
+  if (!/^[a-z_][a-z0-9_]*$/.test(alias)) return "Use small letters, digits and underscores. Start with a letter.";
+  if (RESERVED.has(alias)) return "This word has a meaning in SQL. Choose another.";
+  const other = spec.inputs.find((x, i) => i !== index && x.alias === alias);
+  return other ? `${other.ref} already uses this short name.` : null;
+}
+
+/** Another name for an input, also where the visual mapping (D221) and the end of day check read it. A model written
+ *  in SQL or in steps keeps its text: the person changes the name there. */
 export function renameInput(spec: ModelSpec, index: number, alias: string): ModelSpec {
   const old = spec.inputs[index].alias;
   const inputs = spec.inputs.map((x, i) => (i === index ? { ...x, alias } : x));
-  if (!spec.day_check) return { ...spec, inputs };
   const sql = (text: string) => text.replace(new RegExp(`\\b${old}\\.`, "g"), `${alias}.`);
+  const next = { ...spec, inputs };
+  const m = spec.build.mapping;
+  if (spec.build.mode === "mapping" && m && old) {
+    next.build = { ...spec.build, mapping: {
+      primary: m.primary === old ? alias : m.primary,
+      joins: m.joins.map((j) => ({ ...j, input: j.input === old ? alias : j.input, on: j.on.map((k) => ({ ...k, left: sql(k.left) })) })),
+      filters: m.filters.map(sql),
+      columns: m.columns.map((c) => ({ ...c, expr: sql(c.expr) })),
+    } };
+  }
+  if (!spec.day_check) return next;
   const lines = spec.day_check.lines.map((ln) => (ln.input !== old ? ln : {
     ...ln, input: alias, input_value: sql(ln.input_value), ...(ln.input_where ? { input_where: sql(ln.input_where) } : {}),
   }));
-  return { ...spec, inputs, day_check: { lines } };
+  return { ...next, day_check: { lines } };
 }
 
 export function addInput(spec: ModelSpec, pick: Pick<PickableInput, "ref" | "kind">): ModelSpec {
@@ -146,6 +165,51 @@ export function leftColumns(spec: ModelSpec, alias: string, columnsOf: (ref: str
     const ref = spec.inputs.find((i) => i.alias === a)?.ref;
     return ref ? columnsOf(ref).map((c) => `${a}.${c}`) : [];
   });
+}
+
+type JoinPair = ModelMapping["joins"][number]["on"][number];
+type ColumnsOf = (ref: string) => string[];
+
+/** The pair of columns a join, or one more pair of it, starts on (D221): the first column of the joined input, its key
+ *  first, that has the same name as a column joined before it and is in no pair yet. With no such name, the first
+ *  columns, as before. `lefts` are the columns the left side can be, as alias.column. */
+function pairOf(lefts: string[], columns: string[], key: string[], taken: JoinPair[]): JoinPair {
+  const same = (c: string) => lefts.find((l) => l.split(".")[1] === c);
+  const right = [...key, ...columns].find((c) => columns.includes(c) && same(c) && !taken.some((k) => k.right === c));
+  return right ? { left: same(right)!, right } : { left: lefts[0] ?? "", right: columns[0] ?? "" };
+}
+
+export function nextPair(spec: ModelSpec, alias: string, taken: JoinPair[], columnsOf: ColumnsOf, keyOf: ColumnsOf): JoinPair {
+  const ref = spec.inputs.find((i) => i.alias === alias)?.ref ?? "";
+  return pairOf(leftColumns(spec, alias, columnsOf), columnsOf(ref), keyOf(ref), taken);
+}
+
+const leftAlias = (k: JoinPair) => k.left.split(".")[0];
+
+/** Another primary input, with every join still right (D221). The join that brought the new one in is turned round, and
+ *  so is each join on the way back to the old primary input: `a.x = b.y` with b joined becomes `b.y = a.x` with a
+ *  joined. When the new one was not joined, or by columns of two inputs, the old primary input is joined to it by the
+ *  columns with the same name. A join that still reads an input after it is left for core to name. */
+export function setPrimary(spec: ModelSpec, alias: string, columnsOf: ColumnsOf, keyOf: ColumnsOf): ModelSpec {
+  const m = spec.build.mapping;
+  if (!m || m.primary === alias) return spec;
+  const turned: ModelMapping["joins"] = [];
+  let at = alias;
+  while (at !== m.primary) {
+    const join = m.joins.find((j) => j.input === at);
+    const from = join && new Set(join.on.map(leftAlias)).size === 1 ? leftAlias(join.on[0]) : null;
+    if (!join || !from || turned.some((t) => t.input === from)) break;
+    turned.push({ input: from, how: join.how, on: join.on.map((k) => ({ left: `${at}.${k.right}`, right: k.left.split(".")[1] })) });
+    at = from;
+  }
+  const whole = at === m.primary;
+  const done = new Set([alias, ...(whole ? turned.map((t) => t.input) : [m.primary])]);
+  const rest = m.joins.filter((j) => !done.has(j.input));
+  if (whole) return { ...spec, build: { ...spec.build, mapping: { ...m, primary: alias, joins: [...turned, ...rest] } } };
+  const ref = (a: string) => spec.inputs.find((i) => i.alias === a)?.ref ?? "";
+  const lefts = columnsOf(ref(alias)).map((c) => `${alias}.${c}`);
+  const old = { input: m.primary, how: "left" as const, on: [pairOf(lefts, columnsOf(ref(m.primary)), keyOf(ref(m.primary)), [])] };
+  return { ...spec, build: { ...spec.build, mapping: { ...m, primary: alias, joins: [old, ...rest] } } };
 }
 
 export function parseKey(text: string): string[] {

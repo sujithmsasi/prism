@@ -165,7 +165,7 @@ describe("the Visual tab", () => {
     fireEvent.change(screen.getByLabelText("Add a join"), { target: { value: "settleme" } });
     fireEvent.click(screen.getAllByText("Key pair")[1]);
     expect([1, 2].map((n) => value("Column in the joined input", n))).toEqual(["merchant_account", "psp_reference"]);
-    expect((screen.getByLabelText("Filters") as HTMLTextAreaElement).placeholder).toBe("txn.transaction_id IS NOT NULL");
+    expect((screen.getByLabelText("Filters") as HTMLTextAreaElement).placeholder).toBe("txn.transaction_id <> 'value'");
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     const alias = screen.getByLabelText("Alias of settlement") as HTMLInputElement;
