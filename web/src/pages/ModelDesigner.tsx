@@ -42,7 +42,7 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { BUILD_NAME, addInput, aliasProblem, bringBack, compileMapping, emptySpec, hasBuild, keepsHistory, type CheckChange, leftColumns, nextPair, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, setPrimary, toSql, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
+import { BUILD_NAME, TOTAL_CHOICES, addInput, aliasProblem, bringBack, compileMapping, emptySpec, groupColumns, hasBuild, keepsHistory, type CheckChange, leftColumns, nextPair, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, setPrimary, setTotal, toSql, totalChoice, type TotalChoice, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
 import { ModelDayCheck } from "./ModelDayCheck";
 import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
@@ -214,11 +214,13 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
   const joinable = spec.inputs.filter((i) => i.alias !== m.primary && !m.joins.some((j) => j.input === i.alias));
   const setColumn = (i: number, patch: Partial<TargetColumn>) =>
     setMapping({ columns: m.columns.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+  const groups = groupColumns(m);
+  const keyIsGroups = !groups || (groups.length === spec.key.length && groups.every((g) => spec.key.includes(g)));
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end gap-3">
         <div>
-          <Label>Primary input (one output row per row of this input)</Label>
+          <Label>{groups ? "Primary input" : "Primary input (one output row per row of this input)"}</Label>
           <NativeSelect value={m.primary} onChange={(e) => setSpec(setPrimary(spec, e.target.value, columnsOf, keyOf))} aria-label="Primary input" className="mt-1 w-56">
             {spec.inputs.map((i) => (
               <option key={i.alias} value={i.alias}>{i.alias} ({i.ref})</option>
@@ -306,12 +308,22 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
             <Plus /> Column
           </Button>
         </div>
+        {groups && (
+          <Callout tone="info" icon={<Table2 />} title={groups.length ? `One row for each different ${groups.join(", ")}` : "One row in all"} action={
+            !keyIsGroups && groups.length > 0 && (
+              <Button size="sm" variant="outline" onClick={() => setSpec({ ...spec, key: groups })}>Make {groups.join(", ")} the key</Button>
+            )
+          }>
+            {groups.length ? "The columns with a total add up the rows of each group. The columns with no total say what a group is." : "Every column is a total of all the rows."}
+          </Callout>
+        )}
         <div className="max-h-96 overflow-auto rounded-lg border">
           <table className="w-full text-sm">
             <thead className="sticky top-0 bg-muted text-xs text-muted-foreground">
               <tr>
                 <th className="px-2 py-1.5 text-left font-medium">Key</th>
                 <th className="px-2 py-1.5 text-left font-medium">Name</th>
+                <th className="px-2 py-1.5 text-left font-medium" title="Choose a total to get one row for each group, not one row for each input row.">Total</th>
                 <th className="px-2 py-1.5 text-left font-medium">Expression</th>
                 <th />
               </tr>
@@ -323,6 +335,8 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
                     <input
                       type="checkbox"
                       checked={spec.key.includes(c.name)}
+                      disabled={!!c.total}
+                      title={c.total ? "A total cannot be a key column." : undefined}
                       onChange={(e) => setSpec({ ...spec, key: e.target.checked ? [...spec.key, c.name] : spec.key.filter((k) => k !== c.name) })}
                       aria-label={`${c.name} is a key column`}
                     />
@@ -331,7 +345,13 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
                     <Input value={c.name} onChange={(e) => setColumn(i, { name: e.target.value })} className="h-7 font-mono text-xs" aria-label="Column name" />
                   </td>
                   <td className="px-2 py-1">
-                    <Input value={c.expr} onChange={(e) => setColumn(i, { expr: e.target.value })} className="h-7 font-mono text-xs" aria-label="Column expression" />
+                    <NativeSelect value={totalChoice(c)} onChange={(e) => setSpec(setTotal(spec, i, e.target.value as TotalChoice))} className="h-7 w-56 text-xs" aria-label={`Total of ${c.name}`}>
+                      <option value="">{groups ? "Group by this column" : "No total"}</option>
+                      {TOTAL_CHOICES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                    </NativeSelect>
+                  </td>
+                  <td className="px-2 py-1">
+                    <Input value={c.expr} onChange={(e) => setColumn(i, { expr: e.target.value })} disabled={totalChoice(c) === "rows"} className="h-7 font-mono text-xs" aria-label="Column expression" />
                   </td>
                   <td className="px-1">
                     <Button size="icon" variant="ghost" onClick={() => setMapping({ columns: m.columns.filter((_, j) => j !== i) })} aria-label={`Remove column ${c.name}`}>

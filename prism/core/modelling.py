@@ -40,6 +40,7 @@ from prism.core.model_spec import (
     ModelSpec,
     OutputColumn,
     compile_mapping,
+    mapping_problem,
     format_sql,
     model_sql,
     reads_live,
@@ -1167,6 +1168,7 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
         sql = model_steps.chain_sql(plan["compiled"], spec.build.output or "", only=steps)
         stages = spark_stages(spec, plan["compiled"], steps)
     else:
+        _check_mapping(spec)
         sql = model_sql(spec)
         try:
             model_steps.check_params(spec, sql)
@@ -1681,12 +1683,20 @@ def _start_build(spec: ModelSpec, params: dict[str, Any] | None, business_date: 
             params = model_steps.resolve_params(spec, business_date=business_date)
         if spec.build.mode == "steps":
             return params, ""
+        _check_mapping(spec)
         sql = model_sql(spec)
         model_steps.check_params(spec, sql)
     except model_steps.StepError as exc:
         raise ModelError(str(exc)) from exc
     check_select(model_steps.to_duckdb_params(sql))
     return params, sql
+
+
+def _check_mapping(spec: ModelSpec) -> None:
+    """Stop a visual mapping that cannot build, with words a person can act on (D223)."""
+    problem = mapping_problem(spec.build.mapping) if spec.build.mode == "mapping" and spec.build.mapping else None
+    if problem:
+        raise ModelError(problem)
 
 
 @contextmanager

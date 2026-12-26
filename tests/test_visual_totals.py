@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from prism.core import modelling
@@ -70,17 +71,20 @@ def test_a_key_column_cannot_be_a_total():
 
 def test_an_older_spec_file_stays_as_it_is(settings):
     spec, _ = modelling.load_model(settings, D, "settlement_entry")
-    assert "total" not in modelling.dump_model(spec)
-    assert "total: sum" in modelling.dump_model(ModelSpec.model_validate(spec_with(TOTALS, key=["merchant_account", "currency_code"])))
+    assert "total:" not in modelling.dump_model(spec)
+    grouped = ModelSpec.model_validate(spec_with(TOTALS, key=["merchant_account", "currency_code"]))
+    text = modelling.dump_model(grouped)
+    assert "total: sum" in text and "total: count_distinct" in text
+    assert ModelSpec.model_validate(yaml.safe_load(text)).build.mapping == grouped.build.mapping
 
 
 def test_verify_gives_one_row_for_each_group_and_the_totals_add_up(settings):
     plain = [{"name": "transaction_id", "expr": "txn.transaction_id"}, {"name": "merchant_account", "expr": "txn.merchant_account"},
              {"name": "currency_code", "expr": "txn.currency_code"}, {"name": "amount", "expr": "txn.amount"}]
     rows = modelling.preview(settings, D, spec_with(plain, key=["transaction_id"]))["rows"]
-    result = modelling.preview(settings, D, spec_with(TOTALS, key=["merchant_account", "currency_code"]))
+    result = modelling.preview(settings, D, spec_with(TOTALS[1:], key=["currency_code"]))
     assert result["ok"], result
-    groups = {(r["merchant_account"], r["currency_code"]) for r in rows}
+    groups = {r["currency_code"] for r in rows}
     assert result["row_count"] == len(groups) < len(rows)
     assert sum(r["payments"] for r in result["rows"]) == len(rows)
     assert sum(Decimal(str(r["amount"])) for r in result["rows"]) == sum(Decimal(str(r["amount"])) for r in rows)
