@@ -3,6 +3,7 @@ new skill tells the model to write it (D52, D221)."""
 
 import shutil
 
+import duckdb
 import pytest
 from fastapi.testclient import TestClient
 
@@ -108,6 +109,32 @@ def test_a_skill_file_with_a_wrong_field_is_named(tmp_path, monkeypatch, change,
         model_agent.list_skills()
 
 
+def test_the_api_names_a_skill_file_with_a_wrong_field(settings, tmp_path, monkeypatch):
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    text = (model_agent.SKILLS_DIR / "reconcile.md").read_text(encoding="utf-8")
+    (skills / "reconcile.md").write_text(text.replace("needs:", "need:"), encoding="utf-8")
+    monkeypatch.setattr(model_agent, "SKILLS_DIR", skills)
+    client = TestClient(create_app(settings, web_dist=tmp_path / "no-dist"))
+    reply = client.get("/api/model-skills")
+    assert reply.status_code == 422
+    assert reply.json()["detail"] == "Skill file reconcile.md: `needs` is missing."
+
+
+def test_the_prompt_fingerprint_follows_what_the_model_is_told_only(tmp_path, monkeypatch):
+    from prism.core import evals
+
+    before = evals.prompt_fingerprints()["model_build"]
+    skills = tmp_path / "skills"
+    shutil.copytree(model_agent.SKILLS_DIR, skills)
+    monkeypatch.setattr(model_agent, "SKILLS_DIR", skills)
+    path = skills / "reconcile.md"
+    path.write_text(path.read_text(encoding="utf-8").replace("example: Compare", "example: Please compare"), encoding="utf-8")
+    assert evals.prompt_fingerprints()["model_build"] == before  # a word on the page
+    path.write_text(path.read_text(encoding="utf-8").replace("FULL OUTER JOIN", "LEFT JOIN"), encoding="utf-8")
+    assert evals.prompt_fingerprints()["model_build"] != before  # a word for the model
+
+
 # The agent and requests (A9, A10) ----------------------------------------------------------------
 
 def test_the_model_is_told_the_instructions_of_the_chosen_skill(settings, monkeypatch):
@@ -165,13 +192,14 @@ BEN = {"ref": "eft_beneficiary", "alias": "ben"}
 
 MONTHLY = """WITH monthly AS (
   SELECT CAST(DATE_TRUNC('month', txn.transaction_ts) AS DATE) AS period_start, txn.currency_code,
-         SUM(txn.amount) AS total_amount, COUNT(*) AS transaction_count
+         SUM(txn.amount) AS total_amount, COUNT(*) AS transaction_count,
+         CAST(SUM(txn.amount) / COUNT(*) AS DECIMAL(18, 2)) AS average_amount
   FROM txn GROUP BY 1, 2)"""
 
 SKILL_SQL = {
     "clean_one_source": ("base", [TXN], ["transaction_id"], """
         SELECT txn.transaction_id, NULLIF(TRIM(txn.merchant_account), '') AS merchant_account,
-               UPPER(TRIM(txn.status)) AS transaction_status, CAST(txn.amount AS DECIMAL(18, 2)) AS amount,
+               NULLIF(TRIM(txn.status), '') AS transaction_status, TRY_CAST(txn.amount AS DECIMAL(18, 2)) AS amount,
                txn.transaction_ts AS transaction_ts
         FROM txn"""),
     "header_with_lines": ("base", [RMT, INS], ["instruction_id", "line_number"], """
@@ -181,12 +209,12 @@ SKILL_SQL = {
                SUM(rmt.amount) OVER (PARTITION BY rmt.instruction_id) AS lines_amount
         FROM rmt LEFT JOIN ins ON ins.instruction_id = rmt.instruction_id"""),
     "stack_sources": ("base", [REJ, RET], ["source_system", "row_key"], """
-        SELECT 'rejection' AS source_system, CAST(rej.instruction_id AS VARCHAR) AS row_key, rej.instruction_id,
+        SELECT 'eft_rejection' AS source_system, CAST(rej.instruction_id AS VARCHAR) AS row_key, rej.instruction_id,
                rej.reject_text AS reason, CAST(NULL AS DECIMAL(18, 2)) AS amount,
                CAST(rej.rejected_ts AS DATE) AS event_date
         FROM rej
         UNION ALL
-        SELECT 'return' AS source_system, CAST(ret.return_id AS VARCHAR) AS row_key, ret.instruction_id,
+        SELECT 'eft_return' AS source_system, CAST(ret.return_id AS VARCHAR) AS row_key, ret.instruction_id,
                ret.return_reason AS reason, CAST(ret.amount AS DECIMAL(18, 2)) AS amount, ret.return_date AS event_date
         FROM ret"""),
     "find_problem_rows": ("base", [TXN, PAN], ["transaction_id", "problem"], """
@@ -199,11 +227,18 @@ SKILL_SQL = {
         FROM txn WHERE txn.amount > 4000
         UNION ALL
         SELECT txn.transaction_id, 'card_not_found' AS problem, CAST(txn.pan_id AS VARCHAR) AS problem_detail, txn.amount
-        FROM txn LEFT JOIN pan ON pan.pan_id = txn.pan_id WHERE pan.pan_id IS NULL"""),
+        FROM txn LEFT JOIN pan ON pan.pan_id = txn.pan_id WHERE pan.pan_id IS NULL
+        UNION ALL
+        SELECT MIN(txn.transaction_id) AS transaction_id, 'currency_used_more_than_once' AS problem,
+               txn.currency_code || ' in ' || CAST(COUNT(*) AS VARCHAR) || ' rows' AS problem_detail,
+               SUM(txn.amount) AS amount
+        FROM txn GROUP BY txn.currency_code HAVING COUNT(*) > 1"""),
     "transaction_master": ("master", [INS, STA, REJ, RET], ["instruction_id"], """
         WITH ids AS (
-          SELECT ins.instruction_id FROM ins UNION SELECT sta.instruction_id FROM sta
-          UNION SELECT rej.instruction_id FROM rej UNION SELECT ret.instruction_id FROM ret),
+          SELECT ins.instruction_id FROM ins WHERE ins.instruction_id IS NOT NULL
+          UNION SELECT sta.instruction_id FROM sta WHERE sta.instruction_id IS NOT NULL
+          UNION SELECT rej.instruction_id FROM rej WHERE rej.instruction_id IS NOT NULL
+          UNION SELECT ret.instruction_id FROM ret WHERE ret.instruction_id IS NOT NULL),
         instructed AS (SELECT ins.instruction_id, SUM(ins.amount) AS instructed_amount, COUNT(*) AS instructed_count
                        FROM ins GROUP BY 1),
         status AS (SELECT sta.instruction_id, MAX(sta.status_ts) AS status_ts FROM sta GROUP BY 1),
@@ -226,16 +261,18 @@ SKILL_SQL = {
         WITH keyed AS (
           SELECT ben.beneficiary_id, ben.name, ben.iban,
                  UPPER(TRIM(ben.name)) || '|' || REPLACE(UPPER(TRIM(ben.iban)), ' ', '') AS match_key
-          FROM ben)
-        SELECT keyed.beneficiary_id, keyed.name, keyed.iban,
-               FIRST_VALUE(keyed.beneficiary_id) OVER (PARTITION BY COALESCE(keyed.match_key, keyed.beneficiary_id)
-                                                       ORDER BY keyed.beneficiary_id) AS group_id,
-               CASE WHEN ROW_NUMBER() OVER (PARTITION BY COALESCE(keyed.match_key, keyed.beneficiary_id)
-                                            ORDER BY keyed.beneficiary_id) = 1 THEN 'Y' ELSE 'N' END AS is_kept,
-               COUNT(*) OVER (PARTITION BY COALESCE(keyed.match_key, keyed.beneficiary_id)) AS group_size
-        FROM keyed"""),
+          FROM ben),
+        grouped AS (
+          SELECT keyed.*, COALESCE(NULLIF(match_key, ''), '#' || CAST(beneficiary_id AS VARCHAR)) AS group_key
+          FROM keyed)
+        SELECT beneficiary_id, name, iban,
+               FIRST_VALUE(beneficiary_id) OVER (PARTITION BY group_key ORDER BY beneficiary_id) AS group_id,
+               CASE WHEN ROW_NUMBER() OVER (PARTITION BY group_key ORDER BY beneficiary_id) = 1 THEN 'Y' ELSE 'N' END
+                 AS is_kept,
+               COUNT(*) OVER (PARTITION BY group_key) AS group_size
+        FROM grouped"""),
     "period_summary": ("mart", [TXN], ["period_start", "currency_code"], MONTHLY + """
-        SELECT period_start, currency_code, total_amount, transaction_count FROM monthly"""),
+        SELECT period_start, currency_code, total_amount, transaction_count, average_amount FROM monthly"""),
     "period_compare": ("mart", [TXN], ["period_start", "currency_code"], MONTHLY + """,
         compared AS (
           SELECT monthly.*, LAG(total_amount) OVER (PARTITION BY currency_code ORDER BY period_start) AS previous_total
@@ -243,7 +280,8 @@ SKILL_SQL = {
         SELECT period_start, currency_code, total_amount, previous_total,
                total_amount - previous_total AS change_amount,
                CASE WHEN previous_total IS NULL OR previous_total = 0 THEN NULL
-                    ELSE ROUND((total_amount - previous_total) * 100 / previous_total, 2) END AS change_pct
+                    ELSE CAST(ROUND((total_amount - previous_total) * 100 / previous_total, 2) AS DECIMAL(18, 2))
+               END AS change_pct
         FROM compared"""),
     "running_total": ("mart", [TXN], ["period_start", "currency_code"], """
         WITH daily AS (
@@ -277,7 +315,8 @@ def test_every_new_skill_has_sql_that_is_tried():
 @pytest.mark.parametrize("name", sorted(SKILL_SQL))
 def test_the_sql_of_each_skill_runs(settings, name):
     """One query for each new skill, written as the skill tells the model to write it, on the seeded sample rows.
-    It must run on DuckDB, give rows with a key that has no blank and no repeat, and turn into Spark SQL."""
+    It must run on DuckDB, give rows with a key that has no blank and no repeat, and turn into Spark SQL text.
+    Nothing here runs on Spark."""
     layer, inputs, key, sql = SKILL_SQL[name]
     skill = model_agent.get_skill(name)
     assert layer in skill["layers"] and len(inputs) >= skill["min_inputs"]
@@ -288,4 +327,61 @@ def test_the_sql_of_each_skill_runs(settings, name):
     assert out["row_count"] > 0
     status = {t["name"]: t["status"] for t in out["tests"]}
     assert (status["key_unique"], status["key_not_null"]) == ("passed", "passed")
+    types = {c["name"]: c["type"] for c in out["columns"]}
+    for column in ("average_amount", "change_pct", "total_amount", "running_total", "amount", "line_amount"):
+        assert "double" not in types.get(column, "").lower() and "float" not in types.get(column, "").lower(), column
     assert modelling.spark_sql(sql).strip().upper().startswith(("SELECT", "WITH"))
+
+
+# Rows that the seeded sample does not have: blanks and repeats -----------------------------------
+
+def told(name):
+    return " ".join(model_agent.get_skill(name)["instructions"].split())
+
+
+def test_rows_with_a_blank_match_key_are_not_one_group():
+    """A window puts all blank keys in one partition. The skill names the way around it, and this is that way."""
+    assert "group_key = COALESCE(NULLIF(match_key, ''), '#' || CAST(<id> AS VARCHAR))" in told("find_duplicates")
+    assert "never partition by match_key alone" in told("find_duplicates")
+    rows = duckdb.sql("""
+        WITH ben(id, match_key) AS (VALUES (1, 'ACME|X1'), (2, 'ACME|X1'), (3, NULL), (4, NULL), (5, ''), (6, '')),
+        grouped AS (SELECT *, COALESCE(NULLIF(match_key, ''), '#' || CAST(id AS VARCHAR)) AS group_key FROM ben)
+        SELECT id, FIRST_VALUE(id) OVER (PARTITION BY group_key ORDER BY id) AS group_id,
+               CASE WHEN ROW_NUMBER() OVER (PARTITION BY group_key ORDER BY id) = 1 THEN 'Y' ELSE 'N' END AS is_kept,
+               COUNT(*) OVER (PARTITION BY group_key) AS group_size
+        FROM grouped ORDER BY id""").fetchall()
+    assert rows == [(1, 1, "Y", 2), (2, 1, "N", 2), (3, 3, "Y", 1), (4, 4, "Y", 1), (5, 5, "Y", 1), (6, 6, "Y", 1)]
+
+
+def test_a_value_that_comes_twice_is_one_problem_row():
+    """One row per row would repeat the key of the problem table."""
+    assert "GROUP BY the value HAVING COUNT(*) > 1" in told("find_problem_rows")
+    rows = duckdb.sql("""
+        WITH txn(id, ref) AS (VALUES (1, 'A'), (2, 'A'), (3, 'B'), (4, 'A'))
+        SELECT MIN(id) AS id, 'reference_used_more_than_once' AS problem,
+               ref || ' in ' || CAST(COUNT(*) AS VARCHAR) || ' rows' AS problem_detail
+        FROM txn GROUP BY ref HAVING COUNT(*) > 1""").fetchall()
+    assert rows == [(1, "reference_used_more_than_once", "A in 3 rows")]
+
+
+def test_a_share_or_an_average_is_cast_to_a_decimal():
+    """DuckDB gives a double for a division of decimals and Spark a decimal, so the skills ask for the CAST."""
+    assert "AS DECIMAL(18, 2)) END" in told("period_compare") and "Always write that CAST" in told("period_compare")
+    assert "CAST the result to the DECIMAL type of the amount" in told("period_summary")
+    plain, cast = duckdb.sql("""
+        SELECT typeof(SUM(a) / COUNT(*)), typeof(CAST(ROUND((SUM(a) - 1) * 100 / SUM(a), 2) AS DECIMAL(18, 2)))
+        FROM (VALUES (CAST(10.50 AS DECIMAL(18, 2)))) t(a)""").fetchall()[0]
+    assert plain == "DOUBLE" and cast == "DECIMAL(18,2)"
+
+
+def test_a_blank_id_gives_no_transaction_row():
+    assert "WHERE <id> IS NOT NULL" in told("transaction_master")
+    assert "Take every key column from the lines input" in told("header_with_lines")
+
+
+def test_new_skills_leave_codes_and_keys_to_the_settings_of_the_model():
+    """A code list compares codes as the source sends them (D218), and a link works a key out again (D216)."""
+    assert "Keep codes in the case the source sends them" in told("clean_one_source")
+    assert "Leave the key columns exactly as they are" in told("clean_one_source")
+    assert "never from a CASE that lists the codes" in told("report_table")
+    assert "an alias is not a system name" in told("stack_sources")

@@ -16,8 +16,9 @@ example: One row per remittance line, with the creditor, the currency and the am
 Two inputs hold a document and its detail lines. The lines input drives the grain: one output row per line.
 LEFT JOIN the header on the header's full key, so a line without a header is kept and can be seen. The model key
 is the line's key; when the line number is only unique inside a header, the key is the header key plus the line
-number. Prefix the header's columns with the header's name (batch_date, batch_total) so nobody reads a header
-amount as a line amount. Never SUM a header amount over the lines, because it repeats on every line. When the
-prompt asks for a comparison of the header total with the lines, work out the line total with
+number. Take every key column from the lines input, never from the header: for a line without a header the
+header's side is NULL. Prefix the header's columns with the header's name (batch_date, batch_total) so nobody
+reads a header amount as a line amount. Never SUM a header amount over the lines, because it repeats on every
+line. When the prompt asks for a comparison of the header total with the lines, work out the line total with
 SUM(...) OVER (PARTITION BY <header key>) and show both. Add a rule with status to_confirm that a header column
 which is always filled is not null, so a line without its header fails the check.

@@ -48,7 +48,7 @@ import { ModelDayCheck } from "./ModelDayCheck";
 import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
 import { ModelFlow, SqlVisual } from "./SqlVisual";
-import { SkillPicker, canTakeExample, skillsFor } from "./SkillPicker";
+import { SkillPicker, canTakeExample, exampleText, skillsFor } from "./SkillPicker";
 
 const TAB_OF: Record<ModelSpec["build"]["mode"], string> = { mapping: "visual", sql: "sql", steps: "steps" };
 
@@ -411,6 +411,7 @@ function AgentPanel({ domain, spec, onApply }: { domain: string; spec: ModelSpec
   const chosen = fits.find((s) => s.name === skill);
   return (
     <div className="space-y-4">
+      <ErrorState error={skills.error} />
       <SkillPicker
         skills={fits}
         value={skill}
@@ -425,7 +426,7 @@ function AgentPanel({ domain, spec, onApply }: { domain: string; spec: ModelSpec
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           className="mt-1 min-h-24"
-          placeholder={chosen?.example ?? "One row per settlement entry, with the currency name, a signed gross and net amount, and total fees."}
+          placeholder={chosen ? exampleText(chosen) : "One row per settlement entry, with the currency name, a signed gross and net amount, and total fees."}
           aria-label="Prompt for the agent"
         />
       </div>

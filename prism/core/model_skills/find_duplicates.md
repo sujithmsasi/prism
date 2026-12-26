@@ -14,11 +14,13 @@ gives:
 example: Find beneficiaries entered twice with the same name and bank account. Keep the newest row of each.
 ---
 One input holds the same real-world entity under several ids. Keep every input row and add what a person needs
-to merge them; do not drop rows. Build a match key from the columns the prompt names, made comparable with
-UPPER(TRIM(...)) and REPLACE for spaces and punctuation; do not use fuzzy or engine-specific text functions.
-Rows with the same match key are one group; a row whose match key is NULL or empty is a group of its own. Add
-group_id: the id of the row to keep in the group, with FIRST_VALUE(<id>) OVER (PARTITION BY <match key> ORDER BY
-<newest or most complete first>, <id>). Add is_kept: 'Y' for that row and 'N' for the others, and group_size
-with COUNT(*) OVER (PARTITION BY <match key>). State the match rule and the order that picks the row to keep in
-the requirements. The model key is the input's key. Add rules that group_id is not null and that is_kept is
-'Y' or 'N'.
+to merge them; do not drop rows. In a CTE, build match_key from the columns the prompt names, made comparable
+with UPPER(TRIM(...)) and REPLACE for spaces and punctuation; do not use fuzzy or engine-specific text
+functions. Rows with the same match_key are one group. A row whose match_key is NULL or empty must be a group
+of its own, and a window puts all NULL values in one partition, so never partition by match_key alone: use
+group_key = COALESCE(NULLIF(match_key, ''), '#' || CAST(<id> AS VARCHAR)) and partition by group_key. Add
+group_id: the id of the row to keep in the group, with FIRST_VALUE(<id>) OVER (PARTITION BY group_key ORDER BY
+<newest or most complete first>, <id>). Add is_kept: 'Y' for that row and 'N' for the others, with ROW_NUMBER()
+over the same partition and order, and group_size with COUNT(*) OVER (PARTITION BY group_key). State the match
+rule and the order that picks the row to keep in the requirements. The model key is the input's key. Add rules
+that group_id is not null and that is_kept is 'Y' or 'N'.

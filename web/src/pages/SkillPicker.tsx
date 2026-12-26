@@ -13,9 +13,12 @@ const count = (n: number, word: string) => `${n === 1 ? "one" : n === 2 ? "two" 
 /** The skills that fit a layer, in the order of the list. */
 export const skillsFor = (skills: ModelSkill[], layer: string) => skills.filter((s) => s.layers.includes(layer));
 
+/** The example as plain words for the box: the page shows a name between backticks as code, and the box cannot. */
+export const exampleText = (skill: ModelSkill) => skill.example.replaceAll("`", "");
+
 /** The example may go into the box while the person has typed nothing there: it is empty, or holds an example still (D221). */
 export const canTakeExample = (prompt: string, skills: ModelSkill[]) =>
-  !prompt.trim() || skills.some((s) => s.example === prompt.trim());
+  !prompt.trim() || skills.some((s) => exampleText(s) === prompt.trim());
 
 /** Text of a skill file, with a name between backticks shown as code: "A `source_system` column". */
 function withNames(text: string): ReactNode[] {
@@ -40,11 +43,11 @@ export function SkillPicker({ skills, value, onChange, layer, tables, onUseExamp
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4">
-        <Label>Skill</Label>
+        <Label htmlFor="model-skill">Skill</Label>
         <span className="text-xs text-muted-foreground">{count(skills.length, "skill")} for {LAYER_WORD[layer] ?? "this"} table. Choose the one nearest to what you need.</span>
       </div>
       <Select value={chosen ? value : ""} onValueChange={onChange}>
-        <SelectTrigger aria-label="Skill" className="h-10 max-w-2xl font-medium">
+        <SelectTrigger id="model-skill" aria-label="Skill" className="h-10 max-w-2xl font-medium">
           <SelectValue placeholder="Choose a skill" />
         </SelectTrigger>
         <SelectContent>
@@ -54,7 +57,7 @@ export function SkillPicker({ skills, value, onChange, layer, tables, onUseExamp
         </SelectContent>
       </Select>
       {chosen && (
-        <section aria-label={`About the skill ${chosen.title}`} className="space-y-3 rounded-lg border bg-muted/30 p-4">
+        <section aria-label={`About the skill ${chosen.title}`} aria-live="polite" className="space-y-3 rounded-lg border bg-muted/30 p-4">
           <p className="text-sm">{withNames(chosen.description)}</p>
           <div className="grid gap-x-6 gap-y-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.3fr)]">
             <Part title="Use it when">{chosen.use_when}</Part>
@@ -80,7 +83,7 @@ export function SkillPicker({ skills, value, onChange, layer, tables, onUseExamp
             <PartTitle>For example</PartTitle>
             <span className="min-w-0 flex-1 basis-80 text-sm italic text-foreground/80">“{withNames(chosen.example)}”</span>
             {onUseExample && (
-              <Button variant="outline" size="sm" onClick={() => onUseExample(chosen.example)}>
+              <Button variant="outline" size="sm" onClick={() => onUseExample(exampleText(chosen))}>
                 <Sparkles /> Use this example
               </Button>
             )}

@@ -15,8 +15,9 @@ example: One row per transaction with the merchant, the card scheme, the issuer 
 ---
 Build one flat mart table that a report reads without joins. The main input drives the grain: one output row per
 row of it, and the model key is its key. LEFT JOIN each lookup on its full key, so no row is lost and none is
-multiplied. Do not aggregate. Keep each code and put its name beside it. Select only the columns the prompt
-asks for, with clear snake_case names a report user understands, and leave out PRISM's audit columns. Add date
-parts the report filters by when asked: CAST(DATE_TRUNC('month', <ts>) AS DATE) AS <name>_month. Read base or
-master models where they exist, not raw objects. Add rules with status to_confirm that a looked-up name is not
-null.
+multiplied. Do not aggregate. Keep each code and put its name beside it; a name comes from a lookup input, never
+from a CASE that lists the codes. When no input holds the names, keep the code alone and say so in the
+requirements. Select only the columns the prompt asks for, with clear snake_case names a report user
+understands, and leave out PRISM's audit columns. Add date parts the report filters by when asked:
+CAST(DATE_TRUNC('month', <ts>) AS DATE) AS <name>_month. Read base or master models where they exist, not raw
+objects. Add rules with status to_confirm that a looked-up name is not null.

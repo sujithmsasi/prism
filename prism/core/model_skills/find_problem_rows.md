@@ -15,8 +15,12 @@ example: List transactions with a blank merchant, an amount of zero or less, or 
 ---
 Build an exceptions table: one row per input row per rule it breaks. Write one SELECT per rule and combine them
 with UNION ALL. Each SELECT returns the same columns: the key of the row, a literal problem (a short snake_case
-name such as 'blank_merchant'), a problem_detail text with the value that is wrong (CAST it to VARCHAR), and the
-few columns a person needs to find the row. A missing lookup is LEFT JOIN <lookup> ... WHERE <lookup key> IS
-NULL. A repeated key is COUNT(*) OVER (PARTITION BY <key>) > 1 in a subquery. The model key is the row's key
-plus problem. Rows that break no rule are not in the table, and an empty table is a good result: say so in the
-requirements. List each rule in the requirements in plain words. Add a rule that problem is not null.
+name such as 'blank_merchant'), a problem_detail text that says what is wrong, and the few columns a person
+needs to find the row. Build problem_detail from text, whole numbers, decimals and dates with CAST(... AS
+VARCHAR); do not put a double or a timestamp in it, because their text differs between engines. A missing
+lookup is LEFT JOIN <lookup> ... WHERE <lookup key> IS NULL. A rule about a value that comes twice (a reference
+that must be unique, or the key itself) returns one row per repeated value, never one per row: GROUP BY the
+value HAVING COUNT(*) > 1, with MIN of the row key as the key and the count in problem_detail. The model key is
+the row's key plus problem, so every SELECT must give each key at most once. Rows that break no rule are not in
+the table, and an empty table is a good result: say so in the requirements. Name every rule in the
+requirements, in plain words and in at most eight sentences. Add a rule that problem is not null.

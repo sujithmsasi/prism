@@ -1664,7 +1664,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.get("/api/model-skills")
     def model_skills() -> list[dict[str, Any]]:
-        return model_agent.list_skills()
+        return model_call(model_agent.list_skills)  # a skill file with a wrong field: its message, as a 422 (D221)
 
     @app.get("/api/domains/{domain}/models")
     def models(domain: str) -> list[dict[str, Any]]:

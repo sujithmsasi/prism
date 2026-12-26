@@ -14,10 +14,11 @@ gives:
 example: One row per payment with the instructed, acknowledged, rejected and returned amounts and dates, and its status now.
 ---
 Build a master table with one row per business transaction that passes through several steps, each in its own
-input. First build the list of transaction ids in a CTE: the ids of every input with UNION (distinct), so a
-transaction whose first step is missing is still kept. Then bring each input to one row per transaction id in
-its own CTE (SUM the amounts, MAX the time, COUNT the rows) before joining, so a join never multiplies rows.
-LEFT JOIN each of these to the list of ids. Name the columns by step: <step>_amount, <step>_ts, <step>_count.
-Work out current_status with CASE from the latest step that is present, and state the order of the steps in the
-requirements. The model key is the transaction id. Add rules with status to_confirm for what must hold between
-steps, for example that a later amount is not larger than the first one.
+input. First build the list of transaction ids in a CTE: the ids of every input with UNION (distinct), each
+SELECT with WHERE <id> IS NOT NULL, so a transaction whose first step is missing is still kept and a blank id
+gives no row. Then bring each input to one row per transaction id in its own CTE (SUM the amounts, MAX the
+time, COUNT the rows) before joining, so a join never multiplies rows. LEFT JOIN each of these to the list of
+ids. Name the columns by step: <step>_amount, <step>_ts, <step>_count. Work out current_status with CASE from
+the latest step that is present, and state the order of the steps in the requirements. The model key is the
+transaction id, taken from the list of ids. Add rules with status to_confirm for what must hold between steps,
+for example that a later amount is not larger than the first one.

@@ -147,6 +147,15 @@ describe("the Skill list", () => {
     expect(about().textContent).not.toContain("`");
   });
 
+  it("gives the example without the marks around a name, because the box shows plain text", () => {
+    const one = skill("latest_record", "Latest record per key", ["base"], { example: "Keep the newest row by `updated_at`." });
+    const used = vi.fn();
+    render(<SkillPicker skills={[one]} value="latest_record" onChange={() => {}} layer="base" tables={1} onUseExample={used} />);
+    fireEvent.click(screen.getByRole("button", { name: "Use this example" }));
+    expect(used).toHaveBeenCalledWith("Keep the newest row by updated_at.");
+    expect(canTakeExample("Keep the newest row by updated_at.", [one])).toBe(true);
+  });
+
   it("offers the example only while the box has none of the person's words", () => {
     expect(canTakeExample("", SKILLS)).toBe(true);
     expect(canTakeExample("  ", SKILLS)).toBe(true);
@@ -196,6 +205,21 @@ async function askTheAgent() {
 const promptBox = () => screen.getByLabelText("Prompt for the agent") as HTMLTextAreaElement;
 
 describe("the Skill list on the model page", () => {
+  it("says what is wrong when the skills cannot be read", async () => {
+    open(model());
+    vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/model-skills")) return new Response(JSON.stringify({ detail: "Skill file reconcile.md: `needs` is missing." }), { status: 422 });
+      if (url.endsWith("/models/m1")) return new Response(JSON.stringify({ status: "draft", yaml: "", sql: "", runs: [], has_published: false, target_columns: [], build_error: null, spec: model(), earlier: null }), { status: 200 });
+      return new Response(JSON.stringify(url.endsWith("/model-inputs") ? { objects: [], models: [] } : []), { status: 200 });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /Agent drafts, you review/ }));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /Ask the agent/ }));
+    expect(await screen.findByText(/Skill file reconcile\.md: `needs` is missing\./)).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Skill" })).toBeNull();
+  });
+
+
   it("opens with the skill the model was drafted with (A9)", async () => {
     open(model({ agent: { skill: "reconcile", prompt: "", requirements: [], rationale: [] } }));
     await askTheAgent();
@@ -224,7 +248,7 @@ describe("the Skill list on the model page", () => {
     expect(sent).toMatchObject({ skill: "stack_sources", prompt: "Example of Stack similar sources.", layer: "base" });
   });
 
-  it("changes the example in the box with the skill, until the person types (A3, A4)", async () => {
+  it("changes the box only on a click, and never once the person has typed (A3, A4)", async () => {
     open(model());
     await askTheAgent();
     fireEvent.click(screen.getByRole("button", { name: "Use this example" }));

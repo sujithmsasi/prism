@@ -16,8 +16,11 @@ example: Put the rejected payments and the returned payments in one table, with 
 The inputs hold the same kind of record from different systems or files. Write one SELECT per input and combine
 them with UNION ALL, never plain UNION: rows are stacked, not matched, and nothing is removed. Every SELECT has
 the same columns in the same order, with the same names and types: CAST where types differ, and use
-CAST(NULL AS <type>) for a column an input does not have. Add a literal column source_system to each SELECT,
-with the input's alias or the system name the prompt gives. The model key is source_system plus the row's own
-key, cast to one common type (VARCHAR when the key types differ). Do not remove rows that look the same in two
-sources; say in the requirements that a later model matches them. Add rules that source_system and the key
-are not null.
+CAST(NULL AS <type>) for a column an input does not have. Add a literal column source_system to each SELECT.
+Use the name of the business system the prompt gives for that input. When the prompt gives none, use the
+input's object name and say in the requirements that the engineer must confirm it; an alias is not a system
+name. The model key is source_system plus the row's own key. When the key types differ, cast the keys to
+VARCHAR; cast only text, whole numbers, decimals and dates, because the text of a double or a timestamp differs
+between engines. Do not remove rows that look the same in two sources; say in the requirements that a later
+model matches them. Do not turn codes into standard values here: the sources may use different codes, and a
+code list does that in a later model for each source. Add rules that source_system and the key are not null.
