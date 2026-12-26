@@ -144,6 +144,40 @@ RESULT: PASS (3 not observed)
 |---|---|---|
 | A10 | PASS | `web/src/pages/formulaBox.test.tsx`. Also in the app, in Chromium: "If and else" was clicked and a condition typed. The box said "Still to fill: value, other_value", and "Use this formula" was closed. Tab went to each open place. The column got `CASE WHEN stl.psp_reference IS NOT NULL THEN 'settled' ELSE 'not settled' END`. A second column got `COALESCE(stl.net_credit, 0)` from a pattern and a click on a column. Verify ran both on the local engine. The run of the patterns on Spark was not seen |
 
+## Part 6. Small fixes (D228)
+Commit: 01e5b6f on `feature/prism-visual-small-fixes` (only this record was added after it).
+
+```
+PRISM verify summary: commit 01e5b6f, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+========================================================================
+PASS          python tests                       3285 passed, 249 skipped, 10 warning [278s]
+NOT OBSERVED  skipped python tests               249 skipped: 234 x Spark engine not available: PySpark is not installed; 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          AI evals (stand-in AI)             14 golden cases, score 1.00 [2s]
+PASS          web build (type check + bundle)     [12s]
+PASS          web tests                          714 passed [27s]
+PASS          line endings
+NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
+NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
+PASS          scrub: home-folder paths
+PASS          scrub: files that must not travel
+PASS          scrub: notebooks with outputs
+PASS          scrub: licence and copyright
+------------------------------------------------------------------------
+RESULT: PASS (3 not observed)
+```
+
+| # | Status | Evidence |
+|---|---|---|
+| A11 | PASS | `tests/test_visual_small_fixes.py`. Also in the app, in Chromium, on the local engine: the note read "32 of 40 rows find no match in stl". With a filter on txn it read 24 of 30. With a filter on card, which takes out every row without a match, no note showed |
+| A12 | PASS | `tests/test_visual_small_fixes.py` and `web/src/pages/visualSmallFixes.test.tsx`. Also in the app: the short name of an input of a model written in SQL was changed. The SQL read the new name, a comment in the SQL was not touched, and the page said "The SQL of the model now reads pay where it read txn." A model in steps was seen in the tests only |
+| A13 | PASS | `visualSmallFixes.test.tsx`. Also in the app: the Steps tab of a new model with inputs said "No step yet. Choose the kind of the first step, and add it.", and no step of SQL showed |
+
+Also seen in the app on this commit: the first short names of the inputs were `onetimetransaction`, `paninfo` and `asd`.
+The line that is being pulled in the flow picture is straight and shows over the boxes (D226, `sqlFlow.test.tsx`).
+The whole model of the trial was built on the Visual tab only: two joins from the flow picture, a filter, two ticked
+columns, a count, two sums and a formula from the large box. Verify gave 9 rows, 3 of 3 tests passed, and the note
+read "3 of 30 rows find no match in stl".
+
 ## Not observed, and who checks it
 - The Spark tests, and a grouped mapping run on Spark -> data engineer, on a machine with PySpark. Only the compiled Spark
   SQL was checked here.
