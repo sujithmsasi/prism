@@ -1,0 +1,26 @@
+spec_version: 1
+domain: finance_accounting
+object: shop_event
+description: "Events with a local time and its time zone (synthetic)."
+owner: "domain owner"
+source:
+  system: shop
+  connector: file_csv
+  location: landing/finance_accounting/shop/shop_event/
+  file_pattern: "shop_event_*.csv"
+freshness_tier: end_of_day
+load_mode: incremental_file
+columns:
+- {name: event_id, source: "Event Id", type: int, required: true}
+- {name: event_time, source: "Event Time", type: timestamp, time_zone_from: time_zone}
+- {name: time_zone, source: TimeZone, type: string}
+key: [event_id]
+datalake:
+  history: scd2
+base:
+  enabled: false
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

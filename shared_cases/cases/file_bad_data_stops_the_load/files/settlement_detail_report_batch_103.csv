@@ -1,0 +1,13 @@
+Company Account,Merchant Account,Psp Reference,Merchant Reference,Payment Method,Creation Date,TimeZone,Type,Modification Reference,Gross Currency,Gross Debit (GC),Gross Credit (GC),Exchange Rate,Net Currency,Net Debit (NC),Net Credit (NC),Commission (NC),Markup (NC),Scheme Fees (NC),Interchange (NC),Payment Method Variant,Modification Merchant Reference,Batch Number
+DemoCompanyCOM,DemoStoreEU,YTAY5S47ZWU57PRF,ORDER-103-0000,amex,2026-11-20 08:05:00,CET,Settled,,EUR,,35.86,1.00000000,EUR,,35.53,0.11,0.07,0.04,0.11,amex,,103
+DemoCompanyCOM,DemoStoreEU,57C3CWSHMEQNLAVS,ORDER-103-0001,amex,2026-11-20 08:12:00,CET,Settled,,EURO,,113.01,1.00000000,EUR,,112.22,0.11,0.23,0.11,0.34,amex,,103
+DemoCompanyCOM,DemoStoreEU,,,,2026-11-20 08:19:00,CET,Fee,FEE1030002,,,,,EUR,4.65,,,,,,,,
+DemoCompanyCOM,DemoStoreEU,DFZ7V99TXNEQ2287,ORDER-103-0003,amex,2026-11-20 08:24:00,CET,Settled,,USD,,278.95,0.92150000,EUR,,255.40,0.11,0.51,0.26,0.77,amex,,103
+DemoCompanyCOM,DemoStoreEU,68PZPN6Y4ZV543M9,ORDER-103-0004,visa,2026-11-20 08:33:00,CET,Settled,,EUR,,344.51,1.00000000,EUR,,342.34,0.11,0.69,0.34,1.03,visacredit,,103
+DemoCompanyCOM,DemoStoreEU,,,,2026-11-20 08:39:00,CET,Fee,FEE1030005,,,,,EUR,2.26,,,,,,,,103
+DemoCompanyCOM,DemoStoreEU,B64US6K8M7AKUWBY,ORDER-103-0006,ideal,2026-11-20 08:48:00,CET,Settled,,USD,,171.18,0.92150000,EUR,,156.68,0.11,0.32,0.16,0.47,ideal,,103
+DemoCompanyCOM,DemoStoreEU,6QRA5PEVJVSY4GAK,ORDER-103-0007,mc,2026-11-20 08:54:00,CET,Settled,,EUR,,306.96,1.00000000,EUR,,305.01,0.11,0.61,0.31,0.92,mccredit,,103
+DemoCompanyCOM,DemoStoreEU,L7F584UH6YAEXLRN,ORDER-103-0008,mc,2026-11-20 08:58:00,CET,Settled,,EUR,,368.71,1.00000000,EUR,,366.38,0.11,0.74,0.37,1.11,mccredit,,103
+DemoCompanyCOM,DemoStoreEU,WLZS29ZTM4CKDQ9Q,ORDER-103-0009,visa,2026-11-20 09:09:00,CET,Settled,,EUR,,223.29,1.00000000,EUR,,221.84,0.11,0.45,0.22,0.67,visacredit,,103
+DemoCompanyCOM,DemoStoreEU,,,,2026-11-20 09:10:00,CET,Fee,FEE1030010,,,,,EUR,0.99,,,,,,,,103
+DemoCompanyCOM,DemoStoreEU,,,,2026-11-21 07:00:00,CET,MerchantPayout,PAYOUT000103,,,,,EUR,1787.50,,,,,,,,103

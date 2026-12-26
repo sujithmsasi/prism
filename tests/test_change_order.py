@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from data.synthetic import qlik_cdc
+from data.synthetic.change_stories import STORIES
 from prism.core import catalog, query
 from prism.core.ledger import Ledger
 from prism.core.pipeline import run_file
@@ -14,35 +15,6 @@ from prism.engine.spark_iceberg import spark_status
 
 D = "finance_accounting"
 T0 = datetime(2026, 11, 30, 6, 0, tzinfo=timezone.utc)
-
-# Each story is about one key. A step is a file: operation, sequence and value of its changes. "--" is no sequence, as in
-# a full load. The last word is the value that is current at the end, in both tables, or None.
-STORIES = {
-    "the first file again after a delete": ("I05a | D10a | I05a", None),
-    "a late update from before the delete": ("I05a | D10a | U07x", None),
-    "insert and delete in one file, then the insert again": ("I05a D10a | I05a", None),
-    "made again after the delete": ("I05a | D10a | I12b", "b"),
-    "made again, with a late update in the same file": ("I05a | D10a | U07x I12b", "b"),
-    "an older update": ("I05a | U20b | U10x", "b"),
-    "the last file again": ("I05a | U20b | U20b", "b"),
-    "an insert at the sequence of the delete": ("I05a | D10a | I10b", None),
-    "the sequence starts again after a new full load": ("I50a | U60b | I--c | U01d", "d"),
-    "a delete after a new full load": ("I50a | D60a | I--c | D01c", None),
-    "made again after a new full load": ("I50a | D60a | I--c | D01c | I02d", "d"),
-    "a full load and a change with a low sequence in one file": ("I50a | I--c U01d", "c"),
-    "a full load row after changes in one file": ("I05a U10b I--c", "c"),
-    # The record hash is made of the values, so an update and its delete have the same one
-    "an update and its delete in one file": ("I05a | U10b D11b", None),
-    "made, deleted and made again in one file": ("I10b D11b I12b", "b"),
-    "changed, deleted and made again in one file": ("I05a | U10b D11b I12b", "b"),
-    "a late change and a new one with the same values": ("I05b | U10c | U07a U12a", "a"),
-    "a corrected file with the same sequences": ("I05a | U10b | U10c", "b"),
-    "a delete at the sequence of the current version": ("I05a | U10b | D10b", "b"),
-    # Two limits that D205 names: the datalake keeps no row of these changes, so their sequence is not known later
-    "a delete that comes before the insert": ("D10a | I05a", "a"),
-    "a late change after one that changed no value": ("I05a | U20a | U10x", "x"),
-}
-
 
 def _batches(stories):
     """File by file, the changes of all stories together. The number of a story is its key."""
