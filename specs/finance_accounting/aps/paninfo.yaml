@@ -1,0 +1,38 @@
+spec_version: 1
+domain: finance_accounting
+object: paninfo
+description: "Card details per tokenised card number (no real card numbers) (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: aps
+  connector: jdbc
+  source_schema: aps
+  source_table: paninfo
+  extract: full
+  description: "Full extract every day; keys missing from the extract are closed in the datalake."
+group: aps
+tags:
+- full_load
+freshness_tier: end_of_day
+load_mode: full_file
+columns:
+- {name: pan_id, source: pan_id, type: bigint, required: true}
+- {name: pan_token, source: pan_token, type: string, required: true, description: "Token that stands for the card number"}
+- {name: card_scheme, source: card_scheme, type: string, required: true}
+- {name: issuer_country, source: issuer_country, type: string, required: true}
+- {name: expiry_month, source: expiry_month, type: int, required: true}
+- {name: expiry_year, source: expiry_year, type: int, required: true}
+- {name: is_active, source: is_active, type: boolean, required: true}
+- {name: created_at, source: created_at, type: timestamp, description: "Row creation time in the source system"}
+- {name: updated_at, source: updated_at, type: timestamp, required: true, description: "Last change time in the source system; incremental watermark"}
+key: [pan_id]
+datalake:
+  history: scd2
+  effective_date: business_date
+base:
+  enabled: true
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

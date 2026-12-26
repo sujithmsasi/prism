@@ -8,6 +8,7 @@ settings.local.yaml
 # Data produced locally
 landing/
 warehouse/
+logs/
 data/synthetic/out/
 *.db
 spark-warehouse/
@@ -32,3 +33,4 @@ web/dist/
 Thumbs.db
 .idea/
 .vscode/
+web/*.tsbuildinfo

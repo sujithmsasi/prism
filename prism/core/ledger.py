@@ -24,10 +24,58 @@ class Ledger:
     def loaded_before(self, table: str, file_hash: str) -> dict[str, Any] | None:
         return self._loaded().get(f"{table}:{file_hash}")
 
+    def loaded_by_hash(self, file_hash: str) -> list[dict[str, Any]]:
+        """Every table (any engine) that loaded a file with this content, oldest first: {table, engine_scope, ...}."""
+        out = []
+        for k, v in self._loaded().items():
+            table, _, h = k.rpartition(":")
+            if h == file_hash:
+                scope, _, name = table.rpartition("/")
+                out.append({**v, "table": name, "engine_scope": scope})
+        return sorted(out, key=lambda r: str(r.get("time") or ""))
+
     def mark_loaded(self, table: str, file_hash: str, info: dict[str, Any]) -> None:
         data = self._loaded()
         data[f"{table}:{file_hash}"] = info
         self.loaded_path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+
+    def rename_object(self, old_object: str, new_object: str, old_table: str, new_table: str) -> None:
+        """Move an object's loaded files, runs and schema events to its new name (D45)."""
+        loaded = {(f"{new_table}:{k.split(':', 1)[1]}" if k.split(":", 1)[0] == old_table else k): v
+                  for k, v in self._loaded().items()}
+        self.loaded_path.write_text(json.dumps(loaded, indent=2, default=str), encoding="utf-8")
+        for name in ("runs.jsonl", "schema_events.jsonl"):
+            records = self._read(name)
+            for r in records:
+                if r.get("object") == old_object:
+                    r["object"] = new_object
+                    if r.get("table") == old_table:
+                        r["table"] = new_table
+            (self.dir / name).write_text("".join(json.dumps(r, default=str) + "\n" for r in records),
+                                         encoding="utf-8")
+
+    def rename_table(self, old_table: str, new_table: str) -> None:
+        """The runs of a child table, whose object is renamed with it (D178)."""
+        runs = self._read("runs.jsonl")
+        for r in runs:
+            if r.get("table") == old_table:
+                r["table"] = new_table
+        (self.dir / "runs.jsonl").write_text("".join(json.dumps(r, default=str) + "\n" for r in runs),
+                                             encoding="utf-8")
+
+    def forget_object(self, obj: str, table: str) -> None:
+        """An object was deleted (D72): forget its loaded files (every engine's scope), runs and schema events."""
+        loaded = {k: v for k, v in self._loaded().items() if k.split(":", 1)[0].rsplit("/", 1)[-1] != table}
+        self.loaded_path.write_text(json.dumps(loaded, indent=2, default=str), encoding="utf-8")
+        for name in ("runs.jsonl", "schema_events.jsonl"):
+            records = [r for r in self._read(name) if r.get("object") != obj]
+            (self.dir / name).write_text("".join(json.dumps(r, default=str) + "\n" for r in records),
+                                         encoding="utf-8")
+
+    def forget_spark_files(self, table: str) -> None:
+        """The Spark engine's loaded-file records of a table whose Spark tables were dropped (D75)."""
+        loaded = {k: v for k, v in self._loaded().items() if k.split(":", 1)[0] != f"spark/{table}"}
+        self.loaded_path.write_text(json.dumps(loaded, indent=2, default=str), encoding="utf-8")
 
     def _append(self, name: str, record: dict[str, Any]) -> None:
         with (self.dir / name).open("a", encoding="utf-8") as fh:
@@ -35,6 +83,25 @@ class Ledger:
 
     def record_run(self, record: dict[str, Any]) -> None:
         self._append("runs.jsonl", record)
+
+    def update_run(self, record: dict[str, Any]) -> None:
+        """Write the record of a run again: its batch waited in staging and is loaded now (D212)."""
+        before = self.runs()
+        if not any(r.get("batch_id") == record["batch_id"] for r in before):
+            return self.record_run(record)
+        runs = [record if r.get("batch_id") == record["batch_id"] else r for r in before]
+        (self.dir / "runs.jsonl").write_text("".join(json.dumps(r, default=str) + "\n" for r in runs), encoding="utf-8")
+
+    def add_run_rows(self, batch_id: str, **rows: int) -> None:
+        """Add counts found after a run was recorded, such as records closed once every part had loaded."""
+        runs = self.runs()
+        for r in runs:
+            if r.get("batch_id") == batch_id:
+                counts = r.setdefault("rows", {})
+                for k, v in rows.items():
+                    counts[k] = counts.get(k, 0) + v
+        path = self.dir / "runs.jsonl"
+        path.write_text("".join(json.dumps(r, default=str) + "\n" for r in runs), encoding="utf-8")
 
     def record_schema_event(self, record: dict[str, Any]) -> None:
         self._append("schema_events.jsonl", record)

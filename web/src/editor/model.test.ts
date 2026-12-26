@@ -1,14 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { ObjectSpec } from "../api";
 import {
+  addBusinessTest,
   addColumn,
   blankToNull,
   describeLoc,
   errorsAt,
+  keyUniqueNote,
   moveKey,
+  pullsRecords,
+  removeBusinessTest,
   removeColumn,
+  setBase,
   toggleGenerated,
   toggleKey,
+  unusedTimeZones,
+  updateBusinessTest,
   updateColumn,
 } from "./model";
 
@@ -47,6 +54,12 @@ describe("spec editor model", () => {
     expect(spec.columns[1].name).toBe("b"); // unchanged input
   });
 
+  it("keeps history in a 1:1 base table that starts now, and changes no table that is live", () => {
+    expect(setBase(spec, true, null).base).toMatchObject({ enabled: true, history: "scd2" });
+    expect(setBase(spec, true, { ...spec, base: { ...spec.base, enabled: true } }).base).toMatchObject({ enabled: true, history: "scd1" });
+    expect(setBase(spec, false, null).base).toMatchObject({ enabled: false, history: "scd1" });
+  });
+
   it("toggles and reorders the key", () => {
     expect(toggleKey(spec, "c").key).toEqual(["a", "b", "c"]);
     expect(toggleKey(spec, "a").key).toEqual(["b"]);
@@ -77,5 +90,77 @@ describe("spec editor model", () => {
     expect(describeLoc(["columns", "1", "name"])).toBe("columns › #2 › name");
     expect(describeLoc([])).toBe("Spec");
     expect(blankToNull("  ")).toBeNull();
+  });
+});
+
+
+describe("business tests", () => {
+  it("adds as many tests as needed, with free names, and removes any of them", () => {
+    let s = spec;
+    for (let i = 0; i < 5; i++) s = addBusinessTest(s);
+    expect(s.tests.business.map((b) => b.name)).toEqual(["rule_1", "rule_2", "rule_3", "rule_4", "rule_5"]);
+    s = removeBusinessTest(s, 1);
+    expect(s.tests.business.map((b) => b.name)).toEqual(["rule_1", "rule_3", "rule_4", "rule_5"]);
+    s = addBusinessTest(s);
+    expect(new Set(s.tests.business.map((b) => b.name)).size).toBe(5);
+    s = updateBusinessTest(s, 0, { name: "net_is_gross_minus_fees", rule: "net = gross - fees" });
+    expect(s.tests.business[0]).toMatchObject({ name: "net_is_gross_minus_fees", rule: "net = gross - fees", status: "active" });
+    expect(spec.tests.business).toHaveLength(0);
+  });
+});
+
+describe("key_unique on change files (D109)", () => {
+  const cdc = {
+    ...spec,
+    source: { ...spec.source, connector: "cdc", op_column: "op", sequence_column: "header__change_seq" },
+  } as ObjectSpec;
+
+  it("explains the CDC form of key_unique", () => {
+    expect(keyUniqueNote(cdc)).toContain("key plus header__change_seq");
+    expect(keyUniqueNote(cdc)).toContain("one current row per key");
+  });
+
+  it("says nothing for other sources or when the test is off", () => {
+    expect(keyUniqueNote(spec)).toBeNull();
+    expect(keyUniqueNote({ ...cdc, tests: { generated: ["row_counts"], business: [] } })).toBeNull();
+  });
+});
+
+describe("pullsRecords (D120)", () => {
+  it("is true for the Bulk API (the default) and the REST API only", () => {
+    expect(pullsRecords(undefined)).toBe(true);
+    expect(pullsRecords("bulk_api")).toBe(true);
+    expect(pullsRecords("rest_api")).toBe(true);
+    expect(pullsRecords("appflow")).toBe(false);
+    expect(pullsRecords("pubsub_api")).toBe(false);
+  });
+});
+
+describe("time zones (D220)", () => {
+  const zoned: ObjectSpec = {
+    ...spec,
+    columns: [col("a"), { ...col("booked_at"), type: "timestamp", time_zone_from: "zone" }, col("zone"), col("other_time_zone")],
+    key: ["a"],
+  };
+
+  it("follows a renamed time zone column, and forgets a removed one", () => {
+    expect(updateColumn(zoned, 2, { name: "zone_code" }).columns[1].time_zone_from).toBe("zone_code");
+    const cleared = updateColumn(zoned, 2, { name: "" }); // the name box is emptied, then typed in again
+    expect(updateColumn(cleared, 2, { name: "z" }).columns[1].time_zone_from).toBe("z");
+    expect(removeColumn(zoned, 2).columns[1].time_zone_from).toBeNull();
+  });
+
+  it("forgets the time zone when the column is no longer a time", () => {
+    expect(updateColumn(zoned, 1, { type: "string" }).columns[1].time_zone_from).toBeNull();
+  });
+
+  it("names a time zone column that no time uses", () => {
+    expect(unusedTimeZones(zoned)).toEqual([]); // every time has its time zone
+    const open = updateColumn(zoned, 1, { time_zone_from: null });
+    expect(unusedTimeZones(open)).toEqual(["other_time_zone"]);
+    expect(unusedTimeZones({ ...open, columns: [col("a"), col("time_zone")] })).toEqual([]); // no time in the file
+    const inUtc = { ...open, columns: [{ ...col("created_at_utc"), type: "timestamp" }, col("time_zone")] };
+    expect(unusedTimeZones(inUtc)).toEqual([]); // the name says that the time is in UTC
+    expect(unusedTimeZones({ ...open, source: { ...open.source, connector: "rest_api" } })).toEqual([]);
   });
 });

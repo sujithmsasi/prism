@@ -1,0 +1,26 @@
+id: draft-demo-payouts
+feature: object_draft
+title: Draft the spec for the demo payouts file
+input:
+  sample_file: data/demo/payouts_v1.csv
+  system: adyen
+  object: adyen_payouts
+# Known good answer, written by hand. `names` lists every name a reviewer would accept.
+expect:
+  key: [payout_reference]
+  columns:
+    - {source: Merchant Account, names: [merchant_account], type: string, required: true}
+    - {source: Payout Reference, names: [payout_reference], type: string, required: true}
+    - {source: Payout Date, names: [payout_date, payout_ts, payout_timestamp, payout_datetime], type: timestamp, required: true}
+    - {source: Batch Number, names: [batch_number], type: int, required: true}
+    - {source: Currency, names: [currency_code, currency], type: string, required: true, pattern: "^[A-Z]{3}$"}
+    - {source: Gross Amount, names: [gross_amount], type: "decimal(18,2)", required: true}
+    - {source: Fees, names: [fee_amount, fees, fees_amount, fee], type: "decimal(18,2)", required: true}
+    - {source: Net Amount, names: [net_amount], type: "decimal(18,2)", required: true}
+    - {source: Status, names: [payout_status, status], type: string, required: true}
+    - {source: Bank Account, names: [bank_account, bank_account_masked, masked_bank_account], type: string, classification: confidential}
+  business_rule: [net_amount, gross_amount]
+  stub_rules:
+    - {name: net_is_gross_less_fees, rule: "net_amount = gross_amount - fee_amount", description: "Net is gross less fees.", status: to_confirm}
+# First live run (claude-opus-5-5, 2026-12-21): 0.85. Floor: that score less 0.1, rounded down to 0.05, at most 0.9.
+min_score: 0.75

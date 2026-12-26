@@ -1,9 +1,11 @@
-// Ctrl+K (Cmd+K on macOS): find domains, source systems, objects and columns, or run an action (D42).
+// Ctrl+K (Cmd+K on macOS): find domains, source systems, objects and columns, or run an action (D42). With nothing
+// typed it lists the objects recently opened in this browser, which left the side menu (D157).
 // Hand-built on plain elements so it needs no new dependency.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Columns3, FolderTree, Search, Settings, Table2, Upload } from "lucide-react";
+import { Clock, Columns3, Compass, FolderTree, Search, Settings, Table2, Upload } from "lucide-react";
 import type { SearchHit } from "@/api";
 import { ConnectorIcon } from "@/components/health";
+import { useRecent } from "@/lib/recent";
 import { cn } from "@/lib/utils";
 import { useSearch } from "@/queries";
 import { href } from "@/router";
@@ -64,6 +66,7 @@ export function CommandPalette({ open, onClose, domain }: { open: boolean; onClo
   const input = useRef<HTMLInputElement>(null);
   const query = useDebounced(q);
   const results = useSearch(query);
+  const recent = useRecent(domain);
 
   useEffect(() => {
     if (open) {
@@ -80,6 +83,7 @@ export function CommandPalette({ open, onClose, domain }: { open: boolean; onClo
       out.push({ id: "a:domain", group: "Actions", label: `Go to ${domain}`, icon: <FolderTree />, to: href.domain(domain) });
     }
     out.push({ id: "a:settings", group: "Actions", label: "Settings: LLM connection", icon: <Settings />, to: href.settings("llm") });
+    out.push({ id: "a:tour", group: "Actions", label: "Take a tour of PRISM", icon: <Compass />, to: href.tour() });
     return out;
   }, [domain]);
 
@@ -87,8 +91,18 @@ export function CommandPalette({ open, onClose, domain }: { open: boolean; onClo
     const needle = q.trim().toLowerCase();
     const hits = needle ? (results.data ?? []).map(hitToItem) : [];
     const acts = needle ? actions.filter((a) => a.label.toLowerCase().includes(needle)) : actions;
-    return [...hits, ...acts];
-  }, [q, results.data, actions]);
+    const opened: PaletteItem[] = needle
+      ? []
+      : recent.map((r) => ({
+          id: `r:${r.domain}:${r.object}`,
+          group: "Recently opened",
+          label: r.object,
+          detail: r.system ?? null,
+          icon: <Clock />,
+          to: href.object(r.domain, r.object),
+        }));
+    return [...opened, ...hits, ...acts];
+  }, [q, results.data, actions, recent]);
 
   useEffect(() => setActive(0), [items.length]);
 

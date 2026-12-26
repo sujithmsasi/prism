@@ -4,18 +4,34 @@ owner: "domain owner"
 description: "Finance and accounting data: settlements, payouts and fees."
 source_systems:
 - name: adyen
-  connector: file_csv
-  landing_location: landing/finance_accounting/adyen/
+  methods:
+  - connector: file_csv
+    landing_location: landing/finance_accounting/adyen/
   description: "Payment service provider reports delivered as CSV files."
-- name: jdbc_extract_system
-  connector: jdbc
-  connection_ref: PRISM_JDBC_EXTRACT_URL
-  description: "Synthetic example: a finance database read table by table over JDBC (general ledger, payables, receivables, reference data)."
-- name: eft_files
-  connector: file_csv
-  landing_location: landing/finance_accounting/eft_files/
-  description: "Synthetic example: electronic funds transfer files from the bank, each delivered as a full snapshot."
-- name: cdc_feed
-  connector: cdc
-  landing_location: landing/finance_accounting/cdc_feed/
-  description: "Synthetic example: change records (insert, update, delete) for ledger balances from a CDC tool."
+- name: aps
+  methods:
+  - connector: jdbc
+    connection_ref: PRISM_APS_URL
+  description: "Synthetic example: the payments database (APS). Every table is a full extract over JDBC once a day."
+- name: bank_gateway
+  methods:
+  - connector: file_csv
+    landing_location: landing/finance_accounting/bank_gateway/
+  description: "Synthetic example: the bank payment gateway, which delivers electronic funds transfer files, each a full snapshot."
+- name: customer_mdm
+  methods:
+  - connector: file_json
+    landing_location: landing/finance_accounting/customer_mdm/
+  description: "Synthetic example: the customer master data (MDM) platform. It delivers large JSON files, one nested record per customer."
+- name: fin
+  methods:
+  - connector: cdc
+    cdc_tool: qlik
+    landing_location: landing/finance_accounting/fin/
+  description: "Synthetic example: the finance platform (FIN). Qlik Replicate writes change files (inserts, updates, deletes) with its header__ columns."
+- name: treasury
+  methods:
+  - connector: cdc
+    cdc_tool: aws_dms
+    landing_location: landing/finance_accounting/treasury/
+  description: "Synthetic example: the treasury platform. An AWS DMS task writes a full load and then change files (inserts, updates, deletes) with the Op column."

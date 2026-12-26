@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkTone, diffLines, formatCell, formatTime, humanize, runStatus } from "./format";
+import { checkTone, diffLines, formatCell, formatTime, humanize, plainError, runStatus } from "./format";
 import { parseRoute, href } from "./router";
 
 describe("format", () => {
@@ -43,5 +43,34 @@ describe("router", () => {
     expect(parseRoute("#/objects/d/o")).toMatchObject({ tab: "spec" });
     expect(parseRoute(href.edit("d", "o", "b_1"))).toEqual({ page: "edit", domain: "d", object: "o", event: "b_1" });
     expect(parseRoute(href.edit("d", "o"))).toMatchObject({ event: null });
+  });
+
+  it("says errors in plain words (D142)", () => {
+    expect(plainError(new Error("409: batch_101.csv was loaded before."))).toBe("batch_101.csv was loaded before.");
+    expect(plainError(new TypeError("Failed to fetch"))).toMatch(/cannot reach its server/);
+    expect(plainError(new Error("500: Internal Server Error"))).toMatch(/details are on the App logs page/);
+    expect(plainError(new Error("404: Not Found"))).toMatch(/renamed or deleted/);
+    expect(plainError(new Error("500: Object of type datetime is not JSON serializable"))).not.toMatch(/serializable/);
+    expect(plainError(new Error('422: [{"loc":["body","object_name"],"msg":"Field required"}]'))).toBe(
+      "Please check the form. object name is missing.",
+    );
+    expect(plainError(new Error('422: [{"path":"refresh","message":"an intraday table is refreshed more than once a day."}]'))).toBe(
+      "Please check the form. refresh: an intraday table is refreshed more than once a day.",
+    );
+    expect(plainError('422: [{"path":"spec","message":"Name an input"}]')).toBe("Please check the form. Name an input.");
+    expect(plainError("")).toBe("Something went wrong. Please try again.");
+  });
+});
+
+describe("diffLines on a spec with a thousand columns", () => {
+  it("finds changes far apart quickly", () => {
+    const before = Array.from({ length: 8000 }, (_, i) => (i % 2 ? "type: string" : `name: c${i}`));
+    const after = [...before];
+    after[10] = "name: first";
+    after[7990] = "name: last";
+    const began = performance.now();
+    const changed = diffLines(before.join("\n"), after.join("\n")).filter((d) => d.kind !== "same");
+    expect(changed.map((d) => `${d.kind} ${d.text}`)).toEqual(["del name: c10", "add name: first", "del name: c7990", "add name: last"]);
+    expect(performance.now() - began).toBeLessThan(1000);
   });
 });

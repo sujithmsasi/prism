@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -42,19 +44,63 @@ _CanonicalDumper.add_representer(dict, _represent_dict)
 _CanonicalDumper.add_representer(str, _represent_str)
 
 
+# The libyaml parser reads the same YAML several times faster than the pure Python one; pages read every spec of
+# a domain. PyYAML wheels ship it; without it the pure Python loader is used.
+_SafeLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def safe_load(text: str) -> Any:
+    return yaml.load(text, Loader=_SafeLoader)  # noqa: S506 - a safe loader
+
+
 def _load_yaml(text: str) -> dict[str, Any]:
-    data = yaml.safe_load(text)
+    data = safe_load(text)
     if not isinstance(data, dict):
         raise ValueError("spec YAML must be a mapping at the top level")
     return data
 
 
+# Parsed specs by file version (D125). Every page reads every live spec of a domain, and several pages load at once;
+# parsing and validating the same unchanged YAML again for each costs far more than one stat. A file is read again
+# when its modification time, size or inode changes. Callers get their own deep copy, so a change they make to the
+# model never reaches the next caller.
+_PARSED: dict[tuple[str, str], tuple[tuple[int, int, int], Any]] = {}
+_PARSED_MAX = 4096
+_parsed_lock = threading.Lock()
+
+
+def _file_version(path: Path) -> tuple[int, int, int]:
+    st = os.stat(path)
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+def _cached_spec(path: str | Path, model):
+    p = Path(path)
+    key = (model.__name__, os.path.abspath(p))
+    version = _file_version(p)
+    with _parsed_lock:
+        hit = _PARSED.get(key)
+    if hit is None or hit[0] != version:
+        parsed = model.model_validate(_load_yaml(p.read_text(encoding="utf-8")))
+        with _parsed_lock:
+            if len(_PARSED) >= _PARSED_MAX:
+                _PARSED.pop(next(iter(_PARSED)))
+            _PARSED[key] = (version, parsed)
+        hit = (version, parsed)
+    return hit[1].model_copy(deep=True)
+
+
+def clear_spec_cache() -> None:
+    with _parsed_lock:
+        _PARSED.clear()
+
+
 def load_object_spec(path: str | Path) -> ObjectSpec:
-    return ObjectSpec.model_validate(_load_yaml(Path(path).read_text(encoding="utf-8")))
+    return _cached_spec(path, ObjectSpec)
 
 
 def load_domain_spec(path: str | Path) -> DomainSpec:
-    return DomainSpec.model_validate(_load_yaml(Path(path).read_text(encoding="utf-8")))
+    return _cached_spec(path, DomainSpec)
 
 
 def parse_object_spec(text: str) -> ObjectSpec:
@@ -69,15 +115,21 @@ def _clean(data: Any) -> Any:
     return data
 
 
+LEFT_OUT = [("required", False), ("staging_only", False)]  # a column flag that is off is not written
+
+
 def dump_object_spec(spec: ObjectSpec) -> str:
     """Canonical YAML: model field order, None values left out, each column on one line."""
     data = _clean(spec.model_dump(mode="json"))
-    columns = []
-    for c in data["columns"]:
-        if c.get("required") is False:
-            c.pop("required")
-        columns.append(_FlowDict(c))
-    data["columns"] = columns
+    for table in (data, *data.get("child_tables", [])):
+        table["columns"] = [_FlowDict({k: v for k, v in c.items() if (k, v) not in LEFT_OUT})
+                            for c in table["columns"]]
+    if not data.get("datalake", {}).get("change_list", True):  # off is not written, as before D187
+        del data["datalake"]["change_list"]
+    if data.get("datalake", {}).get("table_format") == 2:  # the default, as before D198
+        del data["datalake"]["table_format"]
+    for child in data.get("child_tables", []):
+        child["key"] = _flow_list(child["key"])
     if "key" in data:
         data["key"] = _flow_list(data["key"])
     tests = data.get("tests", {})

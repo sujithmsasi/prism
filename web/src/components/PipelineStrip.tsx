@@ -2,15 +2,30 @@ import { ArrowRight, Database, FileText, Layers, Table2 } from "lucide-react";
 import type { RunBrief } from "@/api";
 import { cn } from "@/lib/utils";
 
-// Landing file -> staging -> datalake -> base for the latest run that read a file.
-export function PipelineStrip({ run }: { run: RunBrief | null }) {
+// Landing file -> staging -> datalake (-> base, when the object keeps a 1:1 base table) for the latest run.
+export function PipelineStrip({ run, withBase = true }: { run: RunBrief | null; withBase?: boolean }) {
   const rows = run?.rows ?? {};
-  const stopped = run && !["succeeded", "skipped_already_loaded"].includes(run.status);
+  const stopped = run && !["succeeded", "skipped_already_loaded", "waiting_in_staging"].includes(run.status);
   const steps = [
-    { name: "Landing file", icon: FileText, value: rows.file },
-    { name: "Staging", icon: Layers, value: rows.staging },
-    { name: "Datalake", icon: Database, value: rows.datalake },
     {
+      name: "Landing file",
+      icon: FileText,
+      value: rows.file,
+      // A JSON file is split first: only new and changed records go on (D178)
+      detail: rows.unchanged_records ? `${rows.unchanged_records.toLocaleString()} unchanged, not loaded again` : undefined,
+    },
+    { name: "Staging", icon: Layers, value: rows.staging },
+    {
+      name: "Datalake",
+      icon: Database,
+      value: rows.datalake,
+      // SCD2 datalake (the standard): versions written for this batch, and rows equal to the current version
+      detail:
+        rows.datalake_inserted != null
+          ? `+${rows.datalake_inserted} new · ${rows.datalake_updated} changed · ${rows.datalake_skipped} unchanged${rows.datalake_deleted ? ` · ${rows.datalake_deleted} removed` : ""}`
+          : undefined,
+    },
+    ...(withBase ? [{
       name: "Base",
       icon: Table2,
       value: rows.base_total,
@@ -18,11 +33,11 @@ export function PipelineStrip({ run }: { run: RunBrief | null }) {
         rows.base_inserted != null
           ? `+${rows.base_inserted} new · ${rows.base_updated} updated · ${rows.base_skipped} skipped`
           : undefined,
-    },
+    }] : []),
   ];
   const reached = steps.filter((s) => s.value != null).length;
   return (
-    <ol className="grid grid-cols-2 gap-3 md:grid-cols-4" aria-label="Latest run by layer">
+    <ol data-tour="pipeline" className={cn("grid grid-cols-2 gap-3", withBase ? "md:grid-cols-4" : "md:grid-cols-3")} aria-label="Latest run by layer">
       {steps.map((s, i) => {
         const state = s.value != null ? "done" : stopped && i === reached ? "stopped" : "idle";
         const Icon = s.icon;
@@ -48,9 +63,9 @@ export function PipelineStrip({ run }: { run: RunBrief | null }) {
               </span>
             </div>
             <div className={cn("mt-1 text-xl font-semibold tabular-nums", state === "stopped" && "text-base text-danger")}>
-              {s.value != null ? `${s.value.toLocaleString()} rows` : state === "stopped" ? "Stopped before" : "—"}
+              {s.value != null ? `${s.value.toLocaleString()} ${s.value === 1 ? "row" : "rows"}` : state === "stopped" ? "Stopped before" : "—"}
             </div>
-            <div className="mt-0.5 h-4 text-xs text-muted-foreground">{s.detail}</div>
+            <div className="mt-0.5 min-h-4 text-xs text-muted-foreground">{s.detail}</div>
             {i < steps.length - 1 && (
               <ArrowRight className="absolute -right-3 top-1/2 z-10 hidden size-4 -translate-y-1/2 rounded-full bg-background text-muted-foreground md:block" />
             )}

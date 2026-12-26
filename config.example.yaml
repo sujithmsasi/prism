@@ -3,24 +3,138 @@ paths:
   landing: ./landing
   warehouse: ./warehouse                 # s3://<bucket>/<prefix> in a cloud environment
 metadata_db_url: postgresql+psycopg://prism:prism@localhost:5432/prism   # or sqlite:///prism.db
-landing_columns:                         # rename here to match another organisation's standard
+landing_columns:                         # rename here, or on Settings > Standards, which wins over this file (D182)
   batch_id: batch_id
   load_timestamp: load_timestamp
   record_hash: record_hash
   op_type: op_type
   schema_version: schema_version
   source_file: source_file
+  etl_business_date: etl_business_date   # the business date of the run (run control), a date
+scd2:                                    # SCD2 columns in the datalake (standard) and in base when history is scd2
+  columns:
+    effective_from: record_effective_date
+    effective_to: record_expiration_date
+    is_current: latest_row_indicator
+  flags: {current: "Y", expired: "N"}    # values of latest_row_indicator
+  open_end: "9999-12-31T00:00:00+00:00"  # record_expiration_date of a current version; null leaves it empty
+engine: local                            # default engine for runs: local (PyIceberg, no Java) | spark (D64)
+spark:                                   # the Spark engine (pip install -e ".[spark]", Java 17; docs/spark-local-setup.md)
+  master: "local[*]"                     # local Spark in this process; Glue or EMR set their own
+  # packages: org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.11.0  # default: derived from the installed PySpark (D88)
+  jars_env: PRISM_SPARK_JARS             # env var with a downloaded runtime jar path; wins over packages (offline)
+  # warehouse: <paths.warehouse>/spark  # where Spark writes its Iceberg tables (a Hadoop catalog); the default shown
+  catalog: {}                            # extra Iceberg catalog options, e.g. type: glue + warehouse: s3://<bucket>/<prefix>
+  conf: {spark.driver.memory: 2g}        # any other Spark settings
+jdbc:                                    # database extracts (D69): large tables stream in chunks, never all in memory
+  chunk_rows: 100000                     # rows per landing file part; a bigger table loads as several parts in one run
+  profile_rows: 1000                     # rows read to profile a table at import (the database limits the query)
+json_files:                              # JSON files (D178): a file of any size is split into parts that load one by one
+  part_records: 20000                    # records per part at most
+  part_mb: 128                           # MB of JSON text per part at most, whichever comes first
+  # workers: 4                           # first load only: parts prepared at the same time, each needs up to 1 GB of memory (default: cores, at most 4)
+salesforce:                              # Salesforce connections (D110): the sign-in itself is kept encrypted by PRISM (D111), never here
+  api_version: "68.0"                    # REST API version for listing and describing objects, and in every job config
+  oauth:                                 # Sign in with Salesforce (D111): the org's one external client app for PRISM
+    client_id: ""                        # its consumer key (not a secret); blank: enter it on the form under Advanced
+    # client_secret_env: PRISM_SALESFORCE_CONSUMER_SECRET  # env var with its consumer secret, only if the app requires it
+    # redirect_uri: https://prism.example.com/api/salesforce/oauth/callback  # blank: http://localhost:<port>/... (D119)
+  # part_rows: 50000                     # Run now pulls (D120): records per landing file part and per Bulk results page
+  # bulk_poll_seconds: 2                 # first wait between Bulk API job status checks; doubles up to 30
+  # bulk_timeout_seconds: 900            # a Bulk API query job still running after this is aborted
+  # pubsub_endpoint: api.pubsub.salesforce.com:7443  # Pub/Sub listen window (D121); needs the salesforce-pubsub extra
+freshness:                               # the standard of each latency (D183); a spec can set its own. Minutes, hours, days, weeks or months
+  near_real_time: {every: 5 minutes, allowed_delay: 5 minutes, slowest: 15 minutes}   # slowest: a longer refresh is flagged
+  intraday: {every: 30 minutes, allowed_delay: 15 minutes, slowest: 1 hour}
+  end_of_day: {every: 1 day, allowed_delay: 4 hours}   # weekly and monthly tables are end of day too, with their own refresh
+day_check:                               # the end of day check (D204)
+  skip_sources: []                       # source systems it never asks, for example a database that is busy at night
+models:                                  # models that build only the changed rows (D192)
+  changed_rows_limit: 0.1                # build all rows when a run touches more than this share of the table
 llm:                                     # the Settings page saves changes to settings.local.yaml (gitignored), which wins over this file
   provider: anthropic                    # anthropic | bedrock
   model_id: claude-opus-5-5              # bedrock: anthropic.claude-opus-5-5
   region: "<aws region, bedrock only; optional when the AWS profile has a region>"
   bedrock_api: mantle                    # bedrock only: mantle (Messages API endpoint) | invoke (bedrock-runtime)
   effort: low                            # low | medium | high; low keeps the wizard's AI draft quick
-  timeout_seconds: 120
+  timeout_seconds: 120                   # for one AI answer; a long one (a model build, the assistant) may take up to twice this
   aws_profile_env: PRISM_AWS_PROFILE     # env var holding the AWS (SSO) profile name, never the profile itself
   api_key_env: ANTHROPIC_API_KEY         # anthropic only
+  prompt_cache: true                     # mark the fixed part of each prompt for the provider's cache (D145)
+  light_model_id: "<small model id>"     # light steps use it (D151); default claude-haiku-5-5 (bedrock: anthropic.claude-haiku-5-5); none = main model only
+  light_steps: suggest_check,review      # steps that use the small model: intent, spec, plan, model_draft, examples, suggest_check, review, assistant, object_draft
+  # prices:                              # $ per million tokens for the AI use page; list prices are built in (D145)
+  #   anthropic.claude-opus-5-5: {input: 4.0, output: 20.0, cache_read: 0.20}
+  # output_limits:                       # most tokens the AI may write per call, by part of PRISM (D163); built-in values in prism/core/llm.py
+  #   review: 4000
+  # burndown:                            # Bedrock invoke endpoint: how many times each output token counts against the limit (D163)
+  #   anthropic.claude-opus-5-5: 10
+sensitive_data:                          # what the AI model may see of table values (D154). A stand-in scheme until the organisation's own replaces it
+  labels:                                # sensitivity labels, lowest first, and what the AI gets: keep | mask (shape only: AB-12 -> XX-99) | hide
+    public: keep
+    internal: keep
+    confidential: mask
+    restricted: hide
+  unlabelled: internal                   # a column with no label on its spec that no name part or value check flags
+  names:                                 # name parts that flag a column (also file headers: "Shopper Email" has email)
+    confidential: [email, phone, mobile, dob, birth, date_of_birth, address, postcode, zip_code, ip_address, first_name, last_name, full_name, surname, given_name, customer_name, holder_name, cardholder, creditor_name, debtor_name, shopper_name, contact_name, age, birthday, latitude, longitude, geolocation, geo_location, gps, credit_score, salary, income, net_worth, debt_ratio, account_balance, acct_balance, current_balance, available_balance, outstanding_balance, health_insurance, health_plan, policy_number, policy_no, policy_num, policy_nbr, cellphone, telephone, emergency_contact, member_name, insured_name, policyholder_name, beneficiary_name, employee_name, driver_name, patient_name, middle_name, postal_code, vin, vehicle_identification, vehicle_serial, license_plate, licence_plate, plate_number, veteran, pnr, loyalty_number, frequent_flyer, member_number, membership_number, known_traveler, known_traveller, trusted_traveler, trusted_traveller]
+    restricted: [pan, card_number, iban, bic, account_number, bank_account, debtor_account, creditor_account, sort_code, routing_number, ssn, passport, national_id, tax_id, cvv, cvc, password, secret, acct_no, acct_num, acct_nbr, acct_number, account_no, account_num, account_nbr, card_no, card_num, card_nbr, cc_no, cc_num, cc_number, passphrase, passcode, pin, security_code, access_code, social_security, social_insurance, sin_number, driver_license, drivers_license, driver_licence, drivers_licence, driving_license, driving_licence, dl_no, dl_number, state_id, identity_card, biometric, biometrics, fingerprint, voiceprint, diagnosis, medical, treatment_code, treatment_plan, prescription, gender_identity, dna, finger_print, customer_signature, member_signature, signature_image, tax_number, tin, npi, national_provider, health_information, health_condition, government_id]
+  values:                                # value checks over sample rows (half the filled values must match); none = off
+    email: confidential
+    phone: confidential
+    card_number: restricted              # 13 to 19 digits with a valid check digit
+    iban: restricted                     # with valid check digits
+glossary:                                # the business glossary and its Excel sheet (D195)
+  folder:                                # where terms and column rules are kept; blank = warehouse/_prism/glossary, which Reset removes. Point it to a private repository to keep them
+  source:                                # the platform that holds the tables, for the column Source
+  schema: "{layer}"                      # the schema name of a table; {domain} and {layer} are filled in
+  # headings: {level: "Criticality Level"}  # other texts for the 16 headings; ids in prism/core/glossary_sheet.py
+auth:                                    # demo sign-in only (D45); a real deployment puts the organisation's SSO in front
+  enabled: true                          # false skips the sign-in page
+  enforce_api: false                     # true makes the API refuse requests without a session
+  password_env: PRISM_DEMO_PASSWORD      # env var with the shared demo password; "prism" when unset
+  session_hours: 12
+  users:                                 # roles: admin | engineer | steward | viewer
+  - {username: admin, name: Platform admin, role: admin}
+  - {username: engineer, name: Data engineer, role: engineer}
+  - {username: steward, name: Data steward, role: steward}
+  - {username: viewer, name: Read-only viewer, role: viewer}
+people:                                  # who can be named on a request stage (D152)
+  source: prism                          # prism = the sign-in users above | mock = mock directory, roles locked (D169) | directory = company directory (not built yet); Settings > Access can change it
+logging:                                 # the app log (D89): file + console + the App logs page; secrets are masked
+  level: INFO                            # DEBUG | INFO | WARNING | ERROR; Settings > Logging and PRISM_LOG_LEVEL win
+  dir: ./logs                            # gitignored; PRISM_LOG_DIR wins. Kept outside the warehouse so Reset never meets it
+  max_mb: 10                             # rotate prism.log at this size
+  backups: 5                             # older files kept (prism.log.1 ... prism.log.5)
+  buffer: 5000                           # recent lines kept in memory for the live tail
 settings:
   ui_editable: true                      # false makes the Settings page read-only (managed set-ups)
-github:
+github:                                  # Publish to domain repo (D86); repositories are linked on each domain
   repo: "<owner>/<repo>"
-  token_env: PRISM_GITHUB_TOKEN
+  token_env: PRISM_GITHUB_TOKEN          # env var with the GitHub token; the Settings page writes it to .env
+  api_url: https://api.github.com        # GitHub Enterprise Server: https://<host>/api/v3
+# lumen:
+#   releases_from: "<owner>/<lumen repo>"  # where PRISM looks for new LUMEN releases (D186): a GitHub repository, s3://<bucket>/lumen or a folder; Settings > LUMEN releases wins
+# runtime:                               # engine routing for published jobs (D79, D86); first match wins
+#   routing:
+#     - {match: {connector: cdc}, adapter: lambda_glue_split}   # the default: Lambda staging, Glue datalake when heavy (D97)
+#     - {match: {connector: jdbc}, adapter: glue_spark}
+#     - {match: {connector: salesforce, api: appflow}, adapter: appflow}            # D112
+#     - {match: {connector: salesforce, api: bulk_api}, adapter: salesforce_bulk}   # D107; no template yet
+#     - {match: {connector: salesforce, api: rest_api}, adapter: salesforce_rest}   # D120; no template yet
+#   default: glue_spark                  # Salesforce AppFlow, Bulk API and REST API objects never fall to it (D114, D120)
+#   adapter_since: {lambda_glue_split: "0.3.0"}  # only to overrule what the releases say (D186); older jobs skip the rule (D97)
+#   staging_only_since: "0.4.0"            # first LUMEN release that can keep a column in staging only (D182)
+#   change_list_since: "0.9.0"             # first LUMEN release that writes a change list (D187)
+#   rebuild_changed_since: "0.10.0"        # first LUMEN release that builds only the changed rows of a model (D192)
+#   table_format_since: "0.11.0"           # first LUMEN release that writes Iceberg table format 3 (D198)
+#   day_check_since: "0.12.0"              # first LUMEN release that runs the end of day check in AWS (D210)
+#   live_since: "0.13.0"                   # first LUMEN release that reads rows waiting in staging for a live mart (D213)
+#   model_history_since: "0.14.0"          # first LUMEN release that keeps old versions in base and master tables (D214)
+#   split:                               # lambda_glue_split limits (D97); on_lambda_when defaults to size_classes.small
+#     datalake_on_lambda: {max_input_mb: 256, max_rows_in: 2000000, max_target_rows: 5000000}
+#     whole_run_on_glue_above_mb: 512    # a bigger file skips the Lambda: Glue loads both layers
+#     catch_up_minutes: 30               # file-arrival jobs only (D113): schedule for anything still waiting; 0 = none
+#   json_split:                          # large JSON files (D180); part sizes come from json_files above
+#     save_place_after_seconds: 1500     # then the Lambda saves its place, and Control-M runs the job again
+#     parts_at_the_same_time: 20         # first load only: parts prepared at the same time, one Lambda each

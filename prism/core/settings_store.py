@@ -1,4 +1,4 @@
-"""The Settings page's store for the LLM connection (D40).
+"""The Settings page's store for the LLM connection (D40) and the standard column names (D182).
 
 Reads each setting with its source (llm.resolve_llm_fields), writes the person's choices to the gitignored
 settings.local.yaml, and writes the Anthropic API key, write-only, to .env. Nothing here returns a secret:
@@ -16,10 +16,11 @@ from typing import Any
 
 import yaml
 
-from prism.core import aws_profiles, llm
+from prism.core import ai_log, aws_profiles, llm, standard_columns
 from prism.core.config import Settings
 
-EDITABLE = ("provider", "model_id", "region", "aws_profile", "effort", "timeout_seconds", "bedrock_api")
+EDITABLE = ("provider", "model_id", "region", "aws_profile", "effort", "timeout_seconds", "bedrock_api",
+            "light_model_id", "light_steps")
 REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
 PROFILE = re.compile(r"^[A-Za-z0-9_.@+=,-]{1,128}$")
 MODEL = re.compile(r"^[A-Za-z0-9._:/@-]{1,200}$")
@@ -87,8 +88,11 @@ def api_key_view(settings: Settings, env_var: str) -> dict[str, Any]:
     source = None
     if value:
         source = ".env" if in_file and in_file == value else f"env:{env_var}"
+    shadowed = in_file if source and source.startswith("env:") and in_file and in_file != value else None
     return {"env_var": env_var, "set": bool(value), "last4": value[-4:] if value and len(value) >= 8 else None,
-            "source": source}
+            "source": source,
+            # A key in .env that is not used, because a system environment variable of the same name wins
+            "file_last4": shadowed[-4:] if shadowed and len(shadowed) >= 8 else None}
 
 
 def llm_view(settings: Settings) -> dict[str, Any]:
@@ -99,7 +103,9 @@ def llm_view(settings: Settings) -> dict[str, Any]:
     current = llm.load_llm_settings(settings)
     effective = {"provider": current.provider, "model_id": current.model_id, "region": current.region,
                  "aws_profile": current.aws_profile, "effort": current.effort,
-                 "timeout_seconds": current.timeout_seconds, "bedrock_api": current.bedrock_api}
+                 "timeout_seconds": current.timeout_seconds, "bedrock_api": current.bedrock_api,
+                 "light_model_id": current.light_model_id or llm.NO_LIGHT_MODEL,
+                 "light_steps": ",".join(current.light_steps)}
     out_fields = {}
     for name, f in fields.items():
         out_fields[name] = {
@@ -109,7 +115,9 @@ def llm_view(settings: Settings) -> dict[str, Any]:
     return {
         "editable": ui_editable(settings),
         "fields": out_fields,
-        "defaults": {"model_id": llm.DEFAULT_MODELS, "effort": "low", "timeout_seconds": 120},
+        "defaults": {"model_id": llm.DEFAULT_MODELS, "effort": "low", "timeout_seconds": 120,
+                     "light_model_id": llm.DEFAULT_LIGHT_MODELS, "light_steps": ",".join(llm.DEFAULT_LIGHT_STEPS)},
+        "steps": [{"id": k, "label": v} for k, v in llm.STEPS.items()],
         "options": {"provider": sorted(llm.PROVIDERS), "effort": list(llm.EFFORTS),
                     "bedrock_api": list(llm.BEDROCK_APIS), "regions": COMMON_REGIONS},
         "api_key": api_key_view(settings, keys["api_key_env"]),
@@ -131,7 +139,14 @@ def _validate(name: str, value: Any) -> Any:
         if not 5 <= number <= 900:
             raise SettingsError("timeout_seconds must be between 5 and 900")
         return int(number) if number.is_integer() else number
+    if name == "light_steps":
+        steps = llm.parse_steps(value)
+        if not steps and str(value).strip().lower() != llm.NO_LIGHT_MODEL and value not in ([], ()):
+            raise SettingsError(f"light steps must be names from: {', '.join(llm.STEPS)}")
+        return ",".join(steps) or llm.NO_LIGHT_MODEL
     text = str(value).strip()
+    if name == "light_model_id" and text.lower() == llm.NO_LIGHT_MODEL:
+        return llm.NO_LIGHT_MODEL
     checks = {
         "provider": (lambda t: t in llm.PROVIDERS, f"provider must be one of {sorted(llm.PROVIDERS)}"),
         "effort": (lambda t: t in llm.EFFORTS, f"effort must be one of {list(llm.EFFORTS)}"),
@@ -139,6 +154,7 @@ def _validate(name: str, value: Any) -> Any:
         "region": (REGION.match, "region must look like eu-west-1"),
         "aws_profile": (PROFILE.match, "AWS profile names use letters, digits and _.@+=,- only"),
         "model_id": (MODEL.match, "model id must not contain spaces"),
+        "light_model_id": (MODEL.match, "model id must not contain spaces"),
     }
     ok, message = checks[name]
     if not ok(text):
@@ -188,29 +204,85 @@ def set_api_key(settings: Settings, key: str | None) -> dict[str, Any]:
     if key and not API_KEY.match(key):
         raise SettingsError("That does not look like an API key (letters, digits, - _ . only, no spaces)")
     if not key and os.environ.get(env_var) and _env_file_value(settings, env_var) != os.environ.get(env_var):
-        raise SettingsError(f"The key comes from the environment variable {env_var}; unset it there")
+        raise SettingsError(f"The key comes from a system environment variable named {env_var}. Remove that "
+                            "variable first (see the note under the key), then start PRISM again")
+    write_env_value(settings, env_var, key or None)
+    data = _read_local(settings)
+    if data.pop("last_test", None) is not None:
+        _write_local(settings, data)
+    return llm_view(settings)
+
+
+def write_env_value(settings: Settings, env_var: str, value: str | None) -> None:
+    """Set or clear one KEY=value line in .env (other lines kept) and in the running process. A value that comes
+    from the real environment, not .env, cannot be cleared here."""
+    if not value and os.environ.get(env_var) and _env_file_value(settings, env_var) != os.environ.get(env_var):
+        raise SettingsError(f"The value comes from the environment variable {env_var}; unset it there")
     path = settings.root / ".env"
     lines = path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else []
     kept, replaced = [], False
     for line in lines:
         name = line.strip().partition("=")[0].strip().removeprefix("export ").strip()
         if name == env_var and "=" in line:
-            if key and not replaced:
-                kept.append(f"{env_var}={key}")
+            if value and not replaced:
+                kept.append(f"{env_var}={value}")
             replaced = True
             continue
         kept.append(line)
-    if key and not replaced:
-        kept.append(f"{env_var}={key}")
+    if value and not replaced:
+        kept.append(f"{env_var}={value}")
     path.write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
-    data = _read_local(settings)
-    if data.pop("last_test", None) is not None:
-        _write_local(settings, data)
-    if key:
-        os.environ[env_var] = key
+    if value:
+        os.environ[env_var] = value
     else:
         os.environ.pop(env_var, None)
-    return llm_view(settings)
+
+
+# Standard columns (D182) ---------------------------------------------------------------------------------
+
+def standards_view(settings: Settings) -> dict[str, Any]:
+    """The Standards page: every column PRISM adds, and the models and saved queries that name each one."""
+    from prism.core import catalog, modelling, query
+
+    texts: list[tuple[dict[str, str], str]] = []
+    for domain in [d["domain"] for d in catalog.list_domains(settings)]:
+        for m in modelling.list_models(settings, domain):
+            try:
+                spec, _ = modelling.load_model(settings, domain, m["model"])
+            except (modelling.ModelError, catalog.NotFound):
+                continue
+            texts.append(({"kind": "model", "domain": domain, "name": m["model"]}, spec.model_dump_json()))
+        for q in query.list_saved(settings, domain):
+            texts.append(({"kind": "query", "domain": domain, "name": q.get("name") or ""}, q.get("sql") or ""))
+    columns = standard_columns.view(settings)
+    for c in columns:
+        c["used_in"] = [where for where, text in texts if standard_columns.mentions(text, [c["name"]])] \
+            if c["can_rename"] else []
+    return {"editable": ui_editable(settings), "columns": columns}
+
+
+def save_standards(settings: Settings, names: dict[str, str]) -> dict[str, Any]:
+    """Save new names for the load and history columns. Tables get them at their next load (D182)."""
+    from prism.core import catalog
+
+    if not ui_editable(settings):
+        raise SettingsLocked("Settings are read-only here (settings.ui_editable is false in config.yaml)")
+    specs = [s for domain in [d["domain"] for d in catalog.list_domains(settings)] for s in catalog.live_specs(settings, domain)]
+    try:
+        older = (old for s in specs for old in catalog.older_specs(settings, s))
+        changed = standard_columns.check_names(settings, names, specs, older)
+    except standard_columns.StandardColumnError as exc:
+        raise SettingsError(str(exc)) from exc
+    if changed:
+        with catalog.no_run(SettingsError("A load is running. Change the names when it ends")):
+            standard_columns.apply_names(settings, changed)
+            data = _read_local(settings)
+            block = data.get(standard_columns.LOCAL_KEY) or {}
+            block["names"] = {**(block.get("names") or {}), **changed}
+            block["earlier"] = {k: list(v) for k, v in settings.earlier_columns.items()}
+            data[standard_columns.LOCAL_KEY] = block
+            _write_local(settings, data)
+    return standards_view(settings)
 
 
 # Status and test connection ----------------------------------------------------------------------------
@@ -335,8 +407,10 @@ def run_connection_test(settings: Settings, overrides: dict[str, Any] | None = N
 
     started = time.monotonic()
     try:
-        text = llm.complete(cfg, "You are a connection test. Reply with the single word OK.",
-                            [{"role": "user", "content": "Reply with OK."}], max_tokens=256)
+        with ai_log.scope(feature="connection_test"):
+            text = llm.complete(cfg, "You are a connection test. Reply with the single word OK.",
+                                [{"role": "user", "content": "Reply with OK."}],
+                                max_tokens=llm.output_limit(cfg, "connection_test"))
     except llm.LLMUnavailable as exc:
         step("call", False, str(exc))
         return finish(False)

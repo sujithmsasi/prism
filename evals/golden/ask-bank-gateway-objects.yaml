@@ -1,0 +1,19 @@
+id: ask-bank-gateway-objects
+feature: assistant
+title: Ask PRISM which objects come from one source system
+input:
+  question: Which objects in finance_accounting come from the bank_gateway source system?
+  context: {page: domain, domain: finance_accounting}
+expect:
+  tools: [[domain_overview, search_catalog, list_domains]]
+  facts: [eft_bank_ack, eft_batch_summary, eft_beneficiary, eft_payment_instruction, eft_payment_status,
+          eft_rejection, eft_remittance, eft_return]
+  not_facts: [adyen_settlement_detail, paninfo]
+stub:
+  - tools:
+      - {name: domain_overview, input: {domain: finance_accounting}}
+  - text: |
+      Eight objects come from bank_gateway: `eft_bank_ack`, `eft_batch_summary`, `eft_beneficiary`,
+      `eft_payment_instruction`, `eft_payment_status`, `eft_rejection`, `eft_remittance` and `eft_return`.
+# First live run (claude-opus-5-5, 2026-12-21): 1.00. Floor: that score less 0.1, rounded down to 0.05, at most 0.9.
+min_score: 0.9

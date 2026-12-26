@@ -44,3 +44,14 @@ export function useRecent(domain: string | null): RecentObject[] {
   }, []);
   return domain ? items.filter((r) => r.domain === domain) : items;
 }
+
+/** Drop an object from the list, for example after it was renamed (D45). */
+export function forgetRecent(domain: string, object: string): void {
+  try {
+    const next = readRecent().filter((r) => !(r.domain === domain && r.object === object));
+    window.localStorage.setItem(KEY, JSON.stringify(next));
+    window.dispatchEvent(new Event(EVENT));
+  } catch {
+    /* storage blocked */
+  }
+}

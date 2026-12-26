@@ -1,17 +1,17 @@
 """Navigation over domain > source system > object (D42), for the sidebar, list pages and search.
 
 Front ends call these instead of listing every object: a domain can hold hundreds of objects across
-source systems of different shapes (file_csv, jdbc, cdc).
+source systems that each deliver data by one or more methods (file_csv, jdbc, cdc; D104).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from prism.core import catalog, lifecycle
+from prism.core import catalog, change_requests, lifecycle, modelling, system_methods, system_renames
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
-from prism.core.spec_io import load_object_spec
+from prism.core.spec import SourceSystem
 
 HEALTH_ORDER = ("failed", "schema_change", "draft", "healthy", "never_run")
 SEARCH_LIMIT = 25
@@ -31,9 +31,10 @@ def _last_run(objects: list[dict[str, Any]]) -> dict[str, Any] | None:
     return max(runs, key=lambda r: r.get("started") or "") if runs else None
 
 
-def _system_card(system: dict[str, Any], objects: list[dict[str, Any]]) -> dict[str, Any]:
+def _system_card(system: SourceSystem, objects: list[dict[str, Any]]) -> dict[str, Any]:
     return {
-        **system,
+        **system.model_dump(mode="json"),
+        "methods": system_methods.methods_view(system, objects),  # each method's settings and object count (D104)
         "object_count": len(objects),
         "health": system_health(objects),
         "last_run": _last_run(objects),
@@ -96,7 +97,7 @@ def domain_page(settings: Settings, domain: str) -> dict[str, Any]:
     by_system: dict[str, list[dict[str, Any]]] = {}
     for o in objects:
         by_system.setdefault(o["system"], []).append(o)
-    systems = [_system_card(s.model_dump(mode="json"), by_system.get(s.name, [])) for s in spec.source_systems]
+    systems = [_system_card(s, by_system.get(s.name, [])) for s in spec.source_systems]
     attention = needs_attention(settings, domain, objects)
     kpis = {
         "objects": len(objects),
@@ -106,15 +107,30 @@ def domain_page(settings: Settings, domain: str) -> dict[str, Any]:
         "schema_changes": sum(o["open_alerts"] for o in objects),
         "open_drafts": sum(1 for i in attention if i["kind"] == "draft"),
         "base_rows": sum(o["base_rows"] for o in objects),
+        "datalake_rows": sum(o.get("datalake_rows", 0) for o in objects),
     }
     return {**spec.model_dump(mode="json"), "kpis": kpis, "systems": systems, "needs_attention": attention}
 
 
 def sidebar(settings: Settings, domain: str) -> dict[str, Any]:
-    """The sidebar's source systems with health dots; cheaper than the domain page (no needs-attention list)."""
-    page = domain_page(settings, domain)
-    keep = ("name", "connector", "object_count", "health")
-    return {"domain": domain, "systems": [{k: s[k] for k in keep} for s in page["systems"]]}
+    """The sidebar's source systems with health dots, each with its objects by name so the menu can open a system
+    (D157). Every page loads it, so it opens no tables (row counts are not shown there) and builds no
+    needs-attention list (D108)."""
+    spec = catalog.load_domain(settings, domain)
+    by_system: dict[str, list[dict[str, Any]]] = {}
+    for o in catalog.object_summaries(settings, domain, counts=False):
+        by_system.setdefault(o["system"], []).append(o)
+    keep = ("name", "methods", "object_count", "health")
+    systems = [
+        {**{k: card[k] for k in keep},
+         "objects": [{"name": o["object"], "health": o["health"]}
+                     for o in sorted(by_system.get(s.name, []), key=lambda o: o["object"])]}
+        for s in spec.source_systems
+        for card in [_system_card(s, by_system.get(s.name, []))]
+    ]
+    return {"domain": domain, "systems": systems,
+            "models": modelling.layer_counts(settings, domain),
+            "requests_open": change_requests.open_count(settings, domain)}
 
 
 def source_system_page(settings: Settings, domain: str, system: str) -> dict[str, Any]:
@@ -122,7 +138,7 @@ def source_system_page(settings: Settings, domain: str, system: str) -> dict[str
     match = next((s for s in spec.source_systems if s.name == system), None)
     if match is None:
         raise catalog.NotFound(f"source system {domain}.{system} not found")
-    objects = [o for o in catalog.object_summaries(settings, domain) if o["system"] == system]
+    objects = catalog.object_summaries(settings, domain, system=system)
     drafts = [d for d in needs_attention(settings, domain, objects) if d["kind"] == "draft"]
     tables = {o["table_name"]: o["object"] for o in objects}
     runs = sorted(
@@ -133,10 +149,13 @@ def source_system_page(settings: Settings, domain: str, system: str) -> dict[str
     return {
         "domain": domain,
         "domain_owner": spec.owner,
-        "system": _system_card(match.model_dump(mode="json"), objects),
+        "system": _system_card(match, objects),
         "objects": objects,
         "drafts": drafts,
         "runs": runs,
+        "rename": system_renames.rename_check(settings, domain, system),
+        "delete": system_renames.delete_system_check(settings, domain, system,
+                                                     objects=[o["object"] for o in objects]),
     }
 
 
@@ -173,15 +192,17 @@ def search(settings: Settings, q: str, limit: int = SEARCH_LIMIT) -> list[dict[s
             s = score(sys["name"], sys.get("description"))
             if s is not None:
                 hits.append((s, kind_rank["system"], {"kind": "system", "domain": domain, "system": sys["name"],
-                                                       "label": sys["name"], "detail": sys["connector"]}))
-        for name, path in catalog._object_paths(settings, domain).items():
-            spec = load_object_spec(path)
+                                                       "label": sys["name"],
+                                                       "detail": ", ".join(system_methods.method_key(
+                                                           m["connector"], m.get("cdc_tool")) for m in sys["methods"])}))
+        for spec in catalog.live_specs(settings, domain):
+            name = spec.object
             s = score(name, spec.description)
             if s is not None:
                 hits.append((s, kind_rank["object"], {"kind": "object", "domain": domain, "system": spec.source.system,
                                                        "object": name, "label": name,
                                                        "detail": f"{spec.source.system} · {spec.source.connector}"}))
-            for c in spec.columns:
+            for c in [*spec.columns, *(c for t in spec.child_tables for c in t.columns)]:
                 s = score(c.name, c.source)
                 if s is not None and (s < 3 or len(needle) >= 3):
                     hits.append((s, kind_rank["column"], {"kind": "column", "domain": domain,

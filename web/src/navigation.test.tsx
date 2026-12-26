@@ -9,6 +9,7 @@ import { CommandPalette, hitToItem } from "./components/CommandPalette";
 import { aiPill } from "./components/layout/AppShell";
 import { pushRecent, readRecent } from "./lib/recent";
 import { filterObjects, filtersFrom } from "./pages/SourceSystemPage";
+import { attentionLink } from "./pages/DomainHome";
 import { href, parseRoute } from "./router";
 
 afterEach(() => {
@@ -22,32 +23,41 @@ function wrap(node: ReactNode) {
   return render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
 }
 
+describe("attention links", () => {
+  it("opens a draft of a new object (an imported table) in the spec editor, not onboarding", () => {
+    const item = { object: "aps_chargeback", system: "aps", kind: "draft", severity: "warn", message: "New object waiting for review",
+      time: null, draft_id: "d1", new_object: true } as const;
+    expect(attentionLink("fin", item as never)).toBe("#/objects/fin/aps_chargeback/edit");
+    expect(attentionLink("fin", { ...item, new_object: false } as never)).toBe("#/objects/fin/aps_chargeback/edit");
+  });
+});
+
 describe("routes", () => {
   it("parses source system routes with filters in the query string", () => {
-    const r = parseRoute("#/domains/fin/sources/jdbc_extract_system?status=failed&group=gl");
+    const r = parseRoute("#/domains/fin/sources/erp_core?status=failed&group=gl");
     expect(r.page).toBe("system");
     if (r.page !== "system") return;
-    expect([r.domain, r.system, r.tab]).toEqual(["fin", "jdbc_extract_system", "objects"]);
-    expect(filtersFrom(r.query)).toEqual({ q: "", status: "failed", mode: "", group: "gl" });
+    expect([r.domain, r.system, r.tab]).toEqual(["fin", "erp_core", "objects"]);
+    expect(filtersFrom(r.query)).toEqual({ q: "", status: "failed", mode: "", group: "gl", method: "" });
     expect(parseRoute("#/domains/fin/sources/x/runs")).toMatchObject({ page: "system", tab: "runs" });
     expect(parseRoute("#/settings/llm")).toEqual({ page: "settings", section: "llm" });
     expect(parseRoute("#/objects/fin/o/tests")).toEqual({ page: "object", domain: "fin", object: "o", tab: "tests" });
   });
 
   it("builds system links and drops empty filters", () => {
-    expect(href.system("fin", "eft_files")).toBe("#/domains/fin/sources/eft_files");
-    expect(href.system("fin", "eft_files", "objects", { q: "", status: "failed" })).toBe("#/domains/fin/sources/eft_files?status=failed");
-    expect(href.system("fin", "eft_files", "drafts")).toBe("#/domains/fin/sources/eft_files/drafts");
+    expect(href.system("fin", "bank_gateway")).toBe("#/domains/fin/sources/bank_gateway");
+    expect(href.system("fin", "bank_gateway", "objects", { q: "", status: "failed" })).toBe("#/domains/fin/sources/bank_gateway?status=failed");
+    expect(href.system("fin", "bank_gateway", "drafts")).toBe("#/domains/fin/sources/bank_gateway/drafts");
   });
 });
 
 describe("breadcrumbs", () => {
   it("follow domain > source system > object > tab", () => {
-    const crumbs = crumbsFor(parseRoute("#/objects/fin/gl_account/runs"), "jdbc_extract_system");
-    expect(crumbs.map((c) => c.label)).toEqual(["fin", "jdbc_extract_system", "gl_account", "Runs"]);
-    expect(crumbs[1].href).toBe("#/domains/fin/sources/jdbc_extract_system");
+    const crumbs = crumbsFor(parseRoute("#/objects/fin/gl_account/runs"), "erp_core");
+    expect(crumbs.map((c) => c.label)).toEqual(["fin", "erp_core", "gl_account", "Runs"]);
+    expect(crumbs[1].href).toBe("#/domains/fin/sources/erp_core");
     expect(crumbs[3].href).toBeUndefined();
-    expect(crumbsFor(parseRoute("#/domains/fin/sources/cdc_feed"), null).map((c) => c.label)).toEqual(["fin", "cdc_feed"]);
+    expect(crumbsFor(parseRoute("#/domains/fin/sources/finance_ledger"), null).map((c) => c.label)).toEqual(["fin", "finance_ledger"]);
     expect(crumbsFor(parseRoute("#/objects/fin/x/edit"), null).map((c) => c.label)).toEqual(["fin", "x", "Edit spec"]);
   });
 });
@@ -98,15 +108,15 @@ describe("Command palette", () => {
   it("maps search hits to links", () => {
     const hit: SearchHit = { kind: "column", domain: "fin", object: "gl_account", column: "account_id", label: "account_id" };
     expect(hitToItem(hit)).toMatchObject({ group: "Columns", to: "#/objects/fin/gl_account/spec" });
-    expect(hitToItem({ kind: "system", domain: "fin", system: "cdc_feed", label: "cdc_feed", detail: "cdc" }).to).toBe(
-      "#/domains/fin/sources/cdc_feed",
+    expect(hitToItem({ kind: "system", domain: "fin", system: "finance_ledger", label: "finance_ledger", detail: "cdc" }).to).toBe(
+      "#/domains/fin/sources/finance_ledger",
     );
   });
 
   it("searches as you type and opens the chosen result with Enter", async () => {
     const hits: SearchHit[] = [
-      { kind: "object", domain: "fin", system: "jdbc_extract_system", object: "gl_journal_line", label: "gl_journal_line", detail: "jdbc_extract_system · jdbc" },
-      { kind: "object", domain: "fin", system: "jdbc_extract_system", object: "gl_journal_header", label: "gl_journal_header", detail: null },
+      { kind: "object", domain: "fin", system: "erp_core", object: "gl_journal_line", label: "gl_journal_line", detail: "erp_core · jdbc" },
+      { kind: "object", domain: "fin", system: "erp_core", object: "gl_journal_header", label: "gl_journal_header", detail: null },
     ];
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(hits), { status: 200 }));
     const onClose = vi.fn();

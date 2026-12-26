@@ -1,0 +1,27 @@
+id: draft-adyen-settlement
+feature: object_draft
+title: Draft the spec for an Adyen settlement details file
+# Input: a synthetic settlement details report, as a person uploads it on New object.
+input:
+  sample_generator: adyen_settlement
+  batch: 9001
+  rows: 40
+  system: adyen
+  object: adyen_settlement_detail
+# Known good answer: the reviewed spec in the repo. Names, types, required flags, patterns and the key are compared
+# by source header. Exchange Rate may be any decimal; amounts must be decimals, not floats or text.
+expect:
+  reference_spec: specs/finance_accounting/adyen_settlement_detail.yaml
+  # Names a reviewer accepts besides the spec's own. Amounts may carry an _amount ending.
+  aliases:
+    "Gross Debit (GC)": [gross_debit_amount]
+    "Gross Credit (GC)": [gross_credit_amount]
+    "Net Debit (NC)": [net_debit_amount]
+    "Net Credit (NC)": [net_credit_amount]
+    "Commission (NC)": [commission_amount]
+    "Markup (NC)": [markup_amount]
+    "Scheme Fees (NC)": [scheme_fees_amount, scheme_fee_amount, scheme_fee]
+    "Interchange (NC)": [interchange_amount, interchange_fee]
+    "Type": [record_type, entry_type]
+# First live run (claude-opus-5-5, 2026-12-21): 0.78. Names it chose are now accepted above, so expect about 0.83. Floor: 0.7.
+min_score: 0.7

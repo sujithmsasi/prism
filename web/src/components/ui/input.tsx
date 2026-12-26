@@ -19,9 +19,10 @@ export const NativeSelect = React.forwardRef<HTMLSelectElement, React.SelectHTML
 );
 NativeSelect.displayName = "NativeSelect";
 
-export function Checkbox(props: React.InputHTMLAttributes<HTMLInputElement>) {
-  return <input type="checkbox" className="size-4 cursor-pointer rounded border-input accent-[var(--primary)]" {...props} />;
-}
+export const Checkbox = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>((props, ref) => (
+  <input ref={ref} type="checkbox" className="size-4 cursor-pointer rounded border-input accent-[var(--primary)]" {...props} />
+));
+Checkbox.displayName = "Checkbox";
 
 export function Label({ className, ...props }: React.LabelHTMLAttributes<HTMLLabelElement>) {
   return <label className={cn("text-xs font-medium text-muted-foreground", className)} {...props} />;

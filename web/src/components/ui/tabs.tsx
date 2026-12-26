@@ -4,11 +4,12 @@ import { cn } from "@/lib/utils";
 
 export const Tabs = TabsPrimitive.Root;
 
+// On a phone the tabs scroll sideways in their own row, so they never make the whole page wider than the screen.
 export const TabsList = React.forwardRef<
   React.ElementRef<typeof TabsPrimitive.List>,
   React.ComponentPropsWithoutRef<typeof TabsPrimitive.List>
 >(({ className, ...props }, ref) => (
-  <TabsPrimitive.List ref={ref} className={cn("flex items-center gap-1 border-b", className)} {...props} />
+  <TabsPrimitive.List ref={ref} className={cn("flex items-center gap-1 border-b max-sm:overflow-x-auto max-sm:overflow-y-hidden max-sm:[&>*]:shrink-0", className)} {...props} />
 ));
 TabsList.displayName = "TabsList";
 

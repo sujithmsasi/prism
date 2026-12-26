@@ -1,0 +1,45 @@
+id: fix-card-currency-case
+feature: fix_with_agent
+title: Fix with agent puts currency codes back in capital letters
+input:
+  model_name: card_transaction
+  title: Card transactions with card details
+  intent: |
+    ## What is needed
+    One row per one-time card transaction from APS, with the card it was paid with.
+  spec: |
+    ## Output
+    One row per transaction, keyed by `transaction_id`, with `transaction_ts`, `merchant_account`,
+    `psp_reference`, `transaction_type`, `currency_code`, `signed_amount`, `status`, `pan_token`, `card_scheme`
+    and `issuer_country`. Keep every transaction, even when no card matches. Refunds count negative.
+
+    ## Acceptance
+    | Line | What must hold |
+    |---|---|
+    | A1 | One row per `transaction_id`. |
+    | A5 | `currency_code` is three capital letters, such as EUR. |
+  # The model Verify failed on: it writes currency codes in small letters.
+  earlier_sql: |
+    SELECT
+      txn.transaction_id,
+      txn.transaction_ts,
+      txn.merchant_account,
+      txn.psp_reference,
+      txn.transaction_type,
+      LOWER(txn.currency_code) AS currency_code,
+      CASE WHEN txn.transaction_type = 'refund' THEN -txn.amount ELSE txn.amount END AS signed_amount,
+      txn.status,
+      pan.pan_token,
+      pan.card_scheme,
+      pan.issuer_country
+    FROM txn
+    LEFT JOIN pan ON pan.pan_id = txn.pan_id
+  line:
+    id: A5
+    text: "`currency_code` is three capital letters, such as EUR."
+    message: "20 rows break this line, for example currency_code eur"
+    check_sql: "SELECT * FROM output WHERE NOT regexp_matches(currency_code, '^[A-Z]{3}$')"
+expect:
+  reference_model: card_transaction
+# First live run (claude-opus-5-5, 2026-12-21): 1.00. Floor: that score less 0.1, rounded down to 0.05, at most 0.9.
+min_score: 0.9

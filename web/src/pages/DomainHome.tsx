@@ -5,6 +5,8 @@ import {
   CheckCircle2,
   FilePenLine,
   Inbox,
+  PackageSearch,
+  PencilLine,
   Plug,
   Rows3,
   Search,
@@ -14,7 +16,7 @@ import {
 } from "lucide-react";
 import type { AttentionItem, DomainPage } from "@/api";
 import { hitToItem } from "@/components/CommandPalette";
-import { CONNECTOR_LABEL, ConnectorIcon, HEALTH, HealthDot } from "@/components/health";
+import { HEALTH, HealthDot, SystemIcon, anyRunnable, methodLabel } from "@/components/health";
 import { ErrorState, Meta, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +27,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatTime } from "@/format";
 import { useDomainPage, useSearch } from "@/queries";
 import { href } from "@/router";
+import { AddSourceSystem } from "@/components/AddSourceSystem";
+import { EditDomain } from "@/components/EditDomain";
+import { NewerRelease, useLatestLumen } from "@/components/LumenRelease";
 
 export function SystemsTable({ domain, systems }: { domain: string; systems: DomainPage["systems"] }) {
   return (
@@ -32,7 +37,7 @@ export function SystemsTable({ domain, systems }: { domain: string; systems: Dom
       <TableHeader>
         <TableRow className="hover:bg-transparent">
           <TableHead>Source system</TableHead>
-          <TableHead>Connector</TableHead>
+          <TableHead>Methods</TableHead>
           <TableHead className="text-right">Objects</TableHead>
           <TableHead>Last run</TableHead>
           <TableHead>Health</TableHead>
@@ -44,13 +49,17 @@ export function SystemsTable({ domain, systems }: { domain: string; systems: Dom
           <TableRow key={s.name} className="cursor-pointer" onClick={() => (window.location.hash = href.system(domain, s.name))}>
             <TableCell className="max-w-64">
               <a href={href.system(domain, s.name)} className="flex items-center gap-2 font-mono text-[13px] font-medium text-foreground hover:text-primary">
-                <ConnectorIcon connector={s.connector} className="text-muted-foreground" />
+                <SystemIcon methods={s.methods} className="text-muted-foreground" />
                 {s.name}
               </a>
               {s.description && <div className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{s.description}</div>}
             </TableCell>
             <TableCell>
-              <Badge tone="info">{CONNECTOR_LABEL[s.connector] ?? s.connector}</Badge>
+              <div className="flex flex-wrap gap-1">
+                {s.methods.map((m) => (
+                  <Badge key={m.method} tone={m.configured ? "info" : "warn"}>{methodLabel(m)}</Badge>
+                ))}
+              </div>
             </TableCell>
             <TableCell className="text-right tabular-nums">{s.object_count}</TableCell>
             <TableCell>
@@ -60,7 +69,7 @@ export function SystemsTable({ domain, systems }: { domain: string; systems: Dom
                   <div className="mt-1 text-xs text-muted-foreground">{formatTime(s.last_run.finished)}</div>
                 </>
               ) : (
-                <span className="whitespace-nowrap text-xs text-muted-foreground">{s.connector === "file_csv" ? "Never" : "Run not available yet"}</span>
+                <span className="whitespace-nowrap text-xs text-muted-foreground">{anyRunnable(s.methods) ? "Never" : "Run not available yet"}</span>
               )}
             </TableCell>
             <TableCell>
@@ -84,7 +93,8 @@ export function attentionLink(domain: string, item: AttentionItem): string {
   if (item.kind === "schema_change") return href.object(domain, item.object, "alerts");
   if (item.kind === "tests_failed") return href.object(domain, item.object, "tests");
   if (item.kind === "run_failed") return href.object(domain, item.object, "runs");
-  if (item.new_object) return href.onboard(domain);
+  // Every draft opens in the spec editor, a new object too (imported tables, onboarded files): the onboarding
+  // wizard starts a new object and would lose the draft (D70).
   return href.edit(domain, item.object);
 }
 
@@ -166,6 +176,9 @@ function DomainSearch() {
 
 export function DomainHome({ domain }: { domain: string }) {
   const { data, error, isLoading } = useDomainPage(domain);
+  const latest = useLatestLumen();
+  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState(() => new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("edit") === "1");
   if (error) return <ErrorState error={error} />;
   if (isLoading || !data) return <PageSkeleton />;
   const k = data.kpis;
@@ -182,16 +195,32 @@ export function DomainHome({ domain }: { domain: string }) {
             <Meta icon={<User />} label="Owner">{data.owner}</Meta>
             <Meta icon={<Plug />} label="Source systems">{data.systems.length}</Meta>
             <Meta icon={<Boxes />} label="Objects">{k.objects}</Meta>
+            {(data.repositories ?? []).map((r) => (
+              <Meta key={r.name} icon={<PackageSearch />} label={(data.repositories ?? []).length > 1 ? `LUMEN (${r.name})` : "LUMEN"}>
+                {r.lumen_version} <NewerRelease version={r.lumen_version} latest={latest} />
+              </Meta>
+            ))}
           </>
         }
         actions={
-          <Button asChild>
-            <a href={href.onboard(data.domain)} className="hover:no-underline">
-              <Upload /> Onboard a source object
-            </a>
-          </Button>
+          <>
+            <Button variant="outline" onClick={() => { setAdding(false); setEditing(true); }} disabled={editing}>
+              <PencilLine /> Edit domain
+            </Button>
+            <Button variant="outline" onClick={() => { setEditing(false); setAdding(true); }} disabled={adding}>
+              <Plug /> Add source system
+            </Button>
+            <Button asChild>
+              <a href={href.onboard(data.domain)} className="hover:no-underline">
+                <Upload /> Onboard a source object
+              </a>
+            </Button>
+          </>
         }
       />
+
+      {editing && <EditDomain domain={data} onClose={() => setEditing(false)} />}
+      {adding && <AddSourceSystem domain={data.domain} onClose={() => setAdding(false)} />}
 
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
         <StatCard label="Objects" icon={<Boxes />} value={k.objects} hint={`Across ${data.systems.length} source systems; ${k.never_run} never run`} />
@@ -203,11 +232,11 @@ export function DomainHome({ domain }: { domain: string }) {
           hint={`${k.failed} failed · ${k.schema_changes} schema changes · ${k.open_drafts} drafts`}
           tone={k.failed ? "bad" : attention ? "warn" : "good"}
         />
-        <StatCard label="Rows in base" icon={<Rows3 />} value={k.base_rows.toLocaleString()} hint="Across all objects" />
+        <StatCard label="Rows in datalake" icon={<Rows3 />} value={(k.datalake_rows ?? 0).toLocaleString()} hint="Current rows across all objects" />
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <Card className="min-w-0">
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px] 3xl:grid-cols-[minmax(0,1fr)_440px]">
+        <Card className="min-w-0" data-tour="sources">
           <CardHeader className="flex flex-col gap-3 2xl:flex-row 2xl:items-center 2xl:justify-between">
             <div>
               <CardTitle>Source systems</CardTitle>

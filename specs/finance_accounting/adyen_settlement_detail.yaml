@@ -37,7 +37,10 @@ columns:
 - {name: batch_number, source: "Batch Number", type: int, required: true}
 key: [merchant_account, batch_number, journal_type, psp_reference, modification_reference]
 key_description: "Fee and MerchantPayout rows have no PSP reference, so the key is null-safe: blank key parts hash as empty strings. key_not_null checks the required key columns. Confirm on a realistic sample."
+datalake:
+  history: scd2
 base:
+  enabled: true
   history: scd1
   dedupe: exact_duplicates
   description: "Settlement entries do not change after a batch closes: SCD1 with exact-duplicate skipping."

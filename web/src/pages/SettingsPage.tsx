@@ -35,13 +35,21 @@ import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/component
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, NativeSelect } from "@/components/ui/input";
+import { Checkbox, Input, NativeSelect } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useAwsProfiles, useLlmSettings } from "@/queries";
 
 type Form = Partial<Record<LlmFieldName, string>>;
 
-const FIELDS: LlmFieldName[] = ["provider", "model_id", "region", "aws_profile", "effort", "timeout_seconds", "bedrock_api"];
+const FIELDS: LlmFieldName[] = [
+  "provider", "model_id", "region", "aws_profile", "effort", "timeout_seconds", "bedrock_api", "light_model_id", "light_steps",
+];
+
+/** The steps that use the small model: the saved choice, else what PRISM uses now. */
+export function lightSteps(view: LlmSettingsView, form: Form): string[] {
+  const raw = form.light_steps || String(view.fields.light_steps?.effective ?? view.defaults.light_steps ?? "");
+  return raw === "none" ? [] : raw.split(",").map((x) => x.trim()).filter(Boolean);
+}
 
 /** Where a value comes from, in words a person can act on. */
 export function sourceLabel(field: SettingField): string {
@@ -54,7 +62,7 @@ export function sourceLabel(field: SettingField): string {
 export function formFrom(view: LlmSettingsView): Form {
   const out: Form = {};
   for (const f of FIELDS) {
-    const v = view.fields[f].value;
+    const v = view.fields[f]?.value;
     out[f] = v === null || v === undefined ? "" : String(v);
   }
   if (!out.provider) out.provider = String(view.fields.provider.effective ?? "anthropic");
@@ -66,7 +74,7 @@ export function changedValues(view: LlmSettingsView, form: Form): Partial<Record
   const base = formFrom(view);
   const out: Partial<Record<LlmFieldName, string | null>> = {};
   for (const f of FIELDS) {
-    if (view.fields[f].locked) continue;
+    if (!view.fields[f] || view.fields[f].locked) continue;
     if ((form[f] ?? "") !== (base[f] ?? "")) out[f] = form[f] ? form[f] : null;
   }
   return out;
@@ -338,7 +346,7 @@ export function SettingsPage() {
     });
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       <PageHeader
         eyebrow="Settings"
         title={
@@ -532,9 +540,13 @@ export function SettingsPage() {
                 </Button>
               )}
             </div>
-            {v.api_key.source?.startsWith("env:") && (
-              <div className="text-[11px] text-muted-foreground">The key comes from the environment variable {v.api_key.env_var}; change it there.</div>
-            )}
+            {v.api_key.source?.startsWith("env:") && <SystemKeyNote envVar={v.api_key.env_var} last4={v.api_key.last4} fileLast4={v.api_key.file_last4 ?? null} />}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onClick={testNow} disabled={busy !== null}>
+                {busy === "test" ? <Loader2 className="animate-spin" /> : <PlugZap />} Test connection
+              </Button>
+              <span className="text-xs text-muted-foreground">Sends one short message with this key to check that the AI answers.</span>
+            </div>
           </CardContent>
         </Card>
       )}
@@ -568,7 +580,7 @@ export function SettingsPage() {
               ))}
             </NativeSelect>
           </FieldRow>
-          <FieldRow label="Timeout (seconds)" field={f.timeout_seconds} onReset={() => resetField("timeout_seconds")}>
+          <FieldRow label="Timeout (seconds)" field={f.timeout_seconds} onReset={() => resetField("timeout_seconds")} hint="For one AI answer. A long answer, such as a model build, can take up to twice this time">
             <Input
               type="number"
               min={5}
@@ -590,6 +602,59 @@ export function SettingsPage() {
           )}
         </CardContent>
       </Card>
+
+      {f.light_model_id && f.light_steps && (
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>Small model for light steps</CardTitle>
+              <CardDescription>
+                Simple steps, such as suggested checks and the review, can use a smaller model. It costs much less
+                and answers faster. If it fails, PRISM uses the main model for that step.
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent className="grid gap-4 md:grid-cols-2">
+            <FieldRow
+              label="Small model id"
+              field={f.light_model_id}
+              onReset={() => resetField("light_model_id")}
+              hint={`Default: ${v.defaults.light_model_id?.[provider] ?? ""}. Write none to use the main model for every step.`}
+            >
+              <Input
+                className="font-mono text-xs"
+                value={form.light_model_id ?? ""}
+                placeholder={v.defaults.light_model_id?.[provider] ?? ""}
+                onChange={(e) => set("light_model_id", e.target.value)}
+                disabled={!editable || f.light_model_id.locked}
+                aria-label="Small model id"
+              />
+            </FieldRow>
+            <FieldRow label="Steps that use it" field={f.light_steps} onReset={() => resetField("light_steps")} hint="The other steps use the main model.">
+              <div className="grid grid-cols-2 gap-1 text-sm">
+                {(v.steps ?? []).map((step) => {
+                  const picked = lightSteps(v, form);
+                  const on = picked.includes(step.id);
+                  return (
+                    <label key={step.id} className="flex items-center gap-2">
+                      <Checkbox
+                        checked={on}
+                        disabled={!editable}
+                        aria-label={`Small model for ${step.label}`}
+                        onChange={() => {
+                          const next = on ? picked.filter((x) => x !== step.id) : [...picked, step.id];
+                          set("light_steps", next.length ? next.join(",") : "none");
+                        }}
+                      />
+                      {step.label}
+                    </label>
+                  );
+                })}
+              </div>
+            </FieldRow>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>
@@ -618,6 +683,31 @@ export function SettingsPage() {
           )}
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+/** The key in use comes from the computer's own environment variable, which wins over .env and this page. */
+function SystemKeyNote({ envVar, last4, fileLast4 }: { envVar: string; last4: string | null; fileLast4: string | null }) {
+  return (
+    <div role="note" aria-label="Key from the system" className="space-y-1.5 rounded-md border border-warning/30 bg-warning-soft p-3 text-xs">
+      <div className="font-medium">This key comes from your computer, not from this page.</div>
+      <p>
+        Your computer has an environment variable named <code>{envVar}</code>
+        {last4 ? <> (the key ending …{last4})</> : null}. It always wins over the key saved here in the .env file
+        {fileLast4 ? <> (the key ending …{fileLast4}, not used now)</> : null}. That is why the box is locked.
+      </p>
+      <p>To use a key from this page, remove the variable, then start PRISM again from a new terminal:</p>
+      <ul className="list-disc space-y-0.5 pl-5">
+        <li>
+          Windows: open Start, search for <strong>Edit environment variables for your account</strong>, select <code>{envVar}</code> and press Delete. Or run in
+          PowerShell: <code>[Environment]::SetEnvironmentVariable("{envVar}", $null, "User")</code>
+        </li>
+        <li>
+          Mac or Linux: remove the <code>export {envVar}=…</code> line from your shell profile (for example ~/.zshrc), then run <code>unset {envVar}</code>
+        </li>
+      </ul>
+      <p>Or put the right key in that variable instead. Then press Test connection.</p>
     </div>
   );
 }

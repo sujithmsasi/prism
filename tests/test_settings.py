@@ -100,7 +100,8 @@ def test_api_key_is_write_only_and_keeps_other_env_lines(settings):
     env = settings.root / ".env"
     env.write_text("# local\nPRISM_GITHUB_TOKEN=\nANTHROPIC_API_KEY=old-key-0000\nOTHER=1\n", encoding="utf-8")
     view = settings_store.set_api_key(settings, "sk-ant-test-abcdWXYZ")
-    assert view["api_key"] == {"env_var": "ANTHROPIC_API_KEY", "set": True, "last4": "WXYZ", "source": ".env"}
+    assert view["api_key"] == {"env_var": "ANTHROPIC_API_KEY", "set": True, "last4": "WXYZ", "source": ".env",
+                               "file_last4": None}
     assert env.read_text(encoding="utf-8") == "# local\nPRISM_GITHUB_TOKEN=\nANTHROPIC_API_KEY=sk-ant-test-abcdWXYZ\nOTHER=1\n"
     assert os.environ["ANTHROPIC_API_KEY"] == "sk-ant-test-abcdWXYZ"
     assert "sk-ant-test-abcdWXYZ" not in json.dumps(view)
@@ -109,6 +110,17 @@ def test_api_key_is_write_only_and_keeps_other_env_lines(settings):
     view = settings_store.set_api_key(settings, "")
     assert view["api_key"]["set"] is False and "ANTHROPIC_API_KEY" not in env.read_text(encoding="utf-8")
     assert "ANTHROPIC_API_KEY" not in os.environ
+
+
+def test_a_system_key_names_the_unused_key_in_env(settings, monkeypatch):
+    """A key set in the computer's own environment wins over .env: the page says which key is used and which is not."""
+    (settings.root / ".env").write_text("ANTHROPIC_API_KEY=sk-ant-saved-1111\n", encoding="utf-8")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-system-VwAA")
+    view = settings_store.api_key_view(settings, "ANTHROPIC_API_KEY")
+    assert view == {"env_var": "ANTHROPIC_API_KEY", "set": True, "last4": "VwAA", "source": "env:ANTHROPIC_API_KEY",
+                    "file_last4": "1111"}
+    with pytest.raises(settings_store.SettingsError, match="system environment variable"):
+        settings_store.set_api_key(settings, "")
 
 
 def test_profiles_from_aws_files_with_masked_accounts_and_session_status(aws_home):
@@ -180,7 +192,7 @@ def test_connection_test_steps_and_status_pill(settings, monkeypatch):
     monkeypatch.setattr(llm, "complete", fake_complete)
     result = settings_store.run_connection_test(settings)
     assert result["ok"] and [s["name"] for s in result["steps"]] == ["sdk", "credentials", "call"]
-    assert calls == [("anthropic", "claude-opus-5-5", 256)]
+    assert calls == [("anthropic", "claude-opus-5-5", 1024)]
     status = settings_store.connection_status(settings)
     assert status["state"] == "connected" and status["tested_at"]
 

@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from prism.api.app import create_app
-from prism.core import ai_draft, catalog, llm, onboard
+from prism.core import ai_draft, catalog, llm, onboard, sensitive_data
 from prism.core.spec import ObjectSpec
 
 D = "finance_accounting"
@@ -104,7 +104,9 @@ def test_ai_draft_rejects_dropped_headers_then_falls_back(monkeypatch, base):
     complete, _ = fake_complete([json.dumps(dropped), "not json", json.dumps(dropped)])
     monkeypatch.setattr(llm, "complete", complete)
     result = ai_draft.draft_with_ai(llm.LLMSettings(), profile, [], draft)
-    assert result["drafter"] == "rules" and result["spec"] == draft
+    # the rule draft comes back with the guard's labels: the payout file's Bank Account is restricted
+    assert result["drafter"] == "rules" and result["spec"] == ai_draft.label_columns(draft, sensitive_data.Guard(), [])
+    assert next(c for c in result["spec"]["columns"] if c["source"] == "Bank Account")["classification"] == "restricted"
     assert "did not validate after 3 tries" in result["notice"] and "Bank Account" in result["notice"]
 
 
@@ -113,7 +115,9 @@ def test_ai_unavailable_falls_back_with_notice(monkeypatch, base):
     complete, _ = fake_complete([llm.LLMUnavailable("No API key: set ANTHROPIC_API_KEY in .env and restart PRISM.")])
     monkeypatch.setattr(llm, "complete", complete)
     result = ai_draft.draft_with_ai(llm.LLMSettings(), profile, [], draft)
-    assert result["drafter"] == "rules" and result["spec"] == draft
+    # the rule draft comes back with the guard's labels: the payout file's Bank Account is restricted
+    assert result["drafter"] == "rules" and result["spec"] == ai_draft.label_columns(draft, sensitive_data.Guard(), [])
+    assert next(c for c in result["spec"]["columns"] if c["source"] == "Bank Account")["classification"] == "restricted"
     assert result["notice"].startswith("AI draft unavailable: No API key")
 
 
