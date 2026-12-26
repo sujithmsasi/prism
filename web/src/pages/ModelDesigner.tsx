@@ -281,7 +281,7 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
                       <option value="">A fixed value…</option>
                     </NativeSelect>
                     {fixed && <JoinValueInput value={k.value ?? ""} onCommit={(value) => setPair(pairWithValue(k, value))} />}
-                    <NativeSelect value={k.op ?? "="} onChange={(e) => setPair(pairWithOp(k, e.target.value as JoinOp))} className="h-8 w-16" aria-label="How the two are compared"
+                    <NativeSelect value={k.op ?? "="} onChange={(e) => setPair(pairWithOp(k, e.target.value as JoinOp))} className="h-8 w-20 font-mono" aria-label="How the two are compared"
                       title="= the same. ≠ not the same. < smaller or earlier. ≤ smaller or the same. > larger or later. ≥ larger or the same.">
                       {JOIN_OPS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                     </NativeSelect>
