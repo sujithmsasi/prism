@@ -91,6 +91,33 @@ RESULT: PASS (3 not observed)
 | A6 | PASS | `tests/test_join_conditions.py`: a join with a fixed value and one with `>=` compile, run on the local engine and give the right rows. The check on Spark did not run |
 | A7 | PASS | `web/src/pages/joinConditions.test.tsx`. Also in the app: a pair `'visa' = card.card_scheme` on the join of card, and a pair `txn.transaction_ts <= stl.creation_ts` on the join of stl. Verify gave 40 rows, 3 of 3 tests passed, and the note "32 of 40 rows have no match in card". A new primary input that turns a sign round or moves a fixed value was seen in the tests only |
 
+## Part 4. The flow picture (D226)
+Commit: 8b77425 on `feature/prism-visual-flow` (only this record was added after it).
+
+```
+PRISM verify summary: commit 8b77425, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+========================================================================
+PASS          python tests                       3261 passed, 249 skipped, 10 warning [307s]
+NOT OBSERVED  skipped python tests               249 skipped: 234 x Spark engine not available: PySpark is not installed; 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          AI evals (stand-in AI)             14 golden cases, score 1.00 [2s]
+PASS          web build (type check + bundle)     [11s]
+PASS          web tests                          689 passed [26s]
+PASS          line endings
+NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
+NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
+PASS          scrub: home-folder paths
+PASS          scrub: files that must not travel
+PASS          scrub: notebooks with outputs
+PASS          scrub: licence and copyright
+------------------------------------------------------------------------
+RESULT: PASS (3 not observed)
+```
+
+| # | Status | Evidence |
+|---|---|---|
+| A8 | PASS | `web/src/components/sqlFlow.test.tsx`. Also in the app, in Chromium: the box of card read "on txn.pan_id = card.pan_id", and the box of stl named both of its join columns. The names `onetimetransaction` and `adyen_settlement_detail` showed in full. The box of the result was moved with the mouse, and "Put the boxes back" showed |
+| A9 | PASS | `sqlFlow.test.tsx`. Also in the app, with a real mouse: a line pulled from the dot of txn to card made the join. A click on the dot and then on stl joined stl, and the page said that stl is joined on 2 of its 5 key columns. The end of a line on a dot, and the join from the keyboard, were seen in the tests only |
+
 ## Not observed, and who checks it
 - The Spark tests, and a grouped mapping run on Spark -> data engineer, on a machine with PySpark. Only the compiled Spark
   SQL was checked here.
