@@ -1,4 +1,4 @@
-"""The load rules an object spec uses, as short ids (D221). A shared test case has the rules of its spec, so the cases
+"""The load rules an object spec uses, as short ids (D223). A shared test case has the rules of its spec, so the cases
 that say something about an object are the ones whose rules the object uses too."""
 
 from __future__ import annotations

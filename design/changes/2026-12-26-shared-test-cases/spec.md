@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-26)
 - Status: approved 2026-12-26
-- Decisions: adds D221; relies on D61, D64, D205, D214, D220
+- Decisions: adds D223; relies on D61, D64, D205, D214, D220
 
 ## Design
 - Spec fields: none. A case uses an object spec as it is.
@@ -62,7 +62,7 @@
 - deploy-through-iris: nothing calls LUMEN; the pack is a folder of files.
 - company-free, data-standards: synthetic rows only; column names come from the settings written in `index.json`.
 - plain-language: titles, messages and the guide are in plain English.
-- decisions-log: D221.
+- decisions-log: D223.
 
 ## Risks and rollback
 - The pack makes `make verify` longer, most of all on Spark. The random case is kept to 40 keys.
