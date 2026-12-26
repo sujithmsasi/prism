@@ -167,7 +167,7 @@ function ticked(spec: ModelSpec, alias: string, columns: string[], on: boolean):
     const gone = m.columns.filter((c) => columns.some((col) => copies(c, alias, col)));
     if (!gone.length) return spec;
     const left = m.columns.filter((c) => !gone.includes(c));
-    return { ...spec, key: spec.key.filter((k) => left.some((c) => c.name === k)), build: { ...spec.build, mapping: { ...m, columns: left } } };
+    return { ...spec, key: spec.key.filter((k) => !gone.some((c) => c.name === k)), build: { ...spec.build, mapping: { ...m, columns: left } } };
   }
   const added = [...m.columns];
   for (const column of columns.filter((col) => !isTicked(m, alias, col))) {

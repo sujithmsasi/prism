@@ -34,16 +34,16 @@ export function ColumnTicks({ spec, setSpec, columnsOf }: { spec: ModelSpec; set
               <div className="flex items-center gap-2">
                 <div className="min-w-0 flex-1">
                   <div className="truncate" title={`${i.alias} (${i.ref})`}><Mono className="text-sm font-medium">{i.alias}</Mono> <span className="text-xs text-muted-foreground">({i.ref})</span></div>
-                  <div className="truncate text-xs text-muted-foreground">{joined ? `${chosen(i.alias, i.columns)} of ${i.columns.length} chosen` : `Join ${i.alias} first. Then its columns can be chosen.`}</div>
+                  <div className="truncate text-xs text-muted-foreground">{joined ? `${chosen(i.alias, i.columns)} of ${i.columns.length} chosen` : chosen(i.alias, i.columns) ? `${i.alias} is not joined. Join it, or take its columns out.` : `Join ${i.alias} first. Then its columns can be chosen.`}</div>
                 </div>
                 <Button size="sm" variant="ghost" disabled={!joined} onClick={() => setSpec(tickAll(spec, i.alias, i.columns, true))} aria-label={`All columns of ${i.alias}`}>All</Button>
-                <Button size="sm" variant="ghost" disabled={!joined} onClick={() => setSpec(tickAll(spec, i.alias, i.columns, false))} aria-label={`No columns of ${i.alias}`}>None</Button>
+                <Button size="sm" variant="ghost" disabled={!chosen(i.alias, i.columns)} onClick={() => setSpec(tickAll(spec, i.alias, i.columns, false))} aria-label={`No columns of ${i.alias}`}>None</Button>
               </div>
               <ul className="mt-1 max-h-48 space-y-0.5 overflow-auto">
                 {shown.map((c) => (
                   <li key={c}>
                     <label className="flex items-center gap-2 rounded px-1 py-0.5 font-mono text-xs hover:bg-muted">
-                      <input type="checkbox" checked={isTicked(m, i.alias, c)} disabled={!joined} onChange={(e) => setSpec(tickColumn(spec, i.alias, c, e.target.checked))} aria-label={`${i.alias}.${c}`} />
+                      <input type="checkbox" checked={isTicked(m, i.alias, c)} disabled={!joined && !isTicked(m, i.alias, c)} onChange={(e) => setSpec(tickColumn(spec, i.alias, c, e.target.checked))} aria-label={`${i.alias}.${c}`} />
                       <span className="truncate" title={c}>{c}</span>
                     </label>
                   </li>
