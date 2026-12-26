@@ -1621,9 +1621,14 @@ export interface StepPreview {
   suggestions?: { keep: StepKeep; message: string }[];
 }
 
+export type JoinOp = "=" | "<>" | "<" | "<=" | ">" | ">=";
+
+/** One comparison of a join: `left op input.right`, or `value op input.right` with a fixed value (D225). */
 export interface JoinKey {
-  left: string;
+  left?: string | null;
   right: string;
+  op?: JoinOp;
+  value?: string | null;
 }
 
 export interface ModelJoin {
@@ -1632,10 +1637,14 @@ export interface ModelJoin {
   on: JoinKey[];
 }
 
+/** How a target column of a mapping adds up the rows of a group (D223). `own`: its expression holds the total. */
+export type ColumnTotal = "sum" | "count" | "count_distinct" | "min" | "max" | "avg" | "own";
+
 export interface TargetColumn {
   name: string;
   expr: string;
   description?: string | null;
+  total?: ColumnTotal | null;
 }
 
 export interface ModelMapping {

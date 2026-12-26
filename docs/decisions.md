@@ -1747,6 +1747,51 @@ Revisit if: the visual mapping gets join conditions that are not `column = colum
 Why: a person reads from left to right, so the place to choose from comes first and the result after it. This is the order of a transfer list in the common design systems, and of a shop page with its cart on the right. With the picked inputs on the left, the page opened on an empty box and the first thing to press was at the far side.
 Revisit if: PRISM is shown in a right-to-left language; then the halves swap with the reading direction.
 
+## D223. A visual mapping can give totals for each group
+- **A target column can be a total.** The column has `total`: `sum`, `count`, `count_distinct`, `min`, `max`, `avg`, or `own` when its expression already holds the total, such as `SUM(a) / COUNT(*)`. A column with no total is a plain value, so every older spec loads and is written as before.
+- **The other columns say what a group is.** When a mapping has a total, `compile_mapping` adds `GROUP BY` with the expressions of the columns that have none. A fixed value (a number, a text in quotes) is left out, and the same expression is there once. With no such column, the model is one row of totals. The SQL is plain, so the local engine and Spark run the same text.
+- **A total is never a key column.** Core refuses it, and the page takes a column out of the key when it becomes a total. One button makes the grouped columns the key.
+- **A total typed into a plain column is named in plain words.** `mapping_problem` finds `SUM()` and the like in a column with no total, before the engine runs, and says what to choose. A running total (`OVER`) is a plain value.
+- On the page, each target column has a "Total" choice. "Count of rows" needs no expression. A note above the columns says what one row of the model is.
+Why: a table with one row for each merchant and card scheme is the usual next step after a join. On the Visual tab it could not be made. `SUM()` typed in a column gave the engine's own error about `GROUP BY`, and the person had to move the whole model to the Steps tab or to SQL.
+Alternatives: find the totals from the text of each expression, with no field. The page shows the SQL without a round trip, so it would need its own reader of SQL, and the two readers would differ. A separate list of group columns in the mapping. It says the same thing twice, and the two lists can disagree.
+Extends: D50 (visual mapping), D115 (the Aggregate step, which stays for models in steps).
+Revisit if: a filter on a total is needed on the Visual tab, or the model runner of LUMEN refuses a spec with `total` (it runs the compiled SQL).
+
+## D224. The columns of a visual mapping are chosen with ticks
+- **"Choose columns" sits above the target columns.** It shows each input with its columns and a tick box. A tick adds the column as a target column, `short_name.column`. When another target column has its name, the new one is named `short_name_column`.
+- **Without the tick the column goes**, also from the key. Only a plain copy of the column is removed. A worked-out column that reads it, and a total of it, stay.
+- "All" and "None" do the same for every column of one input. A search box narrows the lists. The columns of an input that is not joined yet cannot be ticked, and the list says to join it first.
+- Nothing changes in the spec. The ticks only edit the target columns of the draft (`modelEdit.tickColumn`, `tickAll`, `ColumnTicks.tsx`).
+Why: the suggestion maps every column of every input, 38 in a model of three tables. A person who wanted eleven of them clicked the bin 27 times. With the list it is "None" for an input and a tick for each column that is wanted.
+Alternatives: a suggestion that maps no column. A copy of the primary input is the most common start, and the person would add each column by hand. A tick box on each row of the target columns with one "Remove ticked" button. It helps to remove, but not to add.
+Extends: D50 (visual mapping), D223.
+Revisit if: inputs with hundreds of columns make the lists slow.
+
+## D225. A join of a visual mapping can compare with a fixed value or with another sign
+- **A pair of a join has a sign.** `op` is `=`, `<>`, `<`, `<=`, `>` or `>=`, and `=` when it is left out. The pair reads `left op joined.right`, so a range is two pairs: `txn.paid_at >= rate.valid_from` and `txn.paid_at < rate.valid_to`.
+- **A pair can compare with a fixed value.** `value` takes the place of `left`: a number, a text in quotes, a date such as `DATE '2026-01-31'`, a parameter such as `:business_date`, true or false. Core refuses anything else, so no other SQL gets into a join this way. An empty value is not one of them, because it never matches.
+- A spec with neither field is written as before: `op` is left out while it is `=`.
+- **The join notes of Verify use the same condition** (`Join.condition`), so "rows with no match" counts what the join really does.
+- **A new primary input** (D221) turns the sign round with the join: `<` becomes `>`. A fixed value of a turned join compares a column of the input that the join brought in. It moves to the join that brings that input in now. When that input is the new primary one, no join brings it in, and the value becomes a filter, where the person sees it.
+- On the page, the left list of a pair ends with "A fixed value", and a box for the value shows. A typed text gets its quotes when the box is left. A small list between the two sides has the sign.
+Why: two usual joins could not be made on the Visual tab. One is a lookup with a condition, such as only the active card, or only rows of one record type. The other is a range, such as the rate that was valid on the day of the payment. Both needed the Steps tab or SQL.
+Alternatives: a free SQL condition on each join. It is the most open, but the page could no longer offer columns, turn a join round, or keep other SQL out. A `within` range as in the join step (D115). It covers ranges only, and only with both ends inside.
+Extends: D50, D221; answers the "Revisit if" of D221.
+Revisit if: a join needs a worked-out value on one side, such as `upper(a.code) = b.code`. That is the join step today. Or the model runner of LUMEN refuses a spec with `op` or `value` (it runs the compiled SQL).
+
+## D226. The flow picture names the join columns, shows names in full, and makes a join from a drawn line
+- **A box names what its table is joined on.** A joined input has one line for each condition, "on" for the first and "and" for the others. Past three lines, the last one counts the rest, and the hover text has them all. A model written in SQL gets the same lines from the parts that core reads (D197).
+- **The size of a box comes from its text.** All boxes of a picture are as wide as the longest name needs, between 178 and 340 px. A box with join lines is taller. Nothing is measured on the page, so the layout is the same in a test and in a browser.
+- **A box can be moved** with the mouse. Its lines follow. "Put the boxes back" shows once a box has moved. The places are kept only while the picture has the same boxes, and they are not saved with the model.
+- **On the Visual tab the picture is drawn from the mapping itself** (`mappingNodes`), with no call to core. It shows as soon as the model has inputs, before the first target column.
+- **A line pulled from the dot of one input to another makes a join** (`joinByLine`). The input that is not in the mapping yet is joined to the other one, as a left join on every key column of that input that has the same name on the other side. With no such column, it starts on the one pair of a join added by hand (D221). The page says so when the join does not have the whole key, because such a join can give more rows than it should. "Suggest joins and columns" stays the way to let core look for the columns (D50). A click on the dot and then on the other input does the same, also from the keyboard. The line can end on the box or on its dot. When both inputs are in the mapping, or neither is, no join is made and the page says why.
+Why: the picture showed that tables were joined but not on what, so a reader still had to read the list of joins. Long table names were cut in a box of a fixed size. A picture with many inputs could not be put in order. A join had to be made in a form below the picture, and the picture came only after the first column.
+Alternatives: a graph library with drag and connect built in. It is a new dependency for one picture, and the layout is small. Saving the places of the boxes with the model. A spec would then carry the look of a page, and every engine reads the spec. A line that changes a join that is there already. A wrong pull would then change a join without a word; the list of joins stays the one place for that.
+Extends: D197, D221, D225.
+Revisit if: people want the places of the boxes kept between visits (then keep them in the browser, not in the spec). Or a picture has so many inputs that it needs zoom.
+
+
 ## Open
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader
