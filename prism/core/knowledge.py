@@ -1,4 +1,4 @@
-"""Knowledge notes (D221): short notes on how the business and a source system work, that a person approves.
+"""Knowledge notes (D225): short notes on how the business and a source system work, that a person approves.
 
 A note is one text file: a block of fields at the top, then the text. A person can read it without PRISM. Its id is
 `<area>/<name>`, made from the first title, and it never changes. A note says how something works. The meaning of a term

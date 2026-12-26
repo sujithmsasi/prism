@@ -573,7 +573,7 @@ def _expand_stub(ws: Settings, reply: Any) -> Any:
 
 
 def _approve_notes(ws: Settings, note_ids: list[str]) -> None:
-    """The starter notes that a case needs approved (D221). The throwaway workspace starts with no notes."""
+    """The starter notes that a case needs approved (D225). The throwaway workspace starts with no notes."""
     from prism.core import knowledge
 
     for area in sorted({n.split("/")[0] for n in note_ids}):

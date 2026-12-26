@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The Knowledge page (D221): starter notes come in as drafts, a person approves a note, and the search finds it.
+// The Knowledge page (D225): starter notes come in as drafts, a person approves a note, and the search finds it.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

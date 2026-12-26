@@ -120,7 +120,7 @@ export const href = {
   tour: () => "#/tour",
   newDomain: () => "#/new-domain",
   activity: (kind?: string) => `#/activity${kind ? `?kind=${kind}` : ""}`,
-  /** The knowledge notes (D221): the list, one note, or the form for a new one. */
+  /** The knowledge notes (D225): the list, one note, or the form for a new one. */
   knowledge: (note?: string | null) => `#/knowledge${note ? `?${new URLSearchParams({ note })}` : ""}`,
   newNote: () => "#/knowledge/new",
   logs: (params?: { level?: string | null; request?: string | null; q?: string | null }) => {

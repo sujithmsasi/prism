@@ -4,7 +4,7 @@ title: Ask PRISM answers from an approved knowledge note and names it
 input:
   question: In the Adyen settlement details report, is one row one payment? Can I count the rows to count payments?
   context: {page: object, domain: finance_accounting, object: adyen_settlement_detail}
-  # starter notes that the case approves first (D221); the workspace of an eval starts with no notes
+  # starter notes that the case approves first (D225); the workspace of an eval starts with no notes
   approved_notes: [payments/one_row_is_one_entry_not_one_payment, payments/the_journal_type_says_what_an_entry_is]
 expect:
   tools: [[search_knowledge]]

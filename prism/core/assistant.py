@@ -584,7 +584,7 @@ class _Session:
     def t_read_doc(self, path: str, heading: str | None = None) -> Any:
         return read_doc(self.settings, path, heading)
 
-    # knowledge notes (D221): only what a person approved
+    # knowledge notes (D225): only what a person approved
     def t_search_knowledge(self, query: str, system: str | None = None, object: str | None = None,
                            columns: list[str] | None = None) -> Any:
         try:

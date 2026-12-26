@@ -1,4 +1,4 @@
-// Knowledge notes (D221): short notes on how the business and a source system work. A person approves each one,
+// Knowledge notes (D225): short notes on how the business and a source system work. A person approves each one,
 // and Ask PRISM uses only approved notes.
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

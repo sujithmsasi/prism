@@ -53,7 +53,7 @@ class Settings:
     day_check: dict[str, Any] = field(default_factory=dict)  # the day_check: block: skip_sources (D204)
     models: dict[str, Any] = field(default_factory=dict)  # the models: block: changed_rows_limit (D192)
     glossary: dict[str, Any] = field(default_factory=dict)  # the glossary: block: folder, source and headings (D195)
-    knowledge: dict[str, Any] = field(default_factory=dict)  # the knowledge: block: folder, check_again_months (D221)
+    knowledge: dict[str, Any] = field(default_factory=dict)  # the knowledge: block: folder, check_again_months (D225)
 
     def col(self, logical: str) -> str:
         """Physical name of a landing column, for example col('batch_id')."""

@@ -1,4 +1,4 @@
-"""The routes of the knowledge notes (D221). They only call prism/core/knowledge.py."""
+"""The routes of the knowledge notes (D225). They only call prism/core/knowledge.py."""
 
 import pytest
 from fastapi.testclient import TestClient

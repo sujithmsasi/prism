@@ -13,7 +13,7 @@ Small commits, each green except the failing-test commits.
 4. Core: `prism/core/knowledge.py`, the starter notes, the `knowledge:` block in config
 5. The assistant tools, the routes and the command
 6. The Knowledge page and its link in the side menu
-7. Decision D221 in `docs/decisions.md`, `docs/knowledge.md`, the repo map
+7. Decision D225 in `docs/decisions.md`, `docs/knowledge.md`, the repo map
 8. `make verify`, test record, pull request
 
 ## Dependencies

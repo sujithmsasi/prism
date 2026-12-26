@@ -1730,7 +1730,7 @@ Alternatives: guess one meaning for `IST`. A wrong guess moves a time by hours, 
 Extends: D29 (AI draft), D130 (names from a sample file).
 Revisit if: a source sends local times without a time zone column. Then a column needs a fixed time zone of its own.
 
-## D221. A knowledge note is a text file that a person approves, and only approved notes reach the AI
+## D225. A knowledge note is a text file that a person approves, and only approved notes reach the AI
 - **What a note is.** A short text on how the business or a source system works: "one row of this report is one entry, not one payment". It has a title, a kind (industry, company, learned in PRISM, technology), what it is about (source systems, objects, columns), the glossary terms it uses, and its source. A note says how something works. The meaning of a term stays in the glossary (D195), and the note names the term by its id.
 - **One text file for each note.** A block of fields at the top, then the text, in `<area>/<name>.md`. The id is `<area>/<name>`, made from the first title, and it never changes. A person can read the file without PRISM, and any other tool can read the folder.
 - **Three states.** A draft is in `<warehouse>/_prism/knowledge/drafts`. An approved note is in the folder named by `knowledge.folder` in config, which can be a folder of a private repository. A retired note stays in that folder with its reason. A change to an approved note is a draft with the same id, and the approved text stays in use until a person approves the change. A file in the notes folder counts only when it says approved or retired.
@@ -1745,7 +1745,7 @@ Extends: D100 (assistant), D195 (glossary).
 Revisit if: the notes grow past about 500 pages, a search takes more than half a second, or good notes are missed by the word search. Then a managed search service can read the same folder, and the files stay the main copy.
 
 ## Open
-- Knowledge notes (D221): which role may approve a note of each kind, and whether the writer may approve their own note; whether short notes may be made from each public source; who commits the notes folder to its repository; notes in AI drafts of objects, requests and models, with a test that shows they help
+- Knowledge notes (D225): which role may approve a note of each kind, and whether the writer may approve their own note; whether short notes may be made from each public source; who commits the notes folder to its repository; notes in AI drafts of objects, requests and models, with a test that shows they help
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader
 - Code lists (D218): which codes come first, and who in the business agrees on the standard values

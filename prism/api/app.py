@@ -951,7 +951,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def glossary_term_delete(domain: str, term: str) -> dict[str, Any]:
         return _glossary(glossary.delete_term, domain, term)
 
-    # Knowledge notes (D221) --------------------------------------------------------------------------
+    # Knowledge notes (D225) --------------------------------------------------------------------------
     def _knowledge(call: Any, *args: Any, **kwargs: Any) -> Any:
         try:
             return call(settings, *args, **kwargs)

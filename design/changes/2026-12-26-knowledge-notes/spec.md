@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-26)
 - Status: approved 2026-12-26
-- Decisions: adds D221; relies on D100 (assistant), D154 (sensitive data), D195 (glossary)
+- Decisions: adds D225; relies on D100 (assistant), D154 (sensitive data), D195 (glossary)
 
 ## Design
 - Spec fields: none. A note is not part of a spec, so it makes no spec version and never reaches LUMEN.
@@ -61,7 +61,7 @@ Each line is one observable check: given a state, when an action, then a result.
 - company-free: the starter notes hold facts of a public report format, in our own words, with a link.
 - specs-from-the-ui: no spec changes. Notes are written in the page, not by hand in a file.
 - engines-and-providers: no engine. The assistant tools work with every LLM provider.
-- decisions-log: D221.
+- decisions-log: D225.
 
 ## Risks and rollback
 - A wrong note that is approved gives wrong answers with a source beside them. So only a person approves, the page shows

@@ -228,7 +228,7 @@ export interface ColumnImpact {
   unclear: string[];
 }
 
-// Knowledge notes (D221) --------------------------------------------------------------------------
+// Knowledge notes (D225) --------------------------------------------------------------------------
 
 export type NoteKind = "industry" | "company" | "learned" | "technology";
 export type NoteStatus = "draft" | "approved" | "retired";

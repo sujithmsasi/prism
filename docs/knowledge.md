@@ -1,4 +1,4 @@
-# Knowledge notes (D221)
+# Knowledge notes (D225)
 
 A knowledge note is a short text on how the business or a source system works. A person writes it with its source, and
 a person approves it. After that everybody finds it on the Knowledge page, and Ask PRISM answers from it and names

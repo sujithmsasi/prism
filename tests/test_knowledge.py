@@ -1,4 +1,4 @@
-"""Knowledge notes (D221): plain text files, a person approves them, and only approved notes reach the AI."""
+"""Knowledge notes (D225): plain text files, a person approves them, and only approved notes reach the AI."""
 
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
