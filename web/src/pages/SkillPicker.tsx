@@ -1,6 +1,7 @@
+import type { ReactNode } from "react";
 import { AlertTriangle, Check, Sparkles } from "lucide-react";
 import type { ModelSkill } from "@/api";
-import { Callout } from "@/components/page";
+import { Callout, Mono } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -15,6 +16,14 @@ export const skillsFor = (skills: ModelSkill[], layer: string) => skills.filter(
 /** The example may go into the box while the person has typed nothing there: it is empty, or holds an example still (D221). */
 export const canTakeExample = (prompt: string, skills: ModelSkill[]) =>
   !prompt.trim() || skills.some((s) => s.example === prompt.trim());
+
+/** Text of a skill file, with a name between backticks shown as code: "A `source_system` column". */
+function withNames(text: string): ReactNode[] {
+  return text.split("`").map((part, i) => (i % 2 ? <Mono key={i}>{part}</Mono> : part));
+}
+
+/** The instructions as paragraphs. A skill file breaks its lines for the editor, and the page wraps them itself. */
+const paragraphs = (text: string) => text.split(/\n\s*\n/).map((p) => p.replace(/\s*\n\s*/g, " ").trim()).filter(Boolean);
 
 /** One list of skills, and under it what the chosen skill is for and what the draft will have (D221).
  *  All text comes from the skill file, through `GET /api/model-skills`. */
@@ -46,7 +55,7 @@ export function SkillPicker({ skills, value, onChange, layer, tables, onUseExamp
       </Select>
       {chosen && (
         <section aria-label={`About the skill ${chosen.title}`} className="space-y-3 rounded-lg border bg-muted/30 p-4">
-          <p className="text-sm">{chosen.description}</p>
+          <p className="text-sm">{withNames(chosen.description)}</p>
           <div className="grid gap-x-6 gap-y-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.3fr)]">
             <Part title="Use it when">{chosen.use_when}</Part>
             <Part title="It needs">{chosen.needs}</Part>
@@ -56,7 +65,7 @@ export function SkillPicker({ skills, value, onChange, layer, tables, onUseExamp
                 {chosen.gives.map((line) => (
                   <li key={line} className="flex items-start gap-2">
                     <Check className="mt-0.5 size-3.5 shrink-0 text-success" aria-hidden />
-                    <span>{line}</span>
+                    <span>{withNames(line)}</span>
                   </li>
                 ))}
               </ul>
@@ -69,7 +78,7 @@ export function SkillPicker({ skills, value, onChange, layer, tables, onUseExamp
           )}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t pt-3">
             <PartTitle>For example</PartTitle>
-            <span className="min-w-0 flex-1 basis-80 text-sm italic text-foreground/80">“{chosen.example}”</span>
+            <span className="min-w-0 flex-1 basis-80 text-sm italic text-foreground/80">“{withNames(chosen.example)}”</span>
             {onUseExample && (
               <Button variant="outline" size="sm" onClick={() => onUseExample(chosen.example)}>
                 <Sparkles /> Use this example
@@ -79,7 +88,9 @@ export function SkillPicker({ skills, value, onChange, layer, tables, onUseExamp
           <details className="text-sm">
             <summary className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground">Show what the agent is told</summary>
             <p className="mt-1 text-xs text-muted-foreground">These are the instructions the agent gets with your words. They are written for the agent, so they use SQL terms.</p>
-            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3 font-mono text-xs leading-5">{chosen.instructions}</pre>
+            <div className="mt-2 max-h-64 space-y-2 overflow-auto rounded-md bg-muted p-3 font-mono text-xs leading-5">
+              {paragraphs(chosen.instructions).map((text) => <p key={text}>{text}</p>)}
+            </div>
           </details>
         </section>
       )}
@@ -95,7 +106,7 @@ function Part({ title, children }: { title: string; children: string }) {
   return (
     <div>
       <PartTitle>{title}</PartTitle>
-      <p className="mt-1 text-sm">{children}</p>
+      <p className="mt-1 text-sm">{withNames(children)}</p>
     </div>
   );
 }

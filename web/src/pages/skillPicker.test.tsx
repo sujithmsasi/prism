@@ -128,11 +128,23 @@ describe("the Skill list", () => {
     expect(screen.queryByText(/This skill needs/)).toBeNull();
   });
 
-  it("keeps what the agent is told behind one line", () => {
-    render(<Picker layer="base" />);
-    const told = screen.getByText("Show what the agent is told").closest("details") as HTMLDetailsElement;
-    expect(told.open).toBe(false);
-    expect(told.textContent).toContain("Told to the agent for conform_and_join.");
+  it("keeps what the agent is told behind one line, as paragraphs that the page wraps", () => {
+    const told = "Build one table\nfrom the inputs.\n\nAdd a rule.";
+    render(<SkillPicker skills={[skill("conform_and_join", "Conform and join", ["base"], { instructions: told })]} value="conform_and_join" onChange={() => {}} layer="base" tables={1} />);
+    const fold = screen.getByText("Show what the agent is told").closest("details") as HTMLDetailsElement;
+    expect(fold.open).toBe(false);
+    expect(within(fold).getByText("Build one table from the inputs.").tagName).toBe("P");
+    expect(within(fold).getByText("Add a rule.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Use this example" })).toBeNull(); // the page did not offer it
+  });
+
+  it("shows a column name of the skill text in code letters, without the marks around it", () => {
+    const one = skill("stack_sources", "Stack similar sources", ["base"], { gives: ["A `source_system` column that says where each row came from."], example: "Keep the newest row by `updated_at`." });
+    render(<SkillPicker skills={[one]} value="stack_sources" onChange={() => {}} layer="base" tables={2} />);
+    expect(screen.getByText("source_system").className).toContain("font-mono");
+    expect(screen.getByText("updated_at").className).toContain("font-mono");
+    expect(about().textContent).toContain("A source_system column that says where each row came from.");
+    expect(about().textContent).not.toContain("`");
   });
 
   it("offers the example only while the box has none of the person's words", () => {
