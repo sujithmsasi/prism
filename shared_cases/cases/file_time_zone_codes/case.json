@@ -4,6 +4,7 @@
   "title": "A time is read with the time zone code or offset in its own row",
   "rules": [
     "datalake:scd2",
+    "effective_date:arrival",
     "load:incremental_file",
     "source:file_csv",
     "time_zone:column"

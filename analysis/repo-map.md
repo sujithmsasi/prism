@@ -18,7 +18,7 @@ runs the jobs in AWS and IRIS gates releases; both are separate repositories.
 | `prism/mcp/`, `prism/agents/onboard/` | Placeholders for the MCP server and agent; empty today |
 | `web/src/` | React app: `pages/` (one file per screen), `editor/` (spec editor), `assistant/`, `components/`, `tour/` (the guided tour, D200), `api.ts` |
 | `specs/finance_accounting/` | `_domain.yaml`, objects per system (`adyen`, `aps`, `bank_gateway`, `customer_mdm`, `fin`, `treasury`), `models/` |
-| `data/synthetic/` | Generators: `catalog_seed` (seeded specs), `generate` (Adyen), `qlik_cdc`, `dms_cdc`, `mdm_json` (customer export of any size), `sample_db`, `payouts`, `change_stories` and `shared_cases` (inputs of the shared test cases, D221) |
+| `data/synthetic/` | Generators: `catalog_seed` (seeded specs), `generate` (Adyen), `qlik_cdc`, `dms_cdc`, `mdm_json` (customer export of any size), `sample_db`, `payouts`, `change_stories`, `shared_cases` and `case_specs/` (inputs of the shared test cases, D221) |
 | `skills/` | Runtime skills the AI drafter and assistant read (Adyen report, file CSV, platform standards, business glossary, data governance, data classification) |
 | `prism/core/model_skills/` | Modelling agent skills (latest record, conform and join, reconcile, golden record) |
 | `.claude/skills/`, `.claude/agents/` | Development standards, reviewer and verifier (D105) |

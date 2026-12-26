@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -134,14 +135,15 @@ def read_pack(folder: Path | None = None) -> Pack:
 def expected_rows(folder: Path, case: Case, step: int, table: str) -> list[dict[str, Any]]:
     """The rows that must be in a table after a step. Steps count from 1."""
     path = folder / "cases" / case.name / case.steps[step - 1].tables[table]
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line]
 
 
 def digest_of(case_folder: Path) -> str:
     """One checksum for a case: the name and the bytes of each of its files. A release that passed a case names it."""
+    names = sorted(p.relative_to(case_folder).as_posix() for p in case_folder.rglob("*") if p.is_file())
     total = hashlib.sha256()
-    for path in sorted(p for p in case_folder.rglob("*") if p.is_file()):
-        total.update(f"{path.relative_to(case_folder).as_posix()}\n{hashlib.sha256(path.read_bytes()).hexdigest()}\n".encode())
+    for name in names:  # sorted as text, so the order is the same on every system
+        total.update(f"{name}\n{hashlib.sha256((case_folder / name).read_bytes()).hexdigest()}\n".encode())
     return total.hexdigest()
 
 
@@ -224,14 +226,12 @@ def run_case(pack: Pack, case: Case, engine_name: str, work: Path, spark: dict[s
 
 
 def _table_difference(where: str, expected: list[dict[str, Any]], found: list[dict[str, Any]]) -> str | None:
-    """One sentence on a table that is not as expected, with the first rows of each kind."""
-    want, have = [row_line(r) for r in expected], [row_line(r) for r in found]
-    missing = [line for line in want if line not in set(have)]
-    extra = [line for line in have if line not in set(want)]
-    if not missing and not extra:
-        if len(want) == len(have):
-            return None
-        return f"{where}: {len(have)} rows are there, and {len(want)} were expected. Some rows are there twice."
+    """One sentence on a table that is not as expected, with the first rows of each kind. A row that must be there
+    twice must be there twice."""
+    want, have = Counter(row_line(r) for r in expected), Counter(row_line(r) for r in found)
+    if want == have:
+        return None
+    missing, extra = sorted((want - have).elements()), sorted((have - want).elements())
     text = f"{where}: {len(missing)} expected rows are missing, and {len(extra)} rows are not expected."
     if missing:
         text += " Missing: " + " ".join(missing[:SHOWN])
@@ -263,6 +263,18 @@ def differences(pack: Pack, case: Case, results: list[StepResult]) -> list[str]:
 def check_case(pack: Pack, case: Case, engine_name: str, work: Path, spark: dict[str, Any] | None = None) -> list[str]:
     """Run a case on an engine and say what differs from its expected rows."""
     return differences(pack, case, run_case(pack, case, engine_name, work / case.name, spark))
+
+
+def check_pack(pack: Pack, engine_name: str, work: Path, names: list[str] | None = None,
+               spark: dict[str, Any] | None = None) -> dict[str, list[str]]:
+    """Run the cases of a pack, or only the named ones, and give what differs for each. A name that is not a case of
+    the pack is refused, so a mistyped name never looks like a pass."""
+    known = [case.name for case in pack.cases]
+    unknown = [name for name in names or [] if name not in known]
+    if unknown:
+        raise PackError(f"There is no shared test case named {', '.join(unknown)}. The cases are: {', '.join(known)}")
+    return {case.name: check_case(pack, case, engine_name, work, spark)
+            for case in pack.cases if not names or case.name in names}
 
 
 # Writing -------------------------------------------------------------------------------------------------------------

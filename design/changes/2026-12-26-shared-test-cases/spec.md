@@ -7,7 +7,7 @@
 ## Design
 - Spec fields: none. A case uses an object spec as it is.
 - The pack: `shared_cases/` at the root of the repository, contract `prism-shared-cases/v1`.
-  - `index.json`: the contract, the column settings (landing, SCD2 and audit names, flags, open end), and one entry
+  - `index.json`: the contract, the column settings (landing and SCD2 names, flags, open end), and one entry
     for each case: name, title, rules and digest.
   - `cases/<name>/case.json`: the steps in order (file, time of the run, business date, status and row counts that
     must come out) and the columns that are compared in each table.
@@ -18,7 +18,7 @@
   - The digest of a case is a SHA-256 over the names and the bytes of its files, so a release can say exactly which
     version of a case it passed.
 - Core:
-  - `prism/core/case_rules.py`: `rules_of(spec)` gives the rule ids an object spec uses (`source:cdc/qlik`,
+  - `prism/core/case_rules.py`: `rules_of(spec)` gives the rule ids an object spec uses (`source:cdc`,
     `load:full_file`, `datalake:scd2`, `base:scd2`, `time_zone:column`, and so on). A case's rules are worked out
     from its spec with the same function.
   - `prism/core/shared_cases.py`: Pydantic models of the pack (`extra="forbid"`), `read_pack`, `run_case` (loads the
@@ -26,7 +26,8 @@
     `differences` (what is not as expected, in plain words), `write_pack` (runs each case on the local engine and
     writes the folder), `digest_of`.
   - `data/synthetic/shared_cases.py`: what goes into each case: the spec, the files and the steps. It reuses the
-    generators (`generate`, `qlik_cdc`, `dms_cdc`) and the 21 change stories.
+    generators (`generate`, `qlik_cdc`, `dms_cdc`) and the 21 change stories, and keeps its own copy of the four specs
+    (`data/synthetic/case_specs/`), so a seeded spec can change without changing a case.
 - API and CLI: `python -m prism cases write` writes the pack again; `python -m prism cases check [--engine local|spark]`
   runs it and prints each case with PASS or the first differences. No API route.
 - UI: none.
@@ -64,7 +65,7 @@
 - decisions-log: D221.
 
 ## Risks and rollback
-- The pack makes `make verify` longer, most of all on Spark. The random case is kept to 100 keys.
+- The pack makes `make verify` longer, most of all on Spark. The random case is kept to 40 keys.
 - A change of a load rule changes expected rows. That is the point: the diff shows it, and the digest of the case
   changes, so a release that passed the old version no longer counts.
 - Rollback: delete `shared_cases/`, the two modules, the command and the tests. No table, spec or job config changes.

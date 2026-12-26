@@ -4,6 +4,7 @@
   "title": "A corrected file: a changed row gets a new version, and a row that is gone stays",
   "rules": [
     "datalake:scd2",
+    "effective_date:arrival",
     "load:incremental_file",
     "source:file_csv",
     "time_zone:column"

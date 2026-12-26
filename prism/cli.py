@@ -437,20 +437,15 @@ def cmd_cases(args, settings: Settings) -> int:
             print(f"Wrote {len(pack.cases)} cases to {folder}. Look at the changes with git diff before you commit them.")
             return 0
         try:
-            pack = shared_cases.read_pack(folder)
+            found = shared_cases.check_pack(shared_cases.read_pack(folder), args.engine, Path(work), args.case, settings.spark)
         except shared_cases.PackError as exc:
             print(exc, file=sys.stderr)
             return 2
-        failed = 0
-        for case in pack.cases:
-            if args.case and case.name not in args.case:
-                continue
-            found = shared_cases.check_case(pack, case, args.engine, Path(work), settings.spark)
-            failed += bool(found)
-            print(f"{'FAIL' if found else 'PASS'}  {case.name}")
-            for line in found:
-                print(f"      {line}")
-    return 1 if failed else 0
+    for name, lines in found.items():
+        print(f"{'FAIL' if lines else 'PASS'}  {name}")
+        for line in lines:
+            print(f"      {line}")
+    return 1 if any(found.values()) else 0
 
 
 def cmd_glossary(args, settings: Settings) -> int:

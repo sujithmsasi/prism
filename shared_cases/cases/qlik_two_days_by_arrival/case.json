@@ -4,6 +4,7 @@
   "title": "The same two days, with versions dated by the time of the load",
   "rules": [
     "datalake:scd2",
+    "effective_date:arrival",
     "load:incremental_file",
     "source:cdc"
   ],

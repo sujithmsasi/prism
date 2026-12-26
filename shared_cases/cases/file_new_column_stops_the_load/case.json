@@ -4,6 +4,7 @@
   "title": "A file with a column that the spec does not have stops, and the tables stay",
   "rules": [
     "datalake:scd2",
+    "effective_date:arrival",
     "load:incremental_file",
     "source:file_csv",
     "time_zone:column"
