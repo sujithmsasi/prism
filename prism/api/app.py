@@ -152,6 +152,7 @@ class KnowledgeNoteSave(BaseModel):
 class KnowledgeNoteAsk(BaseModel):
     id: str
     reason: str | None = None  # why a note is retired
+    seen: str | None = None  # the hash of the draft that the person read, when they approve
 
 
 class KnowledgeStarter(BaseModel):
@@ -973,7 +974,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post("/api/knowledge/approve")
     def knowledge_approve(req: KnowledgeNoteAsk) -> dict[str, Any]:
-        return _knowledge(knowledge.approve, req.id, _signed_in())
+        return _knowledge(knowledge.approve, req.id, _signed_in(), req.seen)
 
     @app.post("/api/knowledge/retire")
     def knowledge_retire(req: KnowledgeNoteAsk) -> dict[str, Any]:
@@ -985,10 +986,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.get("/api/knowledge/search")
     def knowledge_search(q: str = "", system: str | None = None, object: str | None = None,
-                         column: list[str] = Query(default=[]), drafts: bool = False, limit: int = 5
+                         column: list[str] = Query(default=[]), every_state: bool = False, limit: int = 5
                          ) -> list[dict[str, Any]]:
         return _knowledge(knowledge.search, q, systems=[system] if system else [], objects=[object] if object else [],
-                          columns=column, drafts=drafts, limit=max(1, min(limit, 50)))
+                          columns=column, every_state=every_state, limit=limit)
 
     @app.post("/api/knowledge/starter")
     def knowledge_starter(req: KnowledgeStarter) -> dict[str, Any]:

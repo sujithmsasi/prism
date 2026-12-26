@@ -70,7 +70,7 @@ describe("side menu", () => {
     expect(groupLabels(nav)).toEqual(["Source data", "Build tables", "Run and check", "All domains"]);
     expect(nav.textContent).not.toMatch(/Recent/);
     const all = nav.querySelector('[data-nav-group="All domains"]') as HTMLElement;
-    expect([...all.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["Activity log", "AI use", "App logs", "Settings"]);
+    expect([...all.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["Knowledge", "Activity log", "AI use", "App logs", "Settings"]);
     const run = nav.querySelector('[data-nav-group="Run and check"]') as HTMLElement;
     expect(run.textContent).toContain("Run groups");
     expect(run.textContent).toContain("Workflows");

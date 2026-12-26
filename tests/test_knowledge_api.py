@@ -30,7 +30,11 @@ def test_a_note_goes_from_draft_to_approved_to_retired(client):
     assert refused.status_code == 422 and refused.json()["detail"] == "Write where this comes from before you approve it"
     assert client.put("/api/knowledge/note", json={"id": ROW_ID, "values": ROW}).json()["draft"]["written_by"] == name
     assert client.get("/api/knowledge/search", params={"q": "entry"}).json() == []
-    note = client.post("/api/knowledge/approve", json={"id": ROW_ID}).json()["note"]
+    found = client.get("/api/knowledge/search", params={"q": "entry", "every_state": "true", "limit": 500}).json()
+    assert [(h["id"], h["status"]) for h in found] == [(ROW_ID, "draft")]  # the Knowledge page finds drafts too
+    stale = client.post("/api/knowledge/approve", json={"id": ROW_ID, "seen": "000000000000"})
+    assert stale.status_code == 422 and "changed after you opened it" in stale.json()["detail"]
+    note = client.post("/api/knowledge/approve", json={"id": ROW_ID, "seen": found[0]["hash"]}).json()["note"]
     assert note["status"] == "approved" and note["approved_by"] == name
     hits = client.get("/api/knowledge/search", params={"q": "entry", "system": "adyen"}).json()
     assert [h["id"] for h in hits] == [ROW_ID] and hits[0]["source"] == SOURCE
@@ -41,6 +45,7 @@ def test_a_note_goes_from_draft_to_approved_to_retired(client):
     assert client.get("/api/knowledge/search", params={"q": "entry"}).json() == []
     seen = client.get("/api/knowledge").json()
     assert seen["counts"] == {"approved": 0, "draft": 0, "retired": 1} and seen["notes"][0]["status"] == "retired"
+    assert seen["limits"] == {"title": 120, "text": 4000}
 
 
 def test_a_draft_is_discarded_and_a_missing_note_is_not_found(client):

@@ -1,7 +1,7 @@
 # Knowledge notes (D221)
 
 A knowledge note is a short text on how the business or a source system works. A person writes it with its source, and
-another person approves it. After that everybody finds it on the Knowledge page, and Ask PRISM answers from it and names
+a person approves it. After that everybody finds it on the Knowledge page, and Ask PRISM answers from it and names
 it.
 
 ## What a note holds
@@ -29,6 +29,13 @@ A change to an approved note is a draft with the same id. The approved text stay
 change. Approval needs a signed-in person. The file keeps who wrote the note, who approved it and when. Six months after
 approval the note is marked "Check again", and it stays in use until a person looks.
 
+The page tells PRISM which draft the person read. When the draft changed after that, PRISM approves nothing and asks
+the person to read it again.
+
+A file in the notes folder counts only when its block says approved or retired. Any other file there is not used, and
+the Knowledge page lists it under "Some files cannot be read as notes". A file with a wrong field is listed there too,
+and the other notes work as before.
+
 ## Where the notes are kept
 
 The notes folder is `<warehouse>/_prism/knowledge/notes`, and Reset local data removes it. To keep the notes, name a
@@ -40,7 +47,11 @@ knowledge:
   check_again_months: 6
 ```
 
-PRISM writes the files. It does not commit them. Notes of an organisation never go into the PRISM repository.
+PRISM writes the files. It does not commit them. Notes of an organisation never go into the PRISM repository, so name
+a folder outside the PRISM folder. PRISM refuses a folder from a variable that is not set.
+
+A person who can write to the notes folder can write an approved note by hand. So keep the folder in a repository
+where every change is reviewed.
 
 ## One note as a file
 
@@ -68,9 +79,11 @@ Each line of the report is one journal entry. One payment can have many entries.
 
 ## Search
 
-`knowledge.search` reads the files each time. A note about the system, object or column asked about comes first. Then
-the words of the question count, and a word in the title counts more. Drafts and retired notes are never found, unless
-the Knowledge page asks for drafts. Each result has the id of the note and a hash of what it says. The hash changes only
+`knowledge.search` reads the files each time. A note about the system, object or column asked about comes before every
+note that is not. Then the words of the question count, and a word in the title counts more. A word fits a whole word
+of the note, or one part of a name: `journal` fits `journal_type`, and `fee` fits `fees`. Drafts and retired notes are
+never found. Only the Knowledge page asks for every state. A thousand notes of one page take about a third of a second.
+Each result has the id of the note and a hash of what it says. The hash changes only
 when the title, the text, the names or the source change.
 
 ```
@@ -83,6 +96,7 @@ python -m prism knowledge search "payout reference" --json
 
 Ask PRISM has two tools. `search_knowledge` takes the words of the question, and the system, object and columns when it
 knows them. `read_note` gives one approved note in full. Ask PRISM gives the title and the source of the note it used.
+An email, a card number or an IBAN in a note is taken out before the text goes to the AI (D154).
 When no approved note fits, it says so, and it marks what it adds from its own memory as not checked.
 
 ## Starter notes

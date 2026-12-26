@@ -15,7 +15,7 @@
   `knowledge.folder` in config, or `<warehouse>/_prism/knowledge/notes` when it is blank. A change to an approved note
   is a draft with the same id. The approved text stays in use until the draft is approved.
 - Core: `prism/core/knowledge.py`: `overview`, `view`, `save_draft`, `approve`, `discard`, `retire`, `search`,
-  `starter_sets`, `add_starter`. The search reads the files each time: first the notes that name the system, object or
+  `add_starter`. The search reads the files each time: first the notes that name the system, object or
   column asked about, then by words. No index and no database. Starter notes are files in
   `prism/core/knowledge_starter/<area>/`.
 - Assistant: two tools in `prism/core/assistant.py`, `search_knowledge` and `read_note`. They give approved notes only.

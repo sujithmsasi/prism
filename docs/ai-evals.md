@@ -82,7 +82,8 @@ min_score: 0.75                 # the floor
 - Object drafts and model builds build their stand-in answer from the reference, so they need no `stub`.
 - Glossary and review point cases need a `stub`: the JSON object a good answer would give.
 - Ask PRISM cases need a `stub`: the tool calls and the final text a good answer would give. A spec change can use
-  `spec_yaml: {from_live: {domain, object, column, set}}` instead of a whole spec.
+  `spec_yaml: {from_live: {domain, object, column, set}}` instead of a whole spec. A case on knowledge notes names
+  the starter notes it needs under `input.approved_notes`, because the workspace of an eval starts with no notes.
 - Synthetic data only: a file under `data/` or `sample_generator: adyen_settlement`.
 - Set the floor from a live run (D174): the case's score less 0.1, rounded down to 0.05, kept between 0.7 and 0.9.
   Note in the case file which run the floor came from. Never lower a floor to get green.

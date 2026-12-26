@@ -234,7 +234,8 @@ connection JSON), `rest_api/client` (calls with rate limit and token renewal), `
 - **Writes outside the warehouse.** `github_client`/`domain_publish` write to real repositories with a token;
   `settings_store` writes keys into `.env`; `secret_store` makes a key file in the user's settings folder (tests
   point `PRISM_SECRET_KEY_FILE` at `tmp_path` in `conftest.py`; a lost key means signing in again); `local_overrides`, `system_renames` and rename/delete in `catalog`
-  move local data. Test with `tmp_path` and fakes only.
+  move local data. `knowledge` writes approved notes to the folder named by `knowledge.folder`, which can be outside
+  the warehouse; keep that folder outside this repository. Test with `tmp_path` and fakes only.
 - **Asset locks (D171).** A new function that changes an asset must call `asset_locks.guard`, and a new public
   request action must be added to the wrapped list at the end of `change_requests`, or it skips the lock.
 - **Safety guards.** `query` (must stay one read-only SELECT), `rules` (expression language, no eval), `app_log`

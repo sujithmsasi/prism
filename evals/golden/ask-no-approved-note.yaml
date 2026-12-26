@@ -1,0 +1,21 @@
+id: ask-no-approved-note
+feature: assistant
+title: Ask PRISM says so when no approved knowledge note covers the question
+input:
+  question: How does a second chargeback work for card payments? Which side pays the fee?
+  context: {page: domain, domain: finance_accounting}
+  # no note is approved here: the starter notes stay away, as in a new workspace
+expect:
+  tools: [[search_knowledge]]
+  any_facts: [no approved note, not checked, nobody has checked, not been checked]
+  not_facts: [the approved note says, from the approved note]
+stub:
+  - tools:
+      - {name: search_knowledge, input: {query: second chargeback fee card payments}}
+  - text: |
+      No approved note covers this question.
+      What follows is from my own memory, and nobody has checked it.
+      A second chargeback is a new dispute after the merchant answered the first one.
+      Ask a payments expert before you build on this.
+# First live run: still to do, there was no AI connection where this case was written. 0.8 is a starting floor. Set it from that run (D174).
+min_score: 0.8

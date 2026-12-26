@@ -10,6 +10,6 @@ source:
   link: https://docs.adyen.com/reporting/settlement-reconciliation/transaction-level/settlement-details-report
   read_on: 2026-12-26
 ---
-Commission is what the acquirer keeps: the gross amount minus the net amount. When the acquirer gives the detail, the commission is split over Markup, Scheme Fees and Interchange, and the Commission column is empty. When it does not, Commission holds the total and the three other columns are empty.
+Commission is what the acquirer keeps: the gross amount minus the net amount. When the acquirer gives the detail, the commission is split over Markup, Scheme Fees and Interchange. The Commission column is then empty. When it does not, Commission holds the total and the three other columns are empty.
 
 For the total cost of a row, add all four columns and read an empty cell as zero.

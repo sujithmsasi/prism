@@ -13,7 +13,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatTime } from "@/format";
 import { href } from "@/router";
 
-const MAX_TEXT = 4000;
 const ALL_KEY = ["knowledge", "all"];
 const SEARCH_KEY = ["knowledge", "search"];
 const noteKey = (id: string) => ["knowledge", "note", id];
@@ -35,12 +34,6 @@ export function KnowledgePage({ note, fresh }: { note: string | null; fresh: boo
 
 /** Names typed with commas between them, as a list. */
 export const namesOf = (text: string): string[] => text.split(",").map((t) => t.trim()).filter(Boolean);
-
-/** A row fits the words when its title, id, source or one of its names holds every word. */
-export function fits(row: NoteRow, text: string): boolean {
-  const all = [row.title, row.id, row.source.title ?? "", ...row.applies_to.systems, ...row.applies_to.objects, ...row.applies_to.columns].join(" ").toLowerCase();
-  return text.toLowerCase().split(/\s+/).filter(Boolean).every((word) => all.includes(word));
-}
 
 function StateBadge({ row }: { row: Pick<NoteRow, "status" | "check_again"> & { change_waiting?: boolean } }) {
   return (
@@ -64,12 +57,16 @@ function AllNotes() {
   const [find, setFind] = useState("");
   const [state, setState] = useState("");
   const words = find.trim();
-  const inText = useQuery({ queryKey: [...SEARCH_KEY, words], queryFn: () => api.searchKnowledge(words), enabled: words.length > 1 });
+  const inText = useQuery({ queryKey: [...SEARCH_KEY, words], queryFn: () => api.searchKnowledge(words), enabled: words.length > 1, placeholderData: (before) => before });
   const starter = useMutation({ mutationFn: api.addStarterNotes, onSuccess: (data: KnowledgeOverview) => client.setQueryData(ALL_KEY, data) });
   if (all.isLoading) return <PageSkeleton />;
   const data = all.data;
-  const found = new Set(inText.data?.map((h) => h.id));
-  const rows = (data?.notes ?? []).filter((r) => (!state || r.status === state) && (!words || fits(r, words) || found.has(r.id)));
+  // PRISM searches the notes. The page only shows what it found, best first.
+  const searching = words.length > 1;
+  const place = new Map((inText.data ?? []).map((h, i) => [h.id, i]));
+  const rows = (data?.notes ?? [])
+    .filter((r) => (!state || r.status === state) && (!searching || place.has(r.id)))
+    .sort((a, b) => (searching ? place.get(a.id)! - place.get(b.id)! : 0));
   return (
     <div className="space-y-6">
       <PageHeader
@@ -86,7 +83,7 @@ function AllNotes() {
       )}
       {data && data.unreadable.length > 0 && (
         <Callout tone="warn" title="Some files cannot be read as notes">
-          {data.unreadable.join(", ")}. Each file needs its block of fields at the top.
+          {data.unreadable.join(", ")}. A file in the notes folder needs its block of fields at the top, and the block must say approved or retired. PRISM does not use these files.
         </Callout>
       )}
       {data?.starter.filter((s) => s.added < s.notes).map((s) => (
@@ -144,7 +141,7 @@ function AllNotes() {
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <div className="grid grid-cols-[10rem_1fr] gap-2 text-sm"><span className="text-muted-foreground">{label}</span><span>{children}</span></div>;
+  return <div className="grid grid-cols-[10rem_minmax(0,1fr)] gap-2 text-sm"><span className="text-muted-foreground">{label}</span><span>{children}</span></div>;
 }
 
 function NoteCard({ note, heading }: { note: Note; heading: string }) {
@@ -204,7 +201,7 @@ function OneNote({ id }: { id: string }) {
             <Button variant="outline" disabled={act.isPending} onClick={() => setEditing(true)}><Pencil /> {draft ? "Change the draft" : "Change this note"}</Button>
             {draft && <Button variant="outline" disabled={act.isPending} onClick={() => act.mutate(() => api.discardKnowledgeDraft(id))}><Trash2 /> Discard the draft</Button>}
             {inUse && !draft && <Button variant="outline" disabled={act.isPending} onClick={() => setReason("")}><Archive /> Retire</Button>}
-            {draft && <Button disabled={act.isPending} onClick={() => act.mutate(() => api.approveKnowledgeNote(id))}><Check /> Approve</Button>}
+            {draft && <Button disabled={act.isPending} onClick={() => act.mutate(() => api.approveKnowledgeNote(id, draft.hash))}><Check /> Approve</Button>}
           </>
         }
       />
@@ -212,7 +209,7 @@ function OneNote({ id }: { id: string }) {
       {draft && (
         <Callout tone="warn" title={inUse ? "A change to this note waits for approval" : "This note is a draft"}>
           {inUse ? "Ask PRISM still uses the approved text below. " : "Ask PRISM does not use a draft. "}
-          Read the draft, and check it against its source. Approve it only when you stand behind every sentence.
+          Read the draft, and check it against its source. Approve it only when every sentence is right.
         </Callout>
       )}
       {reason !== null && (
@@ -261,7 +258,10 @@ function NoteForm({ id, start, onSaved, onCancel }: { id: string | null; start: 
     mutationFn: () => api.saveKnowledgeNote(values(), id),
     onSuccess: (next) => { void client.invalidateQueries({ queryKey: ALL_KEY }); onSaved(next); },
   });
-  const ready = title.trim() && text.trim() && text.length <= MAX_TEXT && (id || area.trim());
+  // The limit comes from PRISM. Until it is known the page shows no limit, and PRISM still refuses a note that is too long.
+  const most = useQuery({ queryKey: ALL_KEY, queryFn: api.knowledge }).data?.limits.text;
+  const tooLong = most !== undefined && text.length > most;
+  const ready = title.trim() && text.trim() && !tooLong && (id || area.trim());
   return (
     <form className="space-y-6" aria-label={id ? "Change the note" : "New note"} onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
       <PageHeader
@@ -296,8 +296,8 @@ function NoteForm({ id, start, onSaved, onCancel }: { id: string | null; start: 
         <div className="max-w-3xl">
           <Label htmlFor="note-text">The note</Label>
           <Textarea id="note-text" value={text} onChange={(e) => setText(e.target.value)} rows={8} className="mt-1 block w-full" />
-          <p className={`mt-1 text-xs ${text.length > MAX_TEXT ? "text-danger" : "text-muted-foreground"}`}>
-            {text.length.toLocaleString("en-IN")} of {MAX_TEXT.toLocaleString("en-IN")} letters. Say how it works and what to do. Do not write what a term means: that belongs in the Glossary.
+          <p className={`mt-1 text-xs ${tooLong ? "text-danger" : "text-muted-foreground"}`}>
+            {text.length.toLocaleString("en-IN")}{most !== undefined && ` of ${most.toLocaleString("en-IN")}`} letters. Say how it works and what to do. Do not write what a term means: that belongs in the Glossary.
           </p>
         </div>
       </Card>
@@ -318,7 +318,7 @@ function NoteForm({ id, start, onSaved, onCancel }: { id: string | null; start: 
       <Card className="space-y-4 p-5">
         <h2 className="text-sm font-semibold">Where this comes from</h2>
         <p className="text-xs text-muted-foreground">A note cannot be approved without its source. Write the note in your own words, and do not copy the page.</p>
-        <div className="grid gap-4 md:grid-cols-[2fr_2fr_1fr]">
+        <div className="grid gap-4 md:grid-cols-[minmax(0,2fr)_minmax(0,2fr)_minmax(0,1fr)]">
           <div><Label htmlFor="note-source">Source</Label><Input id="note-source" value={source} onChange={(e) => setSource(e.target.value)} placeholder="Adyen documentation: Settlement details report" className="mt-1" /></div>
           <div><Label htmlFor="note-link">Link</Label><Input id="note-link" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://" className="mt-1" /></div>
           <div><Label htmlFor="note-read-on">Read on</Label><Input id="note-read-on" type="date" value={readOn} onChange={(e) => setReadOn(e.target.value)} className="mt-1" /></div>

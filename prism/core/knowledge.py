@@ -9,15 +9,18 @@ A note is a draft, approved or retired:
 - A draft is in `<warehouse>/_prism/knowledge/drafts`. Nobody but the Knowledge page reads it.
 - An approved note is in the folder named in config, or `<warehouse>/_prism/knowledge/notes`. Only these reach the AI.
 - A change to an approved note is a draft with the same id. The approved text stays in use until a person approves it.
-- A retired note stays in the folder, so it can be read, but no search finds it.
+- A retired note stays in the folder, so it can be read. Only the Knowledge page finds it.
+- A file in the notes folder that does not say approved or retired is not a note. The page lists it as not readable.
 
 The search reads the files each time. Notes that name the system, object or column asked about come first, then the
-words count. There is no index and no database: a thousand notes take a few milliseconds.
+words count. A word fits a whole word of the note, or one part of a name: journal fits journal_type. There is no index
+and no database.
 """
 
 from __future__ import annotations
 
 import calendar
+import collections
 import hashlib
 import json
 import os
@@ -29,7 +32,7 @@ from typing import Any
 
 import yaml
 
-from prism.core import catalog
+from prism.core import catalog, spec_io
 from prism.core.config import Settings
 
 KINDS = ("industry", "company", "learned", "technology")
@@ -37,6 +40,7 @@ STATES = ("draft", "approved", "retired")
 LINKS = ("systems", "objects", "columns")  # what a note is about
 MAX_TITLE = 120
 MAX_TEXT = 4000
+MAX_HITS = 50
 CHECK_AGAIN_MONTHS = 6
 STARTER = Path(__file__).parent / "knowledge_starter"
 STARTER_AUTHOR = "PRISM starter notes"
@@ -75,6 +79,20 @@ def excerpt(body: str, terms: list[str], limit: int) -> str:
     return para if len(para) <= limit else para[:limit].rsplit(" ", 1)[0] + " …"
 
 
+def _stem(word: str) -> str:
+    return word[:-1] if len(word) > 3 and word.endswith("s") else word
+
+
+def _bag(text: str) -> collections.Counter[str]:
+    """How often each word is in a text. A name such as journal_type counts as itself and as each of its parts."""
+    bag: collections.Counter[str] = collections.Counter()
+    for word in _WORD.findall(text.lower()):
+        for part in {word, *word.split("_")}:
+            if len(part) > 1:
+                bag[_stem(part)] += 1
+    return bag
+
+
 def _name(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_")
 
@@ -86,7 +104,11 @@ def notes_folder(settings: Settings) -> Path:
     folder = settings.knowledge.get("folder")
     if not folder:
         return settings.warehouse / "_prism" / "knowledge" / "notes"
-    path = Path(os.path.expandvars(str(folder)))
+    named = os.path.expandvars(str(folder))
+    if "$" in named:
+        raise KnowledgeError(f"The notes folder in config names a variable that is not set: {named}. "
+                             "Set the variable, or write the folder itself")
+    path = Path(named)
     return path if path.is_absolute() else settings.root / path
 
 
@@ -104,8 +126,8 @@ def _parse(text: str) -> dict[str, Any] | None:
     if not match:
         return None
     try:
-        meta = yaml.safe_load(match.group(1))
-    except yaml.YAMLError:
+        meta = spec_io.safe_load(match.group(1))
+    except (yaml.YAMLError, ValueError):  # a date such as 2026-13-45 is a ValueError
         return None
     return {**meta, "text": match.group(2).strip()} if isinstance(meta, dict) else None
 
@@ -114,16 +136,26 @@ def _day(value: Any) -> str | None:
     return value.isoformat() if isinstance(value, date) else (str(value) if value else None)
 
 
+def _list(value: Any) -> list[Any]:
+    """A list as a person may have written it by hand: one name alone is a list of one."""
+    if isinstance(value, (list, tuple)):
+        return [v for v in value if isinstance(v, (str, int, float, date))]
+    return [value] if isinstance(value, (str, int, float)) and not isinstance(value, bool) else []
+
+
 def _clean(raw: dict[str, Any], note_id: str, today: date) -> dict[str, Any]:
     """One note as every caller gets it. A file that a person wrote by hand may miss fields."""
     about = raw.get("applies_to") if isinstance(raw.get("applies_to"), dict) else {}
     source = raw.get("source") if isinstance(raw.get("source"), dict) else {}
+    link = str(source.get("link") or "").strip()
     note = {
         "id": note_id, "area": note_id.split("/")[0], "title": str(raw.get("title") or note_id),
         "kind": raw.get("kind") if raw.get("kind") in KINDS else "industry", "text": str(raw.get("text") or ""),
-        "applies_to": {k: [_name(v) for v in about.get(k) or []] for k in LINKS},
-        "terms": [str(t) for t in raw.get("terms") or []],
-        "source": {"title": source.get("title") or None, "link": source.get("link") or None, "read_on": _day(source.get("read_on"))},
+        "applies_to": {k: _names(_list(about.get(k))) for k in LINKS},
+        "terms": [str(t) for t in _list(raw.get("terms"))],
+        # a link that is not https is dropped: the page makes a link of it, and a file can be written by hand
+        "source": {"title": _day(source.get("title")), "link": link if link.startswith("https://") else None,
+                   "read_on": _day(source.get("read_on"))},
         "status": raw.get("status") if raw.get("status") in STATES else "draft",
         **{k: _day(raw.get(k)) for k in ("written_by", "written_at", "approved_by", "approved_at", "check_again_after",
                                          "retired_by", "retired_at", "retire_reason")},
@@ -149,57 +181,79 @@ def _write(path: Path, note: dict[str, Any]) -> None:
     fresh.replace(path)
 
 
-def _read_folder(folder: Path, today: date) -> tuple[dict[str, dict[str, Any]], list[str]]:
+def _read(path: Path, note_id: str, today: date, kept: bool) -> dict[str, Any] | None:
+    """One file as a note, or nothing when it cannot be one. A file that a person wrote by hand can be wrong in many
+    ways, and one wrong file must not stop the page or the search.
+
+    `kept` is the notes folder. A file there counts only when it says approved or retired. So a file that somebody
+    copied in without approval is never in use."""
+    try:
+        raw = _parse(path.read_text(encoding="utf-8")) if _ID.fullmatch(note_id) else None
+        note = _clean(raw, note_id, today) if raw else None
+    except (OSError, ValueError, TypeError):  # not UTF-8 is a ValueError
+        return None
+    if note and kept and (raw or {}).get("status") not in ("approved", "retired"):
+        return None
+    if note and not kept:
+        note["status"] = "draft"
+    return note
+
+
+def _read_folder(folder: Path, today: date, kept: bool) -> tuple[dict[str, dict[str, Any]], list[str]]:
     notes: dict[str, dict[str, Any]] = {}
     unreadable: list[str] = []
     for path in sorted(folder.glob("*/*.md")) if folder.is_dir() else []:
         note_id = f"{path.parent.name}/{path.stem}"
-        raw = _parse(path.read_text(encoding="utf-8")) if _ID.fullmatch(note_id) else None
-        if raw is None:
+        note = _read(path, note_id, today, kept)
+        if note is None:
             unreadable.append(f"{path.parent.name}/{path.name}")
         else:
-            notes[note_id] = _clean(raw, note_id, today)
+            notes[note_id] = note
     return notes, unreadable
 
 
-def _one(folder: Path, note_id: str, today: date) -> dict[str, Any] | None:
+def _one(folder: Path, note_id: str, today: date, kept: bool) -> dict[str, Any] | None:
     path = _file(folder, note_id)
-    raw = _parse(path.read_text(encoding="utf-8")) if path.is_file() else None
-    return _clean(raw, note_id, today) if raw else None
+    return _read(path, note_id, today, kept) if path.is_file() else None
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def _today() -> date:
+    """The day in UTC, the same clock as every time PRISM writes."""
+    return datetime.now(UTC).date()
+
+
 # Reading ----------------------------------------------------------------------------------------------------------
 
 def view(settings: Settings, note_id: str, today: date | None = None) -> dict[str, Any]:
     """One note: the approved or retired text, and the draft that waits, if there is one."""
-    today = today or date.today()
+    today = today or _today()
     note = draft = None
     if _ID.fullmatch(note_id or ""):
-        note, draft = _one(notes_folder(settings), note_id, today), _one(_drafts_folder(settings), note_id, today)
+        note = _one(notes_folder(settings), note_id, today, kept=True)
+        draft = _one(_drafts_folder(settings), note_id, today, kept=False)
     if not note and not draft:
         raise NoNote(f"There is no note {note_id}")
-    if draft:
-        draft["status"] = "draft"
     return {"id": note_id, "note": note, "draft": draft}
 
 
 def overview(settings: Settings, today: date | None = None) -> dict[str, Any]:
     """Every note without its text, the counts, where the notes are kept and the starter notes."""
-    today = today or date.today()
-    kept, unreadable = _read_folder(notes_folder(settings), today)
-    drafts, _ = _read_folder(_drafts_folder(settings), today)
+    today = today or _today()
+    kept, unreadable = _read_folder(notes_folder(settings), today, kept=True)
+    drafts, _ = _read_folder(_drafts_folder(settings), today, kept=False)
     rows = []
     for note_id in sorted({*kept, *drafts}):
-        note = kept.get(note_id) or {**drafts[note_id], "status": "draft"}
+        note = kept.get(note_id) or drafts[note_id]
         rows.append({**{k: v for k, v in note.items() if k != "text"}, "change_waiting": note_id in kept and note_id in drafts})
     rows.sort(key=lambda r: (r["area"], r["title"].lower()))
     return {
         "notes": rows,
         "counts": {state: sum(1 for r in rows if r["status"] == state) for state in ("approved", "draft", "retired")},
+        "limits": {"title": MAX_TITLE, "text": MAX_TEXT},
         "kinds": list(KINDS), "areas": sorted({r["area"] for r in rows}), "unreadable": unreadable,
         "folder": {"path": str(notes_folder(settings)), "kept": bool(settings.knowledge.get("folder"))},
         "starter": [{"area": area, "title": area.replace("_", " ").capitalize(), "notes": len(files),
@@ -209,34 +263,39 @@ def overview(settings: Settings, today: date | None = None) -> dict[str, Any]:
 
 
 def search(settings: Settings, query: str = "", *, systems: Any = (), objects: Any = (), columns: Any = (),
-           limit: int = 5, drafts: bool = False) -> list[dict[str, Any]]:
-    """The notes that fit, best first. Only approved notes, unless `drafts` is asked for the Knowledge page."""
+           limit: int = 5, every_state: bool = False) -> list[dict[str, Any]]:
+    """The notes that fit, best first. Only approved notes. The Knowledge page alone asks for `every_state`, and then
+    drafts and retired notes are found too.
+
+    A note about the system, object or column asked about comes before every note that is not. After that the words
+    count, and a word in the title counts more."""
     terms = words(query)
-    about = {"systems": {_name(v) for v in systems or []}, "objects": {_name(v) for v in objects or []},
-             "columns": {_name(v) for v in columns or []}}
-    if not terms and not any(about.values()):
+    stems = list(dict.fromkeys(_stem(t) for t in terms))
+    about = {"systems": set(_names(_list(systems))), "objects": set(_names(_list(objects))),
+             "columns": set(_names(_list(columns)))}
+    if not stems and not any(about.values()):
         return []
-    today = date.today()
-    notes, _ = _read_folder(notes_folder(settings), today)
-    if drafts:
-        waiting, _ = _read_folder(_drafts_folder(settings), today)
-        notes = {**{k: {**v, "status": "draft"} for k, v in waiting.items()}, **notes}
+    today = _today()
+    notes, _ = _read_folder(notes_folder(settings), today, kept=True)
+    if every_state:
+        waiting, _ = _read_folder(_drafts_folder(settings), today, kept=False)
+        notes = {**waiting, **notes}
     hits = []
     for note in notes.values():
-        if note["status"] == "retired":
+        if note["status"] != "approved" and not every_state:
             continue
         linked = sum(len(about[k] & set(note["applies_to"][k])) for k in LINKS)
-        title = note["title"].lower()
-        body = " ".join([note["text"].lower(), *(n for k in LINKS for n in note["applies_to"][k])])
-        matched = sum(1 for t in terms if t in title or t in body)
+        title = _bag(note["title"])
+        body = _bag(" ".join([note["text"], note["source"]["title"] or "", *(n for k in LINKS for n in note["applies_to"][k])]))
+        matched = sum(1 for t in stems if t in title or t in body)
         if not linked and not matched:
             continue
-        score = linked * 25 + matched * 10 + sum(4 * (t in title) + min(body.count(t), 3) for t in terms)
-        hits.append((-score, note["id"], note))
-    hits.sort(key=lambda h: h[:2])
+        score = matched * 10 + sum(4 * (t in title) + min(body[t], 3) for t in stems)
+        hits.append((-linked, -score, note["id"], note))
+    hits.sort(key=lambda h: h[:3])
     return [{**{k: note[k] for k in ("id", "title", "area", "kind", "status", "applies_to", "source", "hash",
                                       "approved_by", "approved_at", "check_again")},
-             "excerpt": excerpt(note["text"], terms, 320)} for _, _, note in hits[:max(1, limit)]]
+             "excerpt": excerpt(note["text"], terms, 320)} for *_, note in hits[:max(1, min(int(limit), MAX_HITS))]]
 
 
 # Writing ----------------------------------------------------------------------------------------------------------
@@ -319,19 +378,23 @@ def _months_later(day: date, months: int) -> date:
     return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
 
 
-def approve(settings: Settings, note_id: str, who: str | None) -> dict[str, Any]:
-    """A person stands behind the draft. From now on the search and the AI use this text."""
+def approve(settings: Settings, note_id: str, who: str | None, seen: str | None = None) -> dict[str, Any]:
+    """A person approves the draft. From now on the search and the AI use this text.
+
+    `seen` is the hash of the draft that the person read. When the draft changed after that, nothing is approved."""
     with _lock:
         draft = view(settings, note_id)["draft"]
         if not draft:
             raise NoNote(f"The note {note_id} has no draft to approve")
         if not who:
             raise KnowledgeError("Sign in before you approve a note")
+        if seen and seen != draft["hash"]:
+            raise KnowledgeError("The draft changed after you opened it. Read it again, then approve it")
         if not draft["source"]["title"]:
             raise KnowledgeError("Write where this comes from before you approve it")
         months = int(settings.knowledge.get("check_again_months") or CHECK_AGAIN_MONTHS)
         note = {**draft, "status": "approved", "approved_by": who, "approved_at": _now(),
-                "check_again_after": _months_later(date.today(), months).isoformat(),
+                "check_again_after": _months_later(_today(), months).isoformat(),
                 "retired_by": None, "retired_at": None, "retire_reason": None}
         _write(_file(notes_folder(settings), note_id), note)
         _file(_drafts_folder(settings), note_id).unlink()
@@ -342,7 +405,9 @@ def retire(settings: Settings, note_id: str, reason: str | None, who: str | None
     """Take a note out of use. It stays in the folder with the reason, and no search finds it."""
     with _lock:
         note = view(settings, note_id)["note"]
-        if not note or note["status"] != "approved":
+        if note and note["status"] == "retired":
+            raise KnowledgeError("This note is retired already")
+        if not note:
             raise KnowledgeError("This note is not approved, so it is not in use. Discard its draft instead")
         if not who:
             raise KnowledgeError("Sign in before you retire a note")
@@ -365,7 +430,7 @@ def add_starter(settings: Settings, area: str) -> dict[str, Any]:
     files = _starter_files().get(area)
     if not files:
         raise KnowledgeError(f"PRISM has no starter notes for {area}")
-    today = date.today()
+    today = _today()
     with _lock:
         for path in files:
             note_id = f"{area}/{path.stem}"

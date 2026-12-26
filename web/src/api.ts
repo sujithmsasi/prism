@@ -269,6 +269,7 @@ export interface KnowledgeOverview {
   kinds: NoteKind[];
   areas: string[];
   unreadable: string[];
+  limits: { title: number; text: number };
   folder: { path: string; kept: boolean };
   starter: { area: string; title: string; notes: number; added: number }[];
 }
@@ -3103,14 +3104,15 @@ export const api = {
   knowledgeNote: (id: string) => request<NoteView>(`/api/knowledge/note?${new URLSearchParams({ id })}`),
   saveKnowledgeNote: (values: NoteValues, id?: string | null) =>
     request<NoteView>("/api/knowledge/note", { method: "PUT", body: JSON.stringify({ id: id ?? null, values }) }),
-  approveKnowledgeNote: (id: string) =>
-    request<NoteView>("/api/knowledge/approve", { method: "POST", body: JSON.stringify({ id }) }),
+  /** `seen` is the hash of the draft on the page. PRISM refuses when the draft changed after that. */
+  approveKnowledgeNote: (id: string, seen: string) =>
+    request<NoteView>("/api/knowledge/approve", { method: "POST", body: JSON.stringify({ id, seen }) }),
   retireKnowledgeNote: (id: string, reason: string) =>
     request<NoteView>("/api/knowledge/retire", { method: "POST", body: JSON.stringify({ id, reason }) }),
   discardKnowledgeDraft: (id: string) =>
     request<NoteView>(`/api/knowledge/draft?${new URLSearchParams({ id })}`, { method: "DELETE" }),
   searchKnowledge: (q: string) =>
-    request<NoteHit[]>(`/api/knowledge/search?${new URLSearchParams({ q, drafts: "true", limit: "50" })}`),
+    request<NoteHit[]>(`/api/knowledge/search?${new URLSearchParams({ q, every_state: "true", limit: "50" })}`),
   addStarterNotes: (area: string) =>
     request<KnowledgeOverview>("/api/knowledge/starter", { method: "POST", body: JSON.stringify({ area }) }),
   glossary: (domain: string) => request<GlossaryOverview>(`/api/domains/${domain}/glossary`),

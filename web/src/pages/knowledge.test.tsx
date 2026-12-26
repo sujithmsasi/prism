@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { KnowledgeOverview, Note, NoteRow, NoteView } from "@/api";
 import { href, parseRoute } from "@/router";
-import { fits, KnowledgePage, namesOf } from "./KnowledgePage";
+import { KnowledgePage, namesOf } from "./KnowledgePage";
 
 afterEach(() => {
   cleanup();
@@ -27,7 +27,7 @@ const note = (r: NoteRow, text: string): Note => ({ ...r, text });
 
 const TEN = Array.from({ length: 10 }, (_, n) => (n === 0 ? row(ENTRY, "One row is one entry, not one payment") : row(`payments/note_${n}`, `Fee rule ${n}`)));
 const overview = (notes: NoteRow[], added = notes.length): KnowledgeOverview => ({
-  notes, kinds: ["industry", "company", "learned", "technology"], areas: notes.length ? ["payments"] : [], unreadable: [],
+  notes, kinds: ["industry", "company", "learned", "technology"], areas: notes.length ? ["payments"] : [], unreadable: [], limits: { title: 120, text: 4000 },
   counts: { approved: notes.filter((n) => n.status === "approved").length, draft: notes.filter((n) => n.status === "draft").length, retired: 0 },
   folder: { path: "/work/warehouse/_prism/knowledge/notes", kept: false }, starter: [{ area: "payments", title: "Payments", notes: 10, added }],
 });
@@ -40,6 +40,7 @@ function show(props: Parameters<typeof KnowledgePage>[0], answers: Record<string
     calls.push({ path: key, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : Object.fromEntries(url.searchParams) });
     const answer = answers[key];
     if (answer instanceof Response) return answer.clone();
+    if (typeof answer === "function") return new Response(JSON.stringify(answer(url.searchParams)));
     return new Response(JSON.stringify(answer ?? { detail: "Not found" }), { status: key in answers ? 200 : 404 });
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -88,21 +89,25 @@ describe("knowledge page", () => {
     });
     fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
     expect(await screen.findByText(/Sign in before you approve a note/)).toBeTruthy();
+    // The page says which draft the person read, so a draft that changed after that is not approved
+    expect(vi.mocked(globalThis.fetch).mock.calls.map(([, init]) => init?.body).filter(Boolean).at(-1)).toBe(JSON.stringify({ id: ENTRY, seen: "abc123abc123" }));
     expect(screen.getByText("This note is a draft")).toBeTruthy();
   });
 
-  it("finds a note by a word of its title or of its text (A4)", async () => {
+  it("shows the notes that PRISM found for the words, best first (A4)", async () => {
     const notes = [{ ...TEN[0]!, status: "approved" as const, approved_by: "Asha" }, ...TEN.slice(1)];
-    const calls = show({ note: null, fresh: false }, { "GET /": overview(notes), "GET /search": [{ id: "payments/note_4", title: "Fee rule 4", status: "draft", excerpt: "" }] });
+    // PRISM does the search: the page has no rule of its own, and keeps the order it gets
+    const found = (q: URLSearchParams) => (q.get("q") === "entry" ? [{ id: "payments/note_4" }, { id: ENTRY }] : []);
+    const calls = show({ note: null, fresh: false }, { "GET /": overview(notes), "GET /search": found });
     await screen.findByRole("link", { name: "Fee rule 1" });
     fireEvent.change(screen.getByLabelText("Search the notes"), { target: { value: "entry" } });
     await waitFor(() => expect(screen.getAllByRole("row").slice(1)).toHaveLength(2));
-    expect(screen.getByRole("link", { name: "One row is one entry, not one payment" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Fee rule 4" })).toBeTruthy(); // the word is in its text
-    expect(calls.at(-1)).toMatchObject({ path: "GET /search", body: { q: "entry", drafts: "true" } });
+    expect(within(screen.getAllByRole("row")[1]!).getByRole("link").textContent).toBe("Fee rule 4");
+    expect(within(screen.getAllByRole("row")[2]!).getByRole("link").textContent).toBe("One row is one entry, not one payment");
+    expect(calls.at(-1)).toMatchObject({ path: "GET /search", body: { q: "entry", every_state: "true", limit: "50" } });
     fireEvent.change(screen.getByLabelText("State"), { target: { value: "approved" } });
     expect(screen.getAllByRole("row").slice(1)).toHaveLength(1);
-    fireEvent.change(screen.getByLabelText("Search the notes"), { target: { value: "zebra" } });
+    fireEvent.change(screen.getByLabelText("Search the notes"), { target: { value: "adyen" } }); // a name the page has, but PRISM found nothing
     expect(await screen.findByText("No note fits")).toBeTruthy();
   });
 
@@ -131,6 +136,9 @@ describe("knowledge page", () => {
     expect(save).toHaveProperty("disabled", true);
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Fee rows" } });
     fireEvent.change(screen.getByLabelText("Area"), { target: { value: "payments" } });
+    fireEvent.change(screen.getByLabelText("The note"), { target: { value: "x".repeat(4001) } });
+    expect(await screen.findByText(/4,001 of 4,000 letters/)).toBeTruthy(); // the limit comes from PRISM
+    expect(save).toHaveProperty("disabled", true);
     fireEvent.change(screen.getByLabelText("The note"), { target: { value: "A fee row is a debit." } });
     fireEvent.change(screen.getByLabelText("Columns"), { target: { value: "journal_type, net_debit" } });
     fireEvent.change(screen.getByLabelText("Source"), { target: { value: "Adyen documentation" } });
@@ -146,7 +154,5 @@ describe("knowledge page", () => {
     expect(parseRoute(href.knowledge(ENTRY))).toEqual({ page: "knowledge", note: ENTRY, fresh: false });
     expect(parseRoute(href.newNote())).toEqual({ page: "knowledge", note: null, fresh: true });
     expect(namesOf(" adyen, , aps ")).toEqual(["adyen", "aps"]);
-    expect(fits(TEN[0]!, "ADYEN entry")).toBe(true);
-    expect(fits(TEN[0]!, "adyen refund")).toBe(false);
   });
 });

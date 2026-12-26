@@ -439,12 +439,16 @@ def cmd_glossary(args, settings: Settings) -> int:
 def cmd_knowledge(args, settings: Settings) -> int:
     from prism.core import knowledge
 
-    if args.action == "list":
-        for note in knowledge.overview(settings)["notes"]:
-            print(f"{note['status']:<9} {note['id']}  {note['title']}")
-        return 0
-    hits = knowledge.search(settings, " ".join(args.words), systems=args.system or [], objects=args.object or [],
-                            columns=args.column or [], limit=args.limit)
+    try:
+        if args.action == "list":
+            for note in knowledge.overview(settings)["notes"]:
+                print(f"{note['status']:<9} {note['id']}  {note['title']}")
+            return 0
+        hits = knowledge.search(settings, " ".join(args.words), systems=args.system or [], objects=args.object or [],
+                                columns=args.column or [], limit=args.limit)
+    except knowledge.KnowledgeError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(hits, indent=2))
     elif not hits:
