@@ -162,6 +162,27 @@ describe("models pages", () => {
     expect(screen.getByRole("dialog").textContent).toContain("FROM gjl");
   });
 
+  it("shows the list to pick from first and the selected inputs after it (D222)", async () => {
+    mockFetch({
+      "GET /api/domains/d/model-inputs": { objects: [LINE, ACCT], models: [] },
+      "GET /api/model-skills": [],
+      "GET /api/settings/llm/status": { state: "not_set_up" },
+    });
+    wrap(<ModelDesigner domain="d" model="new" />);
+    fireEvent.change(screen.getByLabelText("Model name"), { target: { value: "m1" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Next/ }));
+    const after = (first: Element, second: Element) => !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const list = screen.getByRole("group", { name: "Catalog" });
+    const selected = screen.getByRole("group", { name: "Selected (0)" });
+    expect(after(list, selected)).toBe(true);
+    fireEvent.click(await screen.findByLabelText("Add gl_account"));
+    // The picked object leaves the list on the left and shows on the right.
+    const chosen = screen.getByRole("group", { name: "Selected (1)" });
+    expect(chosen.textContent).toContain("gl_account");
+    expect(list.textContent).not.toContain("gl_account");
+    expect(after(list, chosen)).toBe(true);
+  });
+
   it("keeps the speed a person set through a suggestion, and shows a refused refresh beside its field (D183, A11)", async () => {
     const fetchMock = mockFetch({
       "GET /api/domains/d/model-inputs": { objects: [LINE, ACCT], models: [] },
