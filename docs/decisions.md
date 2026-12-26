@@ -1684,7 +1684,25 @@ Alternatives: one SQL over all versions at once. It is quicker, but each join, f
 Extends: D51, D94, D214 and D216.
 Revisit if: a fill takes more than a night, or a table in AWS needs its past.
 
+## D218. A code list says once what the codes of each source mean, and a model joins to it
+- A code list belongs to a domain. It has the standard values, the meaning of each one in plain words, and the codes that each source system uses for it. It is a spec: a file in `specs/<domain>/codes/`, or a draft and a published copy in the workspace, with a page, versions and the lock of D171.
+- A list is made on the page **Code lists**, or read from an Excel file with one row for each code. The file only fills the form. A person looks at it, saves and publishes. PRISM reads the file with the standard library, so there is no new package.
+- `codes` on a model adds a column: the list, the source system, the column that has the source code, and if the new column gets the standard value or its meaning. The source code stays in the table beside it, so anybody can see what came from the source.
+- **The column is a join, never a `CASE`.** PRISM puts `LEFT JOIN (VALUES …)` around the SQL of the model, inside the surrogate key and the links of D216. So the new column can be a part of the key. Then the model cannot build only its changed rows. Both engines, live marts and the job in AWS get the same text.
+- Codes are compared as texts, without the spaces around them. `R` and `r` are two codes. A column with a time or a double cannot have codes, because its text is not the same on each engine.
+- A code that is not in the list gives a blank and a warning with the unknown codes and how many rows have each. The run passes, because a new code at the source must not stop a load. A blank source code gives a blank and no warning.
+- **A model runs with the published list only**, and one run, or one fill of the past, reads it one time. So a publish in the middle gives no mixed rows, and counts from the next run. A new version of a list is new logic for each model that uses it: with history it follows `new_logic` (D214), and a model that builds only changed rows needs its check again (D192). The page shows these models and what changes, before the publish. Another order of the rows is no change.
+- A list cannot be deleted, or lose the codes of a source system, while a model needs it.
+- A list can have up to 2,000 codes. A larger one is a table, and a model joins to it as an input.
+- The lineage shows that the new column comes from the column with the source code, by way of the list.
+- Publish of such a model waits for `spec_field:model_history`, as in D214, because an older LUMEN can refuse a spec with a new field.
+Why: when each model writes its own rules for codes, two models can give one code two meanings. For 1 crore rows on Spark and 300 codes a `CASE` took 73 to 80 seconds, and the join 2.0 to 2.3 seconds.
+Alternatives: a table for each list. It needs a load and an order of runs, for a few rows. A field on one column of the mapping. A model in SQL or in steps could not use it. A wrong value such as "unknown" in place of the blank. A report would count it as a real value.
+Extends: D94 (models), D171 (locks), D195 (glossary), D214 and D216.
+Revisit if: one table has rows of many source systems, and the system must come from a column of the row.
+
 ## Open
+- Code lists (D218): how PRISM shows that a model in a domain repository still has the values of an older list, which codes come first, and who in the business agrees on the standard values
 - History in base and master tables (D214): which tables keep it first, how long old versions are kept, and which LUMEN release writes them
 - Live marts (D211): which numbers need it, how old they may be, and whether a dashboard may show numbers that are not final
 - Live marts in AWS (D213): which LUMEN release reads waiting rows, whether LUMEN starts a mart after a load, and how old saves of a table that is saved every few minutes are cleaned up

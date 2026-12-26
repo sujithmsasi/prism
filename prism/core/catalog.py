@@ -203,7 +203,7 @@ def baseline_paths(settings: Settings, domain: str, strict: bool = False) -> dic
     folder = settings.specs / domain
     paths: dict[str, Path] = {}
     for p in sorted(folder.glob("*.yaml")) + sorted(folder.glob("*/*.yaml")):
-        if p.name.startswith("_") or p.parent.name.startswith("_") or p.parent.name in ("models", "run_groups", "workflows"):
+        if p.name.startswith("_") or p.parent.name.startswith("_") or p.parent.name in ("models", "run_groups", "workflows", "codes"):
             continue  # models/ (D50), run_groups/ (D91) and workflows/ (D117) hold other specs, not source objects
         if p.stem in paths:  # one bad copy must not take every page down (D72): keep the first, say so
             if strict:

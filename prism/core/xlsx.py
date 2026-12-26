@@ -1,14 +1,18 @@
 """Write a small Excel workbook with the standard library (D195): text, whole numbers and yes/no cells, a bold heading
-row that stays in view, and column widths. An .xlsx file is a zip of XML files, so no package is needed."""
+row that stays in view, and column widths. And read the texts of the first sheet of one (D218). An .xlsx file is a zip of XML
+files, so no package is needed."""
 
 from __future__ import annotations
 
 import io
 import re
 import zipfile
+import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
+from xml.etree import ElementTree
 from xml.sax.saxutils import escape, quoteattr
 
 MAX_CELL = 32767  # Excel's limit for one cell
@@ -94,3 +98,89 @@ def workbook(sheets: Sequence[Sheet]) -> bytes:
         for name, text in files.items():
             z.writestr(name, text)
     return out.getvalue()
+
+
+# Read a file --------------------------------------------------------------------------------------------------------
+
+LARGEST = 20 * 1024 * 1024  # of one part, unpacked
+
+
+class SheetError(ValueError):
+    """A file that cannot be read. The message is safe to show."""
+
+
+def read_first_sheet(data: bytes) -> list[tuple[int, list[str]]]:
+    """The first tab: the number of each row that is not blank, and its texts. A cell with a formula gives its last value."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            book, links = _part(z, "xl/workbook.xml"), _part(z, "xl/_rels/workbook.xml.rels")
+            first = book.find(f".//{{{_MAIN}}}sheet")
+            if first is None:  # also the form "Strict Open XML", which has other names
+                raise SheetError("PRISM finds no sheet in this file. Save it in Excel as an Excel workbook (.xlsx)")
+            at = next(r.get("Target", "") for r in links if r.get("Id") == first.get(f"{{{_REL}}}id"))
+            shared = []
+            if "xl/sharedStrings.xml" in z.namelist():
+                shared = [_texts(si) for si in _part(z, "xl/sharedStrings.xml")]
+            return _cells(_part(z, at.lstrip("/") if at.startswith("/") else f"xl/{at}"), shared)
+    except SheetError:
+        raise
+    except (zipfile.BadZipFile, zlib.error, ElementTree.ParseError, LookupError, StopIteration, NotImplementedError, RuntimeError,
+            ValueError, ArithmeticError, EOFError) as exc:  # what a damaged file gives
+        raise SheetError("PRISM cannot read this file. Save it in Excel as an Excel workbook (.xlsx), without a password") from exc
+
+
+def _part(z: zipfile.ZipFile, name: str) -> ElementTree.Element:
+    if z.getinfo(name).file_size > LARGEST:
+        raise SheetError("This Excel file is too large. Keep only the codes in it")
+    with z.open(name) as f:
+        text = f.read(LARGEST + 1).decode("utf-8-sig")  # as Excel writes it
+    if "<!DOCTYPE" in text or "<!ENTITY" in text:  # Excel writes none, and one could make the text grow without end
+        raise SheetError("PRISM does not read this file, because Excel did not write it")
+    return ElementTree.fromstring(text.encode())
+
+
+def _texts(cell: ElementTree.Element) -> str:
+    """The text of a cell without its reading help (`rPh`)."""
+    return "".join(t.text or "" for part in cell for t in ([part] if part.tag == f"{{{_MAIN}}}t" else
+                                                           part.findall(f"{{{_MAIN}}}t") if part.tag == f"{{{_MAIN}}}r" else []))
+
+
+def _cells(sheet: ElementTree.Element, shared: list[str]) -> list[tuple[int, list[str]]]:
+    out, at = [], 0
+    for row in sheet.iter(f"{{{_MAIN}}}row"):
+        at, found = int(row.get("r") or at + 1), {}
+        for n, c in enumerate(row.findall(f"{{{_MAIN}}}c")):
+            letters = re.match(r"[A-Z]*", c.get("r", ""))[0]
+            place = _place(letters) if letters else n
+            value, kind, inside = c.findtext(f"{{{_MAIN}}}v") or "", c.get("t"), c.find(f"{{{_MAIN}}}is")
+            if kind == "s" and value:
+                value = shared[int(value)]
+            elif kind == "inlineStr" and inside is not None:
+                value = _texts(inside)
+            elif kind == "e":
+                raise SheetError(f"The cell {c.get('r')} has the error {value}. Correct it in Excel")
+            elif kind in (None, "n") and value:
+                value = _number(value)
+            if value.strip():
+                found[place] = value.strip()
+        if found:
+            out.append((at, [found.get(i, "") for i in range(max(found) + 1)]))
+    return out
+
+
+def _place(letters: str) -> int:
+    n = 0
+    for c in letters:
+        n = n * 26 + ord(c) - 64
+    if n > 16384:  # Excel has no column after XFD
+        raise SheetError("PRISM does not read this file, because Excel did not write it")
+    return n - 1
+
+
+def _number(text: str) -> str:
+    """Excel can write 100 as 1E2."""
+    try:
+        n = Decimal(text)
+        return str(int(n)) if n == n.to_integral_value() and abs(n) < 10**18 else text
+    except (ArithmeticError, ValueError):
+        return text

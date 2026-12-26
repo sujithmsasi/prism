@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from prism.api.app import create_app
-from prism.core import catalog, changed_check, fill_history, model_steps, modelling
+from prism.core import catalog, code_lists, changed_check, fill_history, model_steps, modelling
 from prism.core.modelling import ModelError
 from tests import test_rebuild_changed as changed
 from tests.conftest import REPO
@@ -625,6 +625,35 @@ def test_a_change_in_the_meantime_stops_it(local, monkeypatch, change):
     out = local.fill(ok=False)
     assert "was changed in the meantime" in out["message"]
     assert local.versions() == []
+
+
+def test_every_day_gets_the_values_of_the_same_code_list(local, monkeypatch):
+    """A list that is published during the fill is new logic for the next run (D218)."""
+    def put_list(value):
+        code_lists.save(local.settings, D, "status", {"values": [{"value": value, "meaning": "x", "codes": {"aps": ["refunded"]}}]})
+        code_lists.publish(local.settings, D, "status")
+
+    put_list("money_back")
+    three_days(local)
+    local.put(paid(codes=[{"column": "standard_status", "list": "status", "system": "aps", "from_column": "status"}]))
+    real = fill_history._one
+
+    def one(*a):
+        if a[4] == day(2):
+            put_list("returned")
+        return real(*a)
+
+    def values(versions):
+        with catalog.engine_session(local.settings) as eng:
+            return {r["standard_status"] for r in eng.load_arrow("master", "card_payment", versions=versions).to_pylist()}
+
+    monkeypatch.setattr(fill_history, "_one", one)
+    local.fill()
+    assert values(True) == {"money_back", None}
+    monkeypatch.setattr(fill_history, "_one", real)
+    before = len(local.versions())
+    modelling.run_model(local.settings, D, "card_payment", all_rows=True)
+    assert values(False) == {"returned", None} and len(local.versions()) == before  # corrected, and no false version
 
 
 def test_a_fill_that_goes_past_midnight_builds_the_day_that_ended(local, monkeypatch):

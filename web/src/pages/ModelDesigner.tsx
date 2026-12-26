@@ -31,6 +31,7 @@ import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/ca
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SpeedFields } from "@/components/SpeedFields";
+import { CodeColumns } from "@/components/CodeColumns";
 import { KeysAndLinks } from "@/components/KeysAndLinks";
 import { FillHistory } from "@/components/FillHistory";
 import { ConfirmHistory, KeepHistory, MasterTypeField, ModelRows } from "@/components/KeepHistory";
@@ -1095,7 +1096,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 <Summary label="Input rows" value={(preview.inputs ?? []).map((i) => i.rows).join(" + ")} />
                 <Summary label="Output rows" value={preview.row_count} />
                 <Summary label="Tests passed" value={`${tests.length - failing - warned} of ${tests.length}`} tone={failing ? "bad" : warned ? "warn" : "good"} />
-                <Summary label="Warnings" value={preview.warnings?.length ?? 0} tone={preview.warnings?.length ? "warn" : "good"} />
+                <Summary label="Warnings" value={(preview.warnings?.length ?? 0) + warned} tone={preview.warnings?.length || warned ? "warn" : "good"} />
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 {preview.inputs?.map((i) => (
@@ -1132,6 +1133,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
           </div>
           <LoadForm spec={spec} setSpec={setSpec} />
           <KeepHistory domain={domain} spec={spec} setSpec={setSpec} columns={targets} leftOut={detail.data?.has_published ? undefined : leftOut} />
+          <CodeColumns domain={domain} spec={spec} setSpec={setSpec} columns={targets} />
           <KeysAndLinks domain={domain} spec={spec} setSpec={setSpec} columns={targets} />
           {!spec.inputs.some((i) => i.read === "live") && <ChangedRows domain={domain} spec={spec} setSpec={setSpec} saved={!isNew && !dirty} check={detail.data?.changed_check} onChecked={refresh} />}
           {spec.load?.pattern === "merge" && (

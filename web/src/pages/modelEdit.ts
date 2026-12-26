@@ -1,5 +1,5 @@
 // Pure helpers for the model designer. Core validates and runs everything; these only edit the draft.
-import type { CheckRewrite, LinkOptions, ModelExample, ModelInput, ModelLink, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType } from "@/api";
+import type { CheckRewrite, CodeColumn, LinkOptions, ModelExample, ModelInput, ModelLink, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType } from "@/api";
 
 const RESERVED = new Set(["as", "by", "do", "if", "in", "is", "of", "on", "or", "to", "all", "and", "end", "for", "not", "set", "from", "join", "left", "case", "when", "with", "select", "where", "order", "group"]);
 
@@ -32,7 +32,7 @@ export function emptySpec(domain: string): ModelSpec {
 export function ownSettings(spec: ModelSpec, inputs: ModelInput[] = spec.inputs): Partial<ModelSpec> & Pick<ModelSpec, "owner"> {
   const history = keepsHistory(spec) ? { history: spec.history, versions: spec.versions, load: spec.load } : {}; // it needs its load
   return { owner: spec.owner, freshness_tier: spec.freshness_tier, refresh: spec.refresh, day_check: checksOf(spec, inputs), master_type: spec.master_type,
-    surrogate_key: spec.surrogate_key, surrogate_key_type: spec.surrogate_key_type, links: spec.links, ...history };
+    surrogate_key: spec.surrogate_key, surrogate_key_type: spec.surrogate_key_type, links: spec.links, codes: spec.codes, ...history };
 }
 
 /** The lines of the end of day check whose input is still there (D209). */
@@ -356,6 +356,19 @@ export function addLink(spec: ModelSpec, to: LinkOptions["models"][number]): Mod
   let column = to.surrogate_key ?? "";
   for (let n = 2; taken.includes(column); n++) column = `${to.surrogate_key}_${n}`;
   return { ...spec, links: [...(spec.links ?? []), { model: to.model, column, on: to.on }] };
+}
+
+// Code lists (D218) ---------------------------------------------------------------------------------
+
+export const setCode = (spec: ModelSpec, index: number, change: Partial<CodeColumn>): ModelSpec =>
+  ({ ...spec, codes: (spec.codes ?? []).map((c, i) => (i === index ? { ...c, ...change } : c)) });
+
+/** A new column from a code list, with the name of the list. `columns`: the ones that the model has now. */
+export function addCode(spec: ModelSpec, list: string, systems: string[], columns: string[]): ModelSpec {
+  const taken = [...columns, ...(spec.codes ?? []).map((c) => c.column)];
+  let column = list;
+  for (let n = 2; taken.includes(column); n++) column = `${list}_${n}`;
+  return { ...spec, codes: [...(spec.codes ?? []), { column, list, system: systems.length === 1 ? systems[0]! : "", from_column: "" }] };
 }
 
 // Only the changed rows (D192) ---------------------------------------------------------------------

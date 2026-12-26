@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardList,
+  ListChecks,
   Compass,
   Database,
   FileInput,
@@ -196,6 +197,7 @@ export const NAV_TIPS = {
   query: "Read-only SQL over your local test tables",
   lineage: "Where every column comes from, and what uses it",
   glossary: "What each column means, how sensitive it is, and the Excel sheet for Collibra",
+  codeLists: "One meaning for each code that a source system sends",
   settings: "LLM connection, repositories, logging, Jira and Confluence",
 } as const;
 
@@ -484,6 +486,9 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
             Models
           </NavItem>
           {domain && <ModelLayerItems domain={domain} route={route} counts={side.data?.models} />}
+          <NavItem icon={<ListChecks />} href={forDomain((d) => href.codeLists(d))} active={route.page === "code-lists"} disabled={!domain} tip={NAV_TIPS.codeLists}>
+            Code lists
+          </NavItem>
         </NavGroup>
         <NavGroup label="Run and check">
           <NavItem

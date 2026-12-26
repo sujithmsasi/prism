@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 import pyarrow.compute as pc
 
-from prism.core import (catalog, day_check_models, live_model, model_history, model_steps, modelling, past_join, run_log,
+from prism.core import (catalog, code_lists, day_check_models, live_model, model_history, model_steps, modelling, past_join, run_log,
                         sql_reach, standard_columns, surrogate_keys)
 from prism.core.config import Settings
 from prism.core.model_spec import BUILTIN_PARAMS, ModelSpec
@@ -282,7 +282,7 @@ def _fill(settings: Settings, domain: str, model: str, engine: str, spec: ModelS
     record: dict[str, Any] = {"run_id": run_id, "started": started.isoformat(), "spec_status": "published", "table": f"{spec.layer}.{model}",
                               "engine": engine, "mode": spec.build.mode, "load": spec.load.model_dump(), "inputs": [], "tests": [], "rows_out": 0,
                               "filled": {"first": steps[0].isoformat(), "every": every, "builds": len(steps) + 1}}
-    with run_log.capture(f"fill-{run_id}", own=True):
+    with run_log.capture(f"fill-{run_id}", own=True), code_lists.as_now():  # every day gets the values of the same list (D218)
         try:
             run_log.log(f"Fill the past of {spec.layer}.{model} on the {engine} engine: {len(steps)} past "
                         f"{'day' if len(steps) == 1 else 'days'}, and the rows of now")

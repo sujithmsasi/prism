@@ -1708,6 +1708,8 @@ export interface ModelSpec {
   surrogate_key?: string | null;
   surrogate_key_type?: "number" | "text";
   links?: ModelLink[];
+  /** Columns with the standard value of a source code (D218). */
+  codes?: CodeColumn[];
   params?: ModelParam[];
   load?: ModelLoad | null;
   table?: { partition_by: string[]; options: Record<string, string> } | null;
@@ -1726,6 +1728,43 @@ export interface ModelLink {
   /** A time column of this model: the link then also names the version of that time. */
   as_of?: string | null;
   no_match?: "warn" | "fail";
+}
+
+/** A column that a code list of the domain fills (D218). */
+export interface CodeColumn {
+  column: string;
+  list: string;
+  system: string;
+  from_column: string;
+  gives?: "value" | "meaning";
+}
+
+export interface CodeValue { value: string; meaning: string; codes: Record<string, string[]> }
+
+export interface CodeListBrief {
+  list: string;
+  description: string | null;
+  status: "draft" | "published" | "unreadable";
+  values: number;
+  codes: number;
+  systems: string[];
+  /** The source systems of the published copy; null when there is none yet. */
+  published: string[] | null;
+  problem?: string;
+}
+
+export interface CodeChange { system: string; code: string; value: string; before?: string }
+
+export interface CodeListDetail extends Omit<CodeListBrief, "published"> {
+  spec: { list: string; description?: string | null; values: CodeValue[] };
+  versions: { version: number; published_by: string | null; published_at: string }[];
+  used_by: { model: string; layer: string; columns: { column: string; system: string }[]; checks_changed_rows: boolean }[];
+  in_repo: boolean;
+  has_published: boolean;
+  /** Only for a draft: what its publish changes. */
+  difference: { new: CodeChange[]; gone: CodeChange[]; changed: CodeChange[] } | null;
+  /** Models that read a source system for which the draft has no codes. */
+  missing: string[];
 }
 
 /** What the form offers for the surrogate key and the links (D216). */
@@ -3025,6 +3064,17 @@ export const api = {
     request<DayCheck>(`/api/domains/${domain}/day-check`, { method: "POST", body: JSON.stringify({ business_date: date || null, tables: tables ?? null }) }),
   dayCheckExportUrl: (domain: string, format: "csv" | "json", date: string) =>
     `/api/domains/${domain}/day-check/export?${new URLSearchParams({ format, ...(date ? { date } : {}) })}`,
+  codeLists: (domain: string) => request<CodeListBrief[]>(`/api/domains/${domain}/code-lists`),
+  codeList: (domain: string, list: string) => request<CodeListDetail>(`/api/domains/${domain}/code-lists/${list}`),
+  saveCodeList: (domain: string, list: string, body: { description: string | null; values: CodeValue[] }) =>
+    request<CodeListDetail>(`/api/domains/${domain}/code-lists/${list}`, { method: "PUT", body: JSON.stringify(body) }),
+  publishCodeList: (domain: string, list: string) => request<CodeListDetail>(`/api/domains/${domain}/code-lists/${list}/publish`, { method: "POST" }),
+  discardCodeList: (domain: string, list: string) =>
+    request<{ detail: CodeListDetail | null }>(`/api/domains/${domain}/code-lists/${list}/draft`, { method: "DELETE" }),
+  deleteCodeList: (domain: string, list: string) => request<{ deleted: boolean }>(`/api/domains/${domain}/code-lists/${list}`, { method: "DELETE" }),
+  readCodesFromExcel: (domain: string, file: File) =>
+    request<{ values: CodeValue[] }>(`/api/domains/${domain}/code-lists/read-excel`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file }),
+  codeListExcelUrl: (domain: string, list: string) => `/api/domains/${domain}/code-lists/${list}/excel`,
   sidebar: (domain: string) => request<SidebarData>(`/api/domains/${domain}/sidebar`),
   sourceSystem: (domain: string, system: string) => request<SourceSystemPage>(`/api/domains/${domain}/systems/${system}`),
   search: (q: string) => request<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),

@@ -30,7 +30,7 @@ from typing import Any, Callable
 
 import yaml
 
-from prism.core import appflow, day_check_job, job_start, lifecycle, live_job, lumen_releases, model_history, table_format
+from prism.core import appflow, day_check_job, job_start, lifecycle, live_job, lumen_releases, model_history, surrogate_keys, table_format
 from prism.core.config import Settings
 from prism.core.domain_repos import _config
 from prism.core.repo_link import GLUE_LUMEN_SINCE, GRAVITON_SINCE, JDBC_SINCE, DomainRepo, glue_release, lumen_release
@@ -1771,7 +1771,7 @@ def model_requires(spec: Any, adapter: str, live: bool = False) -> list[str]:
         out.add("input_read:changes")
     if live:  # it reads rows that wait in staging
         out.add(live_job.CAPABILITY)
-    if spec.keeps_history or spec.surrogate_key or spec.links or any(i.kind == "model" and i.read == "history" for i in spec.inputs):
+    if spec.keeps_history or surrogate_keys.adds_columns(spec) or any(i.kind == "model" and i.read == "history" for i in spec.inputs):
         out.add(model_history.CAPABILITY)
     return sorted(out)
 
@@ -1803,6 +1803,8 @@ def model_reasons(settings: Settings, spec: Any, lumen_version: str, repo: Domai
         elif spec.surrogate_key or spec.links:
             has = "has a surrogate key" if spec.surrogate_key else "links to the surrogate key of another model"
             out.append(f"This model {has}. {can}.")
+        elif spec.codes:
+            out.append(f"This model has columns from a code list. {can}.")
         elif every:
             out.append(f"This model reads the old versions of {', '.join(every)}. {can}.")
     if table_format.wants(spec) and (reason := table_format_reason(settings, [spec.model], lumen_version)):

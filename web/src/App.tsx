@@ -18,6 +18,7 @@ import { QueryPage } from "@/pages/QueryPage";
 import { LineagePage } from "@/pages/LineagePage";
 import { DayCheckPage } from "@/pages/DayCheckPage";
 import { RegisterPage } from "@/pages/RegisterPage";
+import { CodeListsPage } from "@/pages/CodeListsPage";
 import { GlossaryPage } from "@/pages/GlossaryPage";
 import { RequestPage } from "@/pages/RequestPage";
 import { RequestsPage } from "@/pages/RequestsPage";
@@ -73,6 +74,9 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   if (route.page === "register") return [domain, { label: "Table register" }];
   if (route.page === "lineage") return [domain, { label: "Lineage" }];
   if (route.page === "glossary") return [domain, { label: "Glossary" }];
+  if (route.page === "code-lists") {
+    return route.list ? [domain, { label: "Code lists", href: href.codeLists(route.domain) }, { label: route.list }] : [domain, { label: "Code lists" }];
+  }
   if (route.page === "run-group" || route.page === "run-group-edit") {
     const groups = { label: "Run groups", href: href.runGroups(route.domain) };
     if (route.page === "run-group-edit" && route.group === "new") return [domain, groups, { label: "New run group" }];
@@ -156,6 +160,7 @@ export function App() {
         <RunGroupEditor key={`${route.domain}/${route.group}/${route.add.join(",")}`} domain={route.domain} group={route.group} add={route.add} />
       )}
       {route.page === "lineage" && <LineagePage domain={route.domain} table={route.table} column={route.column} />}
+      {route.page === "code-lists" && <CodeListsPage key={`${route.domain}/${route.list}`} domain={route.domain} list={route.list} />}
       {route.page === "glossary" && <GlossaryPage key={route.domain} domain={route.domain} table={route.table} terms={route.terms} term={route.term} />}
       {route.page === "day-check" && <DayCheckPage key={route.domain} domain={route.domain} />}
       {route.page === "register" && <RegisterPage key={route.domain} domain={route.domain} />}

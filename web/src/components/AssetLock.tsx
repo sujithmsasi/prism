@@ -10,7 +10,7 @@ import { Input, NativeSelect } from "@/components/ui/input";
 import { formatTime } from "@/format";
 import { href } from "@/router";
 
-export type AssetKind = "object" | "model" | "run_group" | "workflow";
+export type AssetKind = "object" | "model" | "run_group" | "workflow" | "code_list";
 
 export interface AssetLockInfo {
   kind: AssetKind;
@@ -163,7 +163,7 @@ export function AssetLock({ domain, kind, name, onEditable }: {
   };
   const lock = v.lock;
   const others = v.builders.filter((b) => b !== lock?.owner);
-  // An asset is an ingestion object, a model, a run group or a workflow.
+  // An asset is an ingestion object, a model, a run group, a workflow or a code list.
   const title = lock
     ? v.can_edit
       ? "You hold the lock. Only you can change it now."

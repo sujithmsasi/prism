@@ -615,6 +615,33 @@ class Link(_Quiet):
         return v
 
 
+class CodeColumn(_Quiet):
+    """A column with the standard value of a source code, from a code list of the domain (D218)."""
+
+    column: str = Field(description="Name of the new column, for example transaction_kind")
+    list: str = Field(description="The code list, for example transaction_type")
+    system: str = Field(description="The source system whose codes the rows have")
+    from_column: str = Field(description="The column of this model with the source code")
+    gives: Literal["value", "meaning"] = Field("value", description="The standard value, or its meaning in words")
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        return ("gives",)
+
+    @field_validator("column")
+    @classmethod
+    def _column(cls, v: str) -> str:
+        return _check_snake(v, "column name")
+
+    @field_validator("list", "system", "from_column")
+    @classmethod
+    def _chosen(cls, v: str, info: ValidationInfo) -> str:
+        if not v.strip():
+            what = {"list": "a code list", "system": "a source system", "from_column": "the column with the source code"}
+            raise ValueError(f"choose {what[info.field_name]}")
+        return v
+
+
 class ModelSpec(_Quiet):
     spec_version: int = 1
     domain: str
@@ -639,6 +666,7 @@ class ModelSpec(_Quiet):
     surrogate_key_type: Literal["number", "text"] = Field("number", description="text: 64 characters, for a table with "
                                                                                 "very many rows")
     links: list[Link] = Field([], description="Surrogate keys of rows in other models")
+    codes: list[CodeColumn] = Field([], description="Columns with the standard value of a source code, from a code list")
     params: list[ModelParam] = Field(default_factory=list)
     load: Load | None = None
     table: TableOptions | None = None
@@ -649,7 +677,7 @@ class ModelSpec(_Quiet):
 
     @classmethod
     def _quiet(cls) -> tuple[str, ...]:
-        return "master_type", "versions", "surrogate_key", "surrogate_key_type", "links"
+        return "master_type", "versions", "surrogate_key", "surrogate_key_type", "links", "codes"
 
     @field_validator("versions")
     @classmethod
@@ -723,7 +751,7 @@ class ModelSpec(_Quiet):
             names = [c.name for c in m.columns]
             if len(set(names)) != len(names):
                 raise ValueError("target column names must be unique")
-            missing = [k for k in self.key if k not in names]
+            missing = [k for k in self.key if k not in names and k not in [c.column for c in self.codes]]
             if missing:
                 raise ValueError(f"key columns {missing} are not target columns")
         for i in self.inputs:
@@ -763,7 +791,7 @@ class ModelSpec(_Quiet):
 
 
 def _why_not_these_keys(spec: ModelSpec) -> str | None:
-    """Why this model cannot have this surrogate key or these links (D216)."""
+    """Why this model cannot have this surrogate key, these links (D216) or these columns of code lists (D218)."""
     if spec.surrogate_key_type != "number" and not spec.surrogate_key:
         return "Give the surrogate key a name, or leave surrogate_key_type out"
     names = [spec.surrogate_key] if spec.surrogate_key else []
@@ -780,6 +808,12 @@ def _why_not_these_keys(spec: ModelSpec) -> str | None:
             return f"PRISM adds {n} to every model table. Give the surrogate key or the link another name"
         if names.count(n) > 1:
             return f"The surrogate key and the links would add two columns with the name {n}. Give each one its own name"
+    for use in spec.codes:  # one of these can be a key column
+        names.append(use.column)
+        if use.column in MODEL_COLUMNS:
+            return f"PRISM adds {use.column} to every model table. Give the column from the code list another name"
+        if names.count(use.column) > 1:
+            return f"PRISM would add two columns with the name {use.column}. Give each one its own name"
     return None
 
 
