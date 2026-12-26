@@ -1693,6 +1693,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return model_call(modelling.preview, settings, domain, req.spec, engine=req.engine, log_id=req.log_id,
                           params=req.params)
 
+    @app.post("/api/domains/{domain}/models/check")
+    def model_check(domain: str, req: ModelBody) -> dict[str, Any]:
+        return model_call(modelling.check, settings, domain, req.spec)
+
     def import_call(fn, *args, **kwargs) -> Any:
         try:
             return model_call(fn, *args, **kwargs)
