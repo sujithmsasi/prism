@@ -2189,6 +2189,14 @@ export interface ModelSkill {
   title: string;
   layers: string[];
   description: string;
+  /** What a person reads before choosing the skill (D221). */
+  use_when: string;
+  needs: string;
+  gives: string[];
+  example: string;
+  min_inputs: number;
+  order: number;
+  /** What the model is told. */
   instructions: string;
 }
 

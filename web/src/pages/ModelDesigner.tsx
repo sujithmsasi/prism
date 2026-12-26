@@ -48,6 +48,7 @@ import { ModelDayCheck } from "./ModelDayCheck";
 import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
 import { ModelFlow, SqlVisual } from "./SqlVisual";
+import { SkillPicker, canTakeExample, skillsFor } from "./SkillPicker";
 
 const TAB_OF: Record<ModelSpec["build"]["mode"], string> = { mapping: "visual", sql: "sql", steps: "steps" };
 
@@ -396,43 +397,35 @@ function SqlEditor({ spec, setSpec, onConvert, columnsOf, compiled }: { spec: Mo
 function AgentPanel({ domain, spec, onApply }: { domain: string; spec: ModelSpec; onApply: (r: ModelAgentResult) => void }) {
   const skills = useModelSkills();
   const llm = useLlmStatus();
-  const [skill, setSkill] = useState("conform_and_join");
+  const [skill, setSkill] = useState(spec.agent?.skill ?? "conform_and_join"); // a model drafted before opens with its skill (D221)
   const [prompt, setPrompt] = useState(spec.agent?.prompt ?? "");
   const [result, setResult] = useState<ModelAgentResult | null>(null);
   const draft = useMutation({
     mutationFn: () => api.agentDraft(domain, { model: spec.model || "new_model", layer: spec.layer, inputs: spec.inputs, skill, prompt }),
     onSuccess: setResult,
   });
-  const fits = (skills.data ?? []).filter((s) => s.layers.includes(spec.layer));
+  const fits = skillsFor(skills.data ?? [], spec.layer);
   useEffect(() => {
     if (fits.length && !fits.some((s) => s.name === skill)) setSkill(fits[0].name);
   }, [spec.layer, fits, skill]);
+  const chosen = fits.find((s) => s.name === skill);
   return (
     <div className="space-y-4">
-      <div>
-        <Label>Skill</Label>
-        <div className="mt-1.5 grid gap-2 sm:grid-cols-2">
-          {fits.map((s) => (
-            <button
-              key={s.name}
-              type="button"
-              onClick={() => setSkill(s.name)}
-              className={cn("rounded-lg border p-3 text-left transition-colors hover:bg-accent/60", skill === s.name && "border-primary bg-info-soft")}
-              aria-pressed={skill === s.name}
-            >
-              <div className="text-sm font-medium">{s.title}</div>
-              <div className="mt-0.5 text-xs text-muted-foreground">{s.description}</div>
-            </button>
-          ))}
-        </div>
-      </div>
+      <SkillPicker
+        skills={fits}
+        value={skill}
+        onChange={setSkill}
+        layer={spec.layer}
+        tables={spec.inputs.length}
+        onUseExample={canTakeExample(prompt, skills.data ?? []) ? setPrompt : undefined}
+      />
       <div>
         <Label>What should the model do?</Label>
         <Textarea
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           className="mt-1 min-h-24"
-          placeholder="One row per settlement entry, with the currency name, a signed gross and net amount, and total fees."
+          placeholder={chosen?.example ?? "One row per settlement entry, with the currency name, a signed gross and net amount, and total fees."}
           aria-label="Prompt for the agent"
         />
       </div>
