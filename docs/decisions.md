@@ -1740,6 +1740,13 @@ Alternatives: change the name on each key press. A half typed name that another 
 Extends: D50 (visual mapping), D197 (the Visual tab reads SQL).
 Revisit if: the visual mapping gets join conditions that are not `column = column`. Turning a join round then needs a rule for them.
 
+## D222. On the Inputs step of a model, the list to pick from is on the left and the picked inputs on the right
+- The Catalog list (search and Add) is the left half. The Selected list (alias, what to read, Remove) is the right half.
+- On a narrow window the two stack in the same order: the list first, the picked inputs below it.
+- Each half is a named group ("Catalog", "Selected (n)"), so a screen reader says which list it is in.
+Why: a person reads from left to right, so the place to choose from comes first and the result after it. This is the order of a transfer list in the common design systems, and of a shop page with its cart on the right. With the picked inputs on the left, the page opened on an empty box and the first thing to press was at the far side.
+Revisit if: PRISM is shown in a right-to-left language; then the halves swap with the reading direction.
+
 ## Open
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader
