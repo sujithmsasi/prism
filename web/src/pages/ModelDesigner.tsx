@@ -1063,8 +1063,13 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       {current.id === "inputs" && (
         <Step n={2} title="Inputs" description="Catalog objects from any source system, or other models. The output has one row per row of the first input.">
           <div className="grid gap-5 lg:grid-cols-2">
-            <div className="space-y-2">
-              <div className="text-sm font-medium">Selected ({spec.inputs.length})</div>
+            {/* The list to pick from is on the left and what is picked on the right (D222). */}
+            <div className="space-y-2" role="group" aria-labelledby="inputs-catalog">
+              <div id="inputs-catalog" className="text-sm font-medium">Catalog</div>
+              <InputPicker picks={picks} spec={spec} onAdd={(p) => setSpec(addInput(spec, p))} />
+            </div>
+            <div className="space-y-2" role="group" aria-labelledby="inputs-selected">
+              <div id="inputs-selected" className="text-sm font-medium">Selected ({spec.inputs.length})</div>
               <InputTray
                 spec={spec}
                 pickOf={pickOf}
@@ -1099,10 +1104,6 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 setSpec={setSpec}
               />
               {renamed && <p className="text-xs text-muted-foreground" role="status">{renamed}</p>}
-            </div>
-            <div className="space-y-2">
-              <div className="text-sm font-medium">Catalog</div>
-              <InputPicker picks={picks} spec={spec} onAdd={(p) => setSpec(addInput(spec, p))} />
             </div>
           </div>
         </Step>
