@@ -52,7 +52,8 @@ describe("a join made with a line", () => {
     const m = (joinByLine(draft(), "txn", "card", columnsOf, keyOf) as ModelSpec).build.mapping!;
     expect(m.joins).toEqual([{ input: "card", how: "left", on: [{ left: "txn.pan_id", right: "pan_id" }] }]);
     const back = (joinByLine(draft(), "stl", "txn", columnsOf, keyOf) as ModelSpec).build.mapping!; // the other way round is the same join
-    expect(back.joins).toEqual([{ input: "stl", how: "left", on: [{ left: "txn.merchant_account", right: "merchant_account" }] }]);
+    // every key column of the joined input that has the same name on the other side, so the join does not multiply rows
+    expect(back.joins).toEqual([{ input: "stl", how: "left", on: [{ left: "txn.merchant_account", right: "merchant_account" }, { left: "txn.psp_reference", right: "psp_reference" }] }]);
   });
 
   it("joins to the input the line comes from, also when that one is joined itself", () => {

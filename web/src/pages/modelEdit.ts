@@ -388,7 +388,10 @@ export function joinByLine(spec: ModelSpec, a: string, b: string, columnsOf: Col
   const [from, to] = inside(a) ? [a, b] : [b, a];
   const ref = (alias: string) => spec.inputs.find((i) => i.alias === alias)?.ref ?? "";
   const lefts = columnsOf(ref(from)).map((c) => `${from}.${c}`);
-  const on = [pairOf(lefts, columnsOf(ref(to)), keyOf(ref(to)), [])];
+  // Every key column of the new input that has the same name on the other side: a join on a part of the key gives more
+  // rows than it should. With no such column, the one pair a join added by hand starts on (D221).
+  const keyed = keyOf(ref(to)).filter((c) => lefts.includes(`${from}.${c}`)).map((c) => ({ left: `${from}.${c}`, right: c }));
+  const on = keyed.length ? keyed : [pairOf(lefts, columnsOf(ref(to)), keyOf(ref(to)), [])];
   return { ...spec, build: { ...spec.build, mapping: { ...m, joins: [...m.joins, { input: to, how: "left", on }] } } };
 }
 
