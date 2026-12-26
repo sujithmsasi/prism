@@ -89,6 +89,9 @@ glossary:                                # the business glossary and its Excel s
   source:                                # the platform that holds the tables, for the column Source
   schema: "{layer}"                      # the schema name of a table; {domain} and {layer} are filled in
   # headings: {level: "Criticality Level"}  # other texts for the 16 headings; ids in prism/core/glossary_sheet.py
+knowledge:                               # the knowledge notes (D221)
+  folder:                                # where approved notes are kept; blank = warehouse/_prism/knowledge/notes, which Reset removes. Point it to a private repository to keep them
+  check_again_months: 6                  # an approved note is marked "Check again" after this many months
 auth:                                    # demo sign-in only (D45); a real deployment puts the organisation's SSO in front
   enabled: true                          # false skips the sign-in page
   enforce_api: false                     # true makes the API refuse requests without a session

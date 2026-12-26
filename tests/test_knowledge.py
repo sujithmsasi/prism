@@ -66,12 +66,12 @@ def test_a_change_to_an_approved_note_waits_as_a_draft(settings):
     first = approved(settings)["note"]
     seen = knowledge.save_draft(settings, {**ROW, "text": "Each line is one entry. A payment can have several."}, ROW_ID, "Ravi")
     assert seen["note"]["text"] == ROW["text"] and seen["draft"]["text"].startswith("Each line is one entry")
-    assert knowledge.search(settings, "journal")[0]["hash"] == first["hash"]
+    assert knowledge.search(settings, "many")[0]["hash"] == first["hash"]
     row = next(n for n in knowledge.overview(settings)["notes"] if n["id"] == ROW_ID)
     assert row["status"] == "approved" and row["change_waiting"] is True
     after = knowledge.approve(settings, ROW_ID, "Asha")["note"]
     assert after["text"].startswith("Each line is one entry") and after["hash"] != first["hash"]
-    assert knowledge.search(settings, "journal") == [] and ids(knowledge.search(settings, "several")) == [ROW_ID]
+    assert knowledge.search(settings, "many") == [] and ids(knowledge.search(settings, "several")) == [ROW_ID]
 
 
 def test_the_id_stays_when_the_title_changes(settings):
@@ -209,7 +209,7 @@ def test_the_starter_notes_for_payments_arrive_as_drafts(settings):
     """A1."""
     before = knowledge.overview(settings)["starter"]
     assert before == [{"area": "payments", "title": "Payments", "notes": 10, "added": 0}]
-    seen = knowledge.add_starter(settings, "payments", "Ravi")
+    seen = knowledge.add_starter(settings, "payments")
     assert seen["counts"] == {"approved": 0, "draft": 10, "retired": 0}
     assert seen["starter"][0]["added"] == 10
     assert ROW_ID in [n["id"] for n in seen["notes"]]
@@ -220,10 +220,10 @@ def test_the_starter_notes_for_payments_arrive_as_drafts(settings):
     assert knowledge.search(settings, "entry") == []
     # Adding them again changes nothing, and a note a person already works on is left alone
     knowledge.save_draft(settings, {**ROW, "text": "My own words."}, ROW_ID, "Asha")
-    again = knowledge.add_starter(settings, "payments", "Ravi")
+    again = knowledge.add_starter(settings, "payments")
     assert again["counts"]["draft"] == 10 and knowledge.view(settings, ROW_ID)["draft"]["text"] == "My own words."
     with pytest.raises(KnowledgeError, match="no starter notes"):
-        knowledge.add_starter(settings, "gardening", "Ravi")
+        knowledge.add_starter(settings, "gardening")
 
 
 # Ask PRISM and the command line -------------------------------------------------------------------------------------
