@@ -145,16 +145,17 @@ RESULT: PASS (3 not observed)
 | A10 | PASS | `web/src/pages/formulaBox.test.tsx`. Also in the app, in Chromium: "If and else" was clicked and a condition typed. The box said "Still to fill: value, other_value", and "Use this formula" was closed. Tab went to each open place. The column got `CASE WHEN stl.psp_reference IS NOT NULL THEN 'settled' ELSE 'not settled' END`. A second column got `COALESCE(stl.net_credit, 0)` from a pattern and a click on a column. Verify ran both on the local engine. The run of the patterns on Spark was not seen |
 
 ## Part 6. Small fixes (D228)
-Commit: 01e5b6f on `feature/prism-visual-small-fixes` (only this record was added after it).
+Commit: 924a715 on `feature/prism-visual-small-fixes` (only this record was added after it). It has the base branch
+with the Inputs step of D222 merged in. The run in the app below was on 01e5b6f, before that merge, and again after it.
 
 ```
-PRISM verify summary: commit 01e5b6f, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+PRISM verify summary: commit 924a715, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
 ========================================================================
-PASS          python tests                       3285 passed, 249 skipped, 10 warning [278s]
+PASS          python tests                       3285 passed, 249 skipped, 10 warning [385s]
 NOT OBSERVED  skipped python tests               249 skipped: 234 x Spark engine not available: PySpark is not installed; 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
 PASS          AI evals (stand-in AI)             14 golden cases, score 1.00 [2s]
 PASS          web build (type check + bundle)     [12s]
-PASS          web tests                          714 passed [27s]
+PASS          web tests                          715 passed [27s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
