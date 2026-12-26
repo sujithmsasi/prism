@@ -1,7 +1,8 @@
 """The modelling agent: drafts a model's requirements, SQL, key and rules from a skill and a prompt (D52).
 
-A skill is a markdown file in prism/core/model_skills/ (front matter: name, title, layers, description; body:
-instructions for the model). The agent sees the inputs' columns, types, keys and descriptions and a few rows
+A skill is a markdown file in prism/core/model_skills/ (front matter: name, title, layers, description, and what
+a person reads before choosing it: use_when, needs, gives, example, D223; body: instructions for the model).
+The agent sees the inputs' columns, types, keys and descriptions and a few rows
 of each input as the local engine sees them (synthetic data only), within the context budget (D145). Core runs the proposed SQL on the inputs
 with DuckDB and sends any error back, at most three tries. Without an LLM connection the caller gets the
 rule-based suggestion with a notice.
@@ -59,21 +60,59 @@ Reply with one JSON object and nothing else:
 "how": "<one plain sentence: what you changed, why it was already so, or why you did not>"}}]}}"""
 
 
+LAYERS = ("base", "master", "mart")
+
+
+class SkillFileError(ValueError):
+    """A skill file that PRISM cannot use. The message names the file and the field."""
+
+
 def list_skills() -> list[dict[str, Any]]:
-    out = []
-    for path in sorted(SKILLS_DIR.glob("*.md")):
-        meta, body = _parse(path)
-        out.append({"name": meta.get("name", path.stem), "title": meta.get("title", path.stem),
-                    "layers": meta.get("layers", ["base"]), "description": meta.get("description", ""),
-                    "instructions": body})
-    return out
+    """Every skill, in the order of the list on the page: by `order`, then by title (D223)."""
+    out = [_skill(path) for path in sorted(SKILLS_DIR.glob("*.md"))]
+    return sorted(out, key=lambda s: (s["order"], s["title"]))
+
+
+def _skill(path: Path) -> dict[str, Any]:
+    """One skill file as the API gives it. The page shows `use_when`, `needs`, `gives` and `example` before the
+    agent runs, so a file without them is refused here and not shown half empty (D223)."""
+    meta, body = _parse(path)
+
+    def wrong(field: str, why: str) -> SkillFileError:
+        return SkillFileError(f"Skill file {path.name}: `{field}` {why}.")
+
+    for field in ("name", "title", "description", "use_when", "needs", "example"):
+        if not isinstance(meta.get(field), str) or not meta[field].strip():
+            raise wrong(field, "is missing")
+    if meta["name"] != path.stem:
+        raise wrong("name", "must be the name of the file")
+    layers = meta.get("layers")
+    if not isinstance(layers, list) or not layers or any(layer not in LAYERS for layer in layers):
+        raise wrong("layers", f"must list one or more of {', '.join(LAYERS)}")
+    gives = meta.get("gives")
+    if not isinstance(gives, list) or not gives or any(not isinstance(g, str) or not g.strip() for g in gives):
+        raise wrong("gives", "must be a list of sentences")
+    numbers = {"min_inputs": meta.get("min_inputs", 1), "order": meta.get("order", 100)}
+    for field, value in numbers.items():
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise wrong(field, "must be a whole number, 1 or more")
+    if not body:
+        raise wrong("body", "is empty: the instructions for the model go under the second `---`")
+    return {"name": meta["name"], "title": meta["title"].strip(), "layers": layers,
+            "description": meta["description"].strip(), "use_when": meta["use_when"].strip(),
+            "needs": meta["needs"].strip(), "gives": [g.strip() for g in gives], "example": meta["example"].strip(),
+            **numbers, "instructions": body}
 
 
 def _parse(path: Path) -> tuple[dict[str, Any], str]:
     text = path.read_text(encoding="utf-8")
     if text.startswith("---"):
         _, front, body = text.split("---", 2)
-        return yaml.safe_load(front) or {}, body.strip()
+        try:
+            meta = yaml.safe_load(front) or {}
+        except yaml.YAMLError as exc:
+            raise SkillFileError(f"Skill file {path.name}: the lines between the two `---` cannot be read. {exc}") from exc
+        return (meta if isinstance(meta, dict) else {}), body.strip()
     return {}, text.strip()
 
 

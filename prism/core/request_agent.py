@@ -66,6 +66,9 @@ GRAIN_OPTIONS = {
     "master": ["One row per merchant", "One row per card", "One row per business entity"],
 }
 LAYER_SKILL = {"base": "conform_and_join", "master": "master_golden_record", "mart": "star_schema"}
+# The skills a request's spec may name as a standard. A request is built with LAYER_SKILL, so the skills that
+# only the model page offers are not listed here, and the prompt stays the same when a skill is added (D223).
+SPEC_SKILLS = ("conform_and_join", "latest_record", "master_golden_record", "reconcile", "star_schema")
 
 BRAINSTORM_SYSTEM = """You are the requirements analyst inside PRISM, an AI-native data platform. An originator \
 describes, in their own words, a {layer_hint} table they need built or changed in the {domain} domain. Brainstorm \
@@ -660,7 +663,8 @@ def draft_spec(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
     notice = None
     if status["available"]:
         try:
-            skills = "\n".join(f"- {s['name']}: {s['title']}. {s['description']}" for s in model_agent.list_skills())
+            skills = "\n".join(f"- {name}: {s['title']}. {s['description']}"
+                               for name in SPEC_SKILLS for s in [model_agent.get_skill(name)])
             skills += "\n- data-standards: snake_case, decimal amounts, UTC timestamps, audit columns."
             system = SPEC_SYSTEM.format(template=template("spec")["body"], skills=skills,
                                         catalog=_catalog_for_prompt(domain_catalog(settings, req["domain"]),

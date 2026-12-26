@@ -20,7 +20,7 @@ runs the jobs in AWS and IRIS gates releases; both are separate repositories.
 | `specs/finance_accounting/` | `_domain.yaml`, objects per system (`adyen`, `aps`, `bank_gateway`, `customer_mdm`, `fin`, `treasury`), `models/` |
 | `data/synthetic/` | Generators: `catalog_seed` (seeded specs), `generate` (Adyen), `qlik_cdc`, `dms_cdc`, `mdm_json` (customer export of any size), `sample_db`, `payouts` |
 | `skills/` | Runtime skills the AI drafter and assistant read (Adyen report, file CSV, platform standards, business glossary, data governance, data classification) |
-| `prism/core/model_skills/` | Modelling agent skills (latest record, conform and join, reconcile, golden record) |
+| `prism/core/model_skills/` | Modelling agent skills, 16 files: what the model is told, and what the page shows before the agent runs (when to use it, what it needs, what it gives, an example; D223) |
 | `.claude/skills/`, `.claude/agents/` | Development standards, reviewer and verifier (D105) |
 | `design/`, `analysis/` | Change folders and templates; this map |
 | `docs/` | Plan, decisions, design pages per topic |
@@ -60,7 +60,7 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    Run now -> `catalog.run_object` -> `json_source.run`: `file_json/splitter` streams the file and writes only new and
    changed records to parts, `file_json/flatten` opens each part into rows for the object and its child tables
    (`spec.child_spec(name)`), and `pipeline.run_file` loads each table; child rows a record no longer has are closed.
-5. **Models** (D50 to D54, D94, D115). `ModelsPage.tsx`, `ModelDesigner.tsx` (Steps tab: `ModelSteps.tsx`) ->
+5. **Models** (D50 to D54, D94, D115). `ModelsPage.tsx`, `ModelDesigner.tsx` (Steps tab: `ModelSteps.tsx`; Skill list of the agent tab: `SkillPicker.tsx`, D223) ->
    `model_spec`, `modelling` (preview and run on DuckDB, or Spark; declared load with record hash and audit
    before publish), `model_steps` (compiles typed steps to one WITH query, binds `:name` parameters, cuts stages at kept steps, D156),
    `model_agent` with `model_skills/`; `sample_data` seeds rows when an input has none. Import existing job:

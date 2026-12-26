@@ -191,8 +191,8 @@ def test_suggest_joins_on_keys_and_stems(settings):
 # Agent -----------------------------------------------------------------------------------------
 
 def test_skills_are_listed_from_markdown():
-    names = [s["name"] for s in model_agent.list_skills()]
-    assert names == ["conform_and_join", "latest_record", "master_golden_record", "reconcile", "star_schema"]
+    names = {s["name"] for s in model_agent.list_skills()}  # the whole list and its order: tests/test_model_skills.py
+    assert names >= {"conform_and_join", "latest_record", "master_golden_record", "reconcile", "star_schema"}
     assert "LEFT JOIN" in model_agent.get_skill("conform_and_join")["instructions"]
 
 
@@ -242,7 +242,7 @@ def test_model_api_round_trip(settings, tmp_path):
     assert {m["model"] for m in client.get(base).json()} >= {"settlement_entry", "card_transaction"}
     picks = client.get(f"/api/domains/{D}/model-inputs").json()
     assert any(o["ref"] == "paninfo" and o["data"] == "synthetic" for o in picks["objects"])
-    assert len(client.get("/api/model-skills").json()) == 5
+    assert len(client.get("/api/model-skills").json()) == 16
     sugg = client.post(f"{base}/suggest", json={"model": "m1", "inputs": [{"ref": "onetimetransaction"}]}).json()
     assert client.post(f"{base}/preview", json={"spec": sugg["spec"]}).json()["ok"]
     assert client.put(f"{base}/m1", json={"spec": sugg["spec"]}).json()["status"] == "draft"
