@@ -354,7 +354,7 @@ class _Facts:
 
     def relation(self, spec: ModelSpec, formulas: bool = False) -> tuple[Any, str | None]:
         given = tuple((i.alias, tuple(self.schema(spec.domain, i).names)) for i in spec.inputs)
-        return lineage.model_relation(spec.model_dump_json(include=lineage.BUILD), given, formulas)
+        return lineage.model_relation(lineage.as_it_runs(self.settings, spec), given, formulas)
 
     def schema(self, domain: str, inp: ModelInput) -> pa.Schema:
         key = (inp.ref, inp.model_dump_json(include={"kind", "read"}))

@@ -15,7 +15,7 @@ import logging
 import re
 import shutil
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -29,8 +29,8 @@ from pydantic import ValidationError
 
 from prism.core import activity, asset_locks, catalog, lifecycle, local_overrides
 from prism.core.config import Settings
-from prism.core import (change_list, changed_rows, grounding, live_job, live_model, model_history, model_steps, sql_reach, sql_view, table_format,
-                        waiting)
+from prism.core import (change_list, changed_rows, grounding, live_job, live_model, model_history, model_steps, sql_reach, sql_view,
+                        surrogate_keys, table_format, waiting)
 from prism.core.ledger import Ledger
 from prism.core.model_spec import (
     FULL_EVERY,
@@ -376,7 +376,8 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any], keep_versi
                              "Keep history in that model")
     _check_change_list_names(settings, domain, spec)
     _check_history_change(settings, spec, keep_versions)
-    live_model.expanded(settings, spec)  # a model that cannot be read live is refused here, with the reason
+    _check_key_change(settings, spec)
+    live_model.expanded(settings, spec)  # refused here, with the reason: an input it cannot read live, or a link to a model without a key
     _guard(settings, domain, spec.model, "save", spec.layer)  # after the checks: a refused save locks nothing
     try:
         spec = spec.model_copy(update={"columns": target_columns(settings, spec)})
@@ -386,6 +387,23 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any], keep_versi
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(dump_model(spec), encoding="utf-8")
     return model_detail(settings, domain, spec.model)
+
+
+def _check_key_change(settings: Settings, spec: ModelSpec) -> None:
+    """A model that others link to keeps its surrogate key (D216)."""
+    if spec.surrogate_key or spec.model not in model_names(settings, spec.domain):
+        return
+    linked = set()
+    for name in model_names(settings, spec.domain):
+        for draft in (True, False):
+            try:
+                other = load_model(settings, spec.domain, name, prefer_draft=draft)[0]
+            except (catalog.NotFound, ModelError, ValidationError):
+                continue
+            linked |= {name} if any(k.model == spec.model for k in other.links) else set()
+    if linked:
+        raise ModelError(f"{', '.join(sorted(linked))} {'links' if len(linked) == 1 else 'link'} to the surrogate key of {spec.model}. Remove "
+                         "the link there first")
 
 
 def _check_history_change(settings: Settings, spec: ModelSpec, confirmed: bool) -> None:
@@ -439,6 +457,30 @@ def history_options(settings: Settings, domain: str, data: dict[str, Any]) -> di
     return {**about, **model_history.proposed(settings, domain, data)}
 
 
+def link_options(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
+    """For the model form (D216): the name PRISM proposes for the surrogate key, and each base or master model that this one can
+    point to. `data` has the columns of the model as the form shows them. `on`: the key column there -> the column here that PRISM
+    proposes, or '' when it finds none."""
+    here = [(str(c.get("name")), str(c.get("type") or "")) for c in data.get("columns") or []]
+    models = []
+    for name in model_names(settings, domain):
+        if name == data.get("model"):
+            continue
+        try:
+            spec = surrogate_keys.published_first(settings, domain, name)
+        except (catalog.NotFound, ModelError, ValidationError):
+            continue
+        if spec.layer == "mart":
+            continue
+        types = {c.name: c.type for c in spec.columns}
+        fits = {k: [c for c, t in here if t and surrogate_keys.fits(t, types.get(k, "string"))] for k in spec.key}
+        found = {p["right"]: p["left"].partition(".")[2] for k in spec.key
+                 for p in suggest_join_keys([("m", {"name": c}) for c in fits[k]], [], [k])}
+        models.append({"model": name, "layer": spec.layer, "surrogate_key": spec.surrogate_key, "keeps_history": spec.keeps_history,
+                       "on": {k: found.get(k, "") for k in spec.key}, "fits": fits})
+    return {"surrogate_key": f"{data.get('model') or 'model'}_sk", "models": models}
+
+
 def versions_of_row(settings: Settings, domain: str, model: str, key_hash: str, engine: str | None = None) -> dict[str, Any]:
     """Every version of one row of a model's table, the latest first."""
     spec, _ = load_model(settings, domain, model)
@@ -452,7 +494,8 @@ def versions_of_row(settings: Settings, domain: str, model: str, key_hash: str, 
             table = eng.versions_of(spec.layer, spec.model, key_hash)
     if table is None:
         return {"columns": [], "history": [], "rows": []}
-    history = [c for c in model_history.names(settings) if c in table.column_names]
+    number = surrogate_keys.version_column(spec.surrogate_key) if spec.surrogate_key else ""
+    history = [c for c in (*model_history.names(settings), number) if c in table.column_names]
     return {"columns": table.column_names, "history": history, "rows": _rows(table)}
 
 
@@ -473,14 +516,20 @@ def _check_change_list_names(settings: Settings, domain: str, spec: ModelSpec) -
                              "no model can have that name. Give one of them another name")
 
 
-def _check_tables(engine, spec: ModelSpec) -> None:
-    """Before a run writes: its table is no change list, and its change list is no other table. A list stays when the
-    setting is turned off, and a table when its model is deleted, so the names of today's models do not tell (D196)."""
+def _check_tables(settings: Settings, engine, spec: ModelSpec) -> None:
+    """Before a run writes: a link to a version finds versions that stay, the model's table is no change list, and its change list
+    is no other table. A list stays when the setting is turned off, and a table when its model is deleted, so the names of
+    today's models do not tell (D196)."""
+    for link in (k for k in spec.links if k.as_of):
+        layer = surrogate_keys.published_first(settings, spec.domain, link.model).layer
+        if engine.table_columns(layer, link.model) is None:
+            raise ModelError(f"The link {link.column} looks for the version at {link.as_of}, and {layer}.{link.model} has no table "
+                             f"yet. Run {link.model} first")
     own = engine.table_columns(spec.layer, spec.model)
     if own is not None and change_list.is_list(own):
         raise ModelError(f"The table {spec.layer}.{spec.model} is the change list of "
                          f"{spec.model.removesuffix(change_list.SUFFIX)}. Give this model another name")
-    if not spec.keeps_history and engine.kept_versions(spec.layer, spec.model) is not None:
+    if not spec.keeps_history and engine.table_says(spec.layer, spec.model) is not None:
         raise ModelError(f"The table {spec.layer}.{spec.model} keeps old versions, and this model keeps no history. A run would "
                          "remove them, so nothing is written. Turn on Keep history, or give this model another name")
     name = change_list.table_name(spec.model)
@@ -503,6 +552,7 @@ def publish_model(settings: Settings, domain: str, model: str, via_request: str 
         raise ModelError(f"model {domain}.{model} has no draft to publish")
     _guard(settings, domain, model, "publish")
     spec = _read(p["draft"])
+    _check_key_change(settings, spec)  # a link can be newer than the draft
     try:
         columns = target_columns(settings, spec)
     except (ModelError, catalog.NotFound) as exc:
@@ -558,7 +608,7 @@ def discard_draft(settings: Settings, domain: str, model: str) -> dict[str, Any]
 
 
 def model_users(settings: Settings, domain: str, model: str) -> list[str]:
-    """What reads this model: other models (as an input) and workflows (as a node or a wait), by name."""
+    """What reads this model: other models (as an input, or with a link to its key) and workflows (as a node or a wait), by name."""
     from prism.core import workflows  # workflows imports this module
 
     out = []
@@ -570,7 +620,7 @@ def model_users(settings: Settings, domain: str, model: str) -> list[str]:
                 spec, _ = load_model(settings, domain, name, prefer_draft=draft)
             except Exception:  # noqa: BLE001 - an unreadable model uses nothing we can tell
                 continue
-            if any(i.kind == "model" and i.ref == model for i in spec.inputs):
+            if any(i.kind == "model" and i.ref == model for i in spec.inputs) or any(k.model == model for k in spec.links):
                 out.append(f"model {name}")
                 break
     for name in workflows.workflow_names(settings, domain):
@@ -848,10 +898,15 @@ def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
     if built is not None and built.num_rows:  # with history all its rows can be old versions, and it is still the table to read
         if inp.read != "history":
             return engine.load_arrow(mspec.layer, mspec.model, save), f"{mspec.layer} table", []
-        return model_history.as_versions(settings, built), f"{mspec.layer} table, every version", []
+        return _versions(settings, domain, inp.ref, built), f"{mspec.layer} table, every version", []
     inner = _build(settings, engine, mspec, depth + 1)
-    rows = model_history.as_versions(settings, inner["output"]) if inp.read == "history" else inner["output"]
+    rows = _versions(settings, domain, inp.ref, inner["output"]) if inp.read == "history" else inner["output"]
     return rows, _computed_source(inner["inputs"]), []
+
+
+def _versions(settings: Settings, domain: str, ref: str, rows: pa.Table) -> pa.Table:
+    """The rows of a model as every version, also when it keeps none yet, with the numbers that a link looks for (D216)."""
+    return surrogate_keys.filled(settings, surrogate_keys.published_first(settings, domain, ref), model_history.as_versions(settings, rows))
 
 
 def _input_schema(settings: Settings, domain: str, inp: ModelInput, spec: ModelSpec | None = None) -> pa.Schema:
@@ -872,8 +927,14 @@ def _input_schema(settings: Settings, domain: str, inp: ModelInput, spec: ModelS
     def written(schema: pa.Schema, of: ModelSpec) -> pa.Schema:
         if live:
             return schema
-        history = model_history.fields(settings) if inp.read == "history" else []
-        return pa.schema([*_with_written_columns(schema, of), *history])
+        if inp.read != "history":
+            return _with_written_columns(schema, of)
+        more = model_history.fields(settings)
+        if key := (to := surrogate_keys.published_first(settings, domain, inp.ref)).surrogate_key:  # as a link reads it (D216)
+            schema = pa.schema([f for f in schema if f.name != key])
+            more += [pa.field(key, pa.string() if to.surrogate_key_type == "text" else pa.int64()),
+                     pa.field(surrogate_keys.version_column(key), pa.int64())]
+        return pa.schema([*_with_written_columns(schema, of), *more])
 
     if mspec.columns:
         fields = []
@@ -903,8 +964,51 @@ def _display_sql(sql: str) -> str:
     return re.sub(r"\$([A-Za-z_][A-Za-z0-9_]*)", r":\1", format_sql(model_steps.to_duckdb_params(sql)))
 
 
+def with_keys(settings: Settings, spec: ModelSpec) -> ModelSpec:
+    """The model as it runs, with its surrogate key and its links in the SQL (D216)."""
+    try:
+        return surrogate_keys.with_keys(settings, spec)
+    except surrogate_keys.LinkError as exc:
+        raise ModelError(str(exc)) from exc
+
+
+def _check_keys(settings: Settings, spec: ModelSpec) -> None:
+    """The surrogate key and the links fit the columns that the SQL gives. SQL that does not run is refused elsewhere."""
+    if not spec.surrogate_key and not spec.links:
+        return
+    try:
+        with _empty_inputs(settings, spec) as con:
+            params = model_steps.resolve_params(spec)
+            sql = _compile_steps(con, spec, params)["sql"] if spec.build.mode == "steps" else model_sql(spec)
+            duck, bound = model_steps.bind(f"SELECT * FROM (\n{sql}\n) AS __parts LIMIT 0", params)
+            given = dict(_types_of(_as_table(con.sql(duck, params=bound or None).to_arrow_table())))
+    except (ModelError, catalog.NotFound, model_steps.StepError, _duckdb().Error):
+        return
+    try:
+        surrogate_keys.check_columns(settings, spec, given)
+    except surrogate_keys.LinkError as exc:
+        raise ModelError(str(exc)) from exc
+
+
+@contextmanager
+def _empty_inputs(settings: Settings, spec: ModelSpec) -> Iterator[Any]:
+    """DuckDB with the inputs of a model, without rows. An input that is read live has only the columns of its model."""
+    con = _connect()
+    try:
+        for inp in spec.inputs:
+            con.register(inp.alias, _input_schema(settings, spec.domain, inp).empty_table())
+        _lock(con)
+        yield con
+    finally:
+        con.close()
+
+
 def planned_sql(settings: Settings, spec: ModelSpec) -> str:
     """The model's SQL as it will run. A multi-step model is compiled over empty inputs with the right columns."""
+    try:
+        spec = with_keys(settings, spec)
+    except ModelError as exc:
+        logging.getLogger("prism").info("model %s.%s has a key or a link that cannot be made: %s", spec.domain, spec.model, exc)
     if spec.build.mode != "steps":
         return model_sql(spec)
     con = _connect()
@@ -970,6 +1074,10 @@ def sql_parts(settings: Settings, domain: str, data: dict[str, Any], edit: dict[
 def _planned(settings: Settings, spec: ModelSpec, live: bool = False) -> tuple[str, str | None]:
     """The model's SQL and what is wrong with it, tried over empty inputs with the right columns. `live`: its inputs that are
     models are worked out in the same run, so they have no columns that a run writes (D211)."""
+    try:
+        spec = with_keys(settings, spec)
+    except ModelError as exc:
+        return "" if spec.build.mode == "steps" else model_sql(spec), str(exc)
     sql = "" if spec.build.mode == "steps" else model_sql(spec)
     con = _connect()
     try:
@@ -1390,6 +1498,7 @@ def _connect():
     duckdb = _duckdb()
     con = duckdb.connect(":memory:")
     con.execute("SET TimeZone = 'UTC'")
+    surrogate_keys.add_function(con)
     return con
 
 
@@ -1425,7 +1534,7 @@ def spark_sql(sql: str) -> str:
     import sqlglot
 
     try:
-        return sqlglot.transpile(sql, read="duckdb", write="spark", pretty=True)[0]
+        return surrogate_keys.for_spark(sqlglot.parse_one(sql, read="duckdb")).sql(dialect="spark", pretty=True)
     except sqlglot.errors.ParseError as exc:
         raise ModelError(f"SQL cannot be converted to Spark SQL: {exc}") from exc
 
@@ -1476,8 +1585,11 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int, param
             source = f"spark {mspec.layer} table" + (", every version" if history else "")
             if df is None:
                 inner = _build(settings, engine, mspec, depth + 1)
-                rows_ = model_history.as_versions(settings, inner["output"]) if history else inner["output"]
+                rows_ = _versions(settings, spec.domain, inp.ref, inner["output"]) if history else inner["output"]
                 df, source = engine.frame_from_arrow(rows_), _computed_source(inner["inputs"])
+            elif history:
+                said = engine.table_says(mspec.layer, mspec.model, model_history.KEYS) if rebuild is None else None  # of the table now
+                df = surrogate_keys.filled_in_spark(settings, surrogate_keys.published_first(settings, spec.domain, inp.ref), df, said)
         if inp.filter and inp.filter.strip():
             df, rows = _spark_filter(engine, inp, df, params or {}, model_steps.param_types(spec), count)
         else:
@@ -1604,6 +1716,8 @@ def _check_columns(settings: Settings, spec: ModelSpec, types: dict[str, str]) -
     if taken:
         raise ModelError(f"PRISM adds the column{'s' if len(taken) > 1 else ''} {', '.join(taken)} to every model table. "
                          "Give this output column another name, or leave it out")
+    if why := surrogate_keys.key_problem(spec, types):
+        raise ModelError(why)
     try:
         model_history.check_columns(settings, spec, types)
     except model_history.HistoryError as exc:
@@ -1631,6 +1745,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
     A multi-step model compiles its steps over the inputs first (D115); step_limit adds a preview per step.
     `rebuild` (local engine) keeps only the rows this run builds (D192)."""
     duckdb = _duckdb()
+    _check_keys(settings, spec)
     written, (spec, live, repeats) = spec, live_model.expand(settings, spec)
     steps_mode = spec.build.mode == "steps"
     params, sql = _start_build(spec, params)
@@ -1674,7 +1789,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
                 raise ModelError(f"SQL failed: {_clean(exc)}") from exc
             if rebuild is not None:
                 output = rebuild.pick(output, ops)
-        _check_columns(settings, spec, dict(_types_of(output)))
+        _check_columns(settings, written, dict(_types_of(output)))
         warnings = _blank_columns(info, "spark" if is_spark(engine) else "local")
         warnings += _join_warnings(con, written, live, params) if written.build.mode == "mapping" else []
         steps = []
@@ -1686,9 +1801,11 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
         if is_spark(engine):  # the rules in Spark SQL, as a run and LUMEN check them
             engine.frame_from_arrow(output).createOrReplaceTempView("__out")
             tests = _tests(_SparkQueries(engine), spec, output.num_rows, info)
+            tests += _key_tests(settings, engine, written, _SparkQueries(engine)) if depth == 0 else []
         else:
             con.register("__out", output)
             tests = _tests(con, spec, output.num_rows, info, rebuild)
+            tests += _key_tests(settings, engine, written, con) if depth == 0 else []
         tests += live_model.key_tests(repeats, _typed(spec, params), lambda text: con.execute(text).fetchall()[0][0])
     finally:
         con.close()
@@ -1737,6 +1854,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
     inputs, steps and tests. No input and no result is brought into Python, so a large table does not have to fit
     there. Join warnings and step samples are for Verify, and are not worked out here. `rebuild` keeps only the rows
     this run builds (D192)."""
+    _check_keys(settings, spec)
     written, (spec, _, repeats) = spec, live_model.expand(settings, spec)
     params, sql = _start_build(spec, params)
     views, info = _spark_inputs(settings, engine, spec, 0, params, rebuild)
@@ -1750,7 +1868,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
                     i["rows"] = ops.count(views[i["alias"]])
                     log(f"Input {i['alias']} ({i['ref']}): {i['rows']} rows from the {i['source']}")
         df, _, _ = after.enter_context(_spark_result(engine, spec, views, params, sql, steps))
-        _check_columns(settings, spec, dict(df.dtypes))
+        _check_columns(settings, written, dict(df.dtypes))
         if rebuild is not None:
             df = rebuild.pick(df, ops)
         _blank_columns(info, "spark")
@@ -1760,6 +1878,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
             frame.drop("key_hash", "record_hash").createOrReplaceTempView("__out")
             try:
                 tests = _tests(_SparkQueries(engine), spec, rows, info, rebuild)
+                tests += _key_tests(settings, engine, written, _SparkQueries(engine))
                 tests += live_model.key_tests(repeats, _typed(spec, params), lambda text: _count_in_spark(engine, text, views))
             finally:
                 engine.spark.catalog.dropTempView("__out")
@@ -1849,6 +1968,41 @@ def _tests(con, spec: ModelSpec, rows_out: int, inputs: list[dict[str, Any]],
                         "rule": rule.rule, "samples": _rows(samples),
                         "message": f"{n} rows break the rule" if n else "every row meets the rule"})
     return results
+
+
+def _key_tests(settings: Settings, engine, spec: ModelSpec, con: Any) -> list[dict[str, Any]]:
+    """The checks of the surrogate key and the links (D216), over `__out` and the tables they belong to."""
+    if not spec.surrogate_key and not spec.links:
+        return []
+    names: list[str] = []
+
+    def table(name: str, of: ModelSpec, versions: bool, other: bool = True) -> dict[str, str]:
+        """Another model's table gets the numbers that it does not have yet, as in the input of the link."""
+        names.append(name)
+        said = engine.table_says(of.layer, of.model, model_history.KEYS)
+        if is_spark(engine):
+            df = engine.table_frame(of.layer, of.model, versions=versions)
+            if df is None:
+                return {}
+            df = surrogate_keys.filled_in_spark(settings, of, df, said, versions) if other else df
+            df.createOrReplaceTempView(name)
+            return dict(df.dtypes)
+        rows = engine.load_arrow(of.layer, of.model, versions=versions)
+        if rows is None:
+            return {}
+        if other:
+            rows = surrogate_keys.filled(settings, of, model_history.as_versions(settings, rows) if versions else rows, said, versions)
+        con.register(name, rows)
+        return dict(_types_of(rows))
+
+    try:
+        own = table(surrogate_keys.OWN, spec, versions=spec.keeps_history, other=False) if spec.surrogate_key else {}
+        others = {n: table(f"{surrogate_keys.OTHER}{n}", surrogate_keys.target(settings, spec.domain, link).spec, versions=bool(link.as_of))
+                  for n, link in enumerate(spec.links)}
+        return surrogate_keys.tests(settings, spec, own, others, lambda text: con.execute(text).fetchall())
+    finally:
+        for name in names if is_spark(engine) else ():
+            engine.spark.catalog.dropTempView(name)
 
 
 def _same(expected: Any, actual: Any) -> bool:
@@ -1965,6 +2119,7 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
             con.register(inp.alias, _as_table(con.sql(f"SELECT * FROM {_q(table)}").to_arrow_table()))
         _lock(con)
         params = model_steps.resolve_params(spec)
+        spec = with_keys(settings, spec)
         sql = _compile_steps(con, spec, params)["sql"] if spec.build.mode == "steps" else model_sql(spec)
         duck, bound = model_steps.bind(sql, params)
         output = _as_table(con.sql(duck, params=bound or None).to_arrow_table())
@@ -2124,7 +2279,7 @@ class _LocalOps:
     def _model_rows(self, alias: str, whole: ModelSpec, save: int) -> pa.Table:
         every = _reads_history(self.spec, alias)
         rows = self.engine.load_arrow(whole.layer, whole.model, save, versions=every)
-        return model_history.as_versions(self.settings, rows) if every else rows
+        return _versions(self.settings, self.spec.domain, whole.model, rows) if every else rows
 
     def written(self) -> pa.Table | None:
         return self.engine.load_arrow(self.spec.layer, self.spec.model)
@@ -2151,8 +2306,12 @@ class _SparkOps:
     def versions(self, alias: str, keys: Any, columns: list[str], saves: tuple[int, int]) -> Any:
         whole = _input_spec(self.settings, self.spec, alias)
         if isinstance(whole, ModelSpec):
-            was, now = (self.engine.table_frame(whole.layer, whole.model, save, versions=_reads_history(self.spec, alias))
-                        .join(keys, "key_hash", "left_semi").select(*columns) for save in saves)
+            every = _reads_history(self.spec, alias)
+            rows = [self.engine.table_frame(whole.layer, whole.model, save, versions=every) for save in saves]
+            if every:
+                to = surrogate_keys.published_first(self.settings, self.spec.domain, whole.model)
+                rows = [surrogate_keys.filled_in_spark(self.settings, to, df) for df in rows]
+            was, now = (df.join(keys, "key_hash", "left_semi").select(*columns) for df in rows)
             return was.unionByName(now)
         ospec = whole.in_datalake()
         df = self.engine.history_frame(ospec).join(keys, "key_hash", "left_semi")
@@ -2278,7 +2437,7 @@ def _rebuild(settings: Settings, engine, spec: ModelSpec, params: dict[str, Any]
              all_rows: bool) -> changed_rows.Rebuild:
     inputs = input_specs(settings, spec)
     plan = _plan_or_refuse(settings, spec, inputs)
-    print_ = changed_rows.fingerprint(spec, inputs)
+    print_ = changed_rows.fingerprint(with_keys(settings, spec), inputs)
     tables = {i.alias: ("datalake", inputs[i.alias].table_name) if i.kind == "object" else
               (inputs[i.alias].layer, i.ref) for i in spec.inputs}
     return changed_rows.Rebuild(settings, engine, spec, plan, tables, print_, params, started, asked=all_rows,
@@ -2293,7 +2452,10 @@ def changed_check_passed(settings: Settings, spec: ModelSpec, print_: str) -> bo
 
 def may_build_changed(settings: Settings, spec: ModelSpec) -> bool:
     """Whether a run of this model may build only its changed rows: the check passed for it as it is now."""
-    return changed_check_passed(settings, spec, changed_rows.fingerprint(spec, input_specs(settings, spec)))
+    try:
+        return changed_check_passed(settings, spec, changed_rows.fingerprint(with_keys(settings, spec), input_specs(settings, spec)))
+    except ModelError:  # a link that points to nothing any more: the run says it
+        return False
 
 
 def changed_check_state(settings: Settings, spec: ModelSpec) -> dict[str, Any] | None:
@@ -2302,8 +2464,8 @@ def changed_check_state(settings: Settings, spec: ModelSpec) -> dict[str, Any] |
     if not found:
         return None
     try:
-        now = changed_rows.fingerprint(spec, input_specs(settings, spec))
-    except catalog.NotFound:
+        now = changed_rows.fingerprint(with_keys(settings, spec), input_specs(settings, spec))
+    except (ModelError, catalog.NotFound):
         now = None
     return {**found, "current": found.get("fingerprint") == now}
 
@@ -2357,7 +2519,7 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
         if reads_live(spec):
             record["live"] = live_model.read_up_to(settings, spec, name)
         with _model_session(settings, name) as engine, ExitStack() as run:
-            _check_tables(engine, spec)
+            _check_tables(settings, engine, spec)
             in_spark = is_spark(engine) and load is not None and load.pattern in ("merge", "append")
             rebuild = _rebuild(settings, engine, spec, params, started, all_rows) \
                 if load is not None and load.rebuild == "changed" else None
@@ -2398,6 +2560,8 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
                     record["audit"] = {"status": "passed", "checks": len(built["tests"]), "failed": []}
                     record["message"] = (f"Audited {len(built['tests'])} checks on the staged result, then "
                                          f"published. " + record["message"])
+                if warned := [t["name"] for t in built["tests"] if t["status"] == "warned"]:
+                    record["message"] += f" {len(warned)} {'check gives' if len(warned) == 1 else 'checks give'} a warning: {', '.join(warned)}."
     except model_steps.StepError as exc:
         record.update(status="failed", message=str(exc), tests=[], inputs=[], rows_out=0)
     except (ModelError, model_history.HistoryError, catalog.NotFound, catalog.EngineUnavailable) as exc:
@@ -2440,7 +2604,7 @@ def _write_full_rebuild(engine, spec: ModelSpec, output: pa.Table, started: date
     out = output.append_column(pa.field("key_hash", pa.string()), pa.array(hashes, pa.string()))
     out = out.append_column(pa.field("created_ts", ts), pa.array([created.get(h, now) for h in hashes], ts))
     out = out.append_column(pa.field("updated_ts", ts), pa.array([now] * len(rows), ts))
-    engine.replace_table(spec.layer, spec.model, out)
+    engine.replace_table(spec.layer, spec.model, out, **_says_keys(engine, spec)[1])
     kept = sum(1 for h in hashes if h in created)
     return {"status": "passed", "message": f"Wrote {len(rows)} rows to {spec.layer}.{spec.model} "
                                            f"({len(rows) - kept} new keys, {kept} kept)."}
@@ -2458,11 +2622,16 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
         log(table_format.local_only(f"{spec.layer}.{spec.model}"))
     business = [c for c in output.schema.names]
     ts = pa.timestamp("us", tz="UTC")
-    keep = model_history.Keep.of(engine.settings, spec, now, dict(_types_of(output)))
+    said, says = _says_keys(engine, spec)
+    keep = model_history.Keep.of(engine.settings, spec, now, dict(_types_of(output)), surrogate_keys.says(engine.settings, spec, said))
     old = engine.load_arrow(spec.layer, spec.model, versions=keep is not None)
     if old is not None and "key_hash" not in old.schema.names:
         old = None
-    versions = model_history.Local(keep, old, engine.kept_versions(spec.layer, spec.model), business) if keep else None
+    if old is not None:
+        _check_links(engine.settings, spec, old.schema.names, said)
+        old = old if keep else surrogate_keys.filled(engine.settings, spec, old, said, versions=False)
+    versions = model_history.Local(keep, old, engine.table_says(spec.layer, spec.model), business,
+                                   engine.table_says(spec.layer, spec.model, model_history.VERSION_NUMBER)) if keep else None
     old_rows = versions.rows if versions else old.to_pylist() if old is not None else []
     if old_rows and "record_hash" not in old.schema.names:
         for r in old_rows:
@@ -2529,11 +2698,12 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
     schema = pa.schema(fields)
     table = versions.table(output.schema, rows) if versions else \
         pa.Table.from_pylist([{f.name: r.get(f.name) for f in fields} for r in rows], schema=schema)
-    says = {"versions": versions.properties(table)} if versions else {}
+    if versions:
+        says = {"says": versions.properties(table)}
     if rebuild is None:
         alike = old is not None and len(old_rows) == len(rows) and not (
             counts["inserted"] or counts["updated"] or counts["deleted"]) and _types_of(old) == _types_of(table) and (
-            not versions or versions.before == keep.print)
+            not versions or versions.before == keep.print) and says.get("says", {}).get(model_history.KEYS, "") == (said or "")
         if not alike:  # a run that changes no row makes no save, as on Spark
             engine.replace_table(spec.layer, spec.model, table, **says)
     else:
@@ -2547,6 +2717,20 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
     return _written(spec, load, counts, len(rows), rebuild, output.num_rows, versions.counts if versions else None)
 
 
+def _check_links(settings: Settings, spec: ModelSpec, columns: Iterable[str], said: str | None) -> None:
+    try:
+        surrogate_keys.check_links(settings, spec, columns, said)
+    except surrogate_keys.LinkError as exc:
+        raise ModelError(str(exc)) from exc
+
+
+def _says_keys(engine, spec: ModelSpec) -> tuple[str | None, dict[str, Any]]:
+    """What the table says about its keys and links, and what a run gives it to say (D216). Nothing for a model without any."""
+    said = engine.table_says(spec.layer, spec.model, model_history.KEYS)
+    now = surrogate_keys.says(engine.settings, spec, said)
+    return said, {"says": {model_history.KEYS: now}} if now or said else {}
+
+
 def _types_of(table: pa.Table) -> list[tuple[str, str]]:
     return [(f.name, spec_type(f.type)) for f in table.schema]
 
@@ -2558,8 +2742,11 @@ def _write_in_spark(engine, spec: ModelSpec, load: Any, built: dict[str, Any], s
 
     rows = built["frame"]
     types = {c: t for c, t in rows.dtypes if c not in MODEL_COLUMNS}
-    keep = model_history.Keep.of(engine.settings, spec, _ms(started), types)
+    said, says = _says_keys(engine, spec)
+    keep = model_history.Keep.of(engine.settings, spec, _ms(started), types, surrogate_keys.says(engine.settings, spec, said))
     with _spark_errors():
+        if spec.links and (stored := engine.table_frame(spec.layer, spec.model, versions=True)) is not None:
+            _check_links(engine.settings, spec, stored.columns, said)
         if load.pattern == "merge":
             texts = {f.name for f in rows.schema.fields if f.dataType.typeName() == "string"}
             unique = any(t["name"] == "key_unique" and t["status"] == "passed" for t in built["tests"])
@@ -2569,7 +2756,8 @@ def _write_in_spark(engine, spec: ModelSpec, load: Any, built: dict[str, Any], s
             counts, total, versions = engine.write_model(spec.layer, spec.model, rows, spec.key, _ms(started),
                                                pattern=load.pattern, detect=load.change_detection == "record_hash",
                                                delete_missing=load.delete_missing, rebuild=rebuild, ops=built["ops"],
-                                               wanted=load.table_format, keep=keep)
+                                               wanted=load.table_format, keep=keep, **says, with_numbers=lambda old:
+                                               surrogate_keys.filled_in_spark(engine.settings, spec, old, versions=False))
         except (RowsDoNotFit, model_history.HistoryError) as exc:
             raise ModelError(str(exc)) from exc
     return _written(spec, load, counts, total, rebuild, built["rows"], versions)

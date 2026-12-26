@@ -10,8 +10,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from prism.core import change_list
-from prism.core.model_history import LEFT_COLUMNS, NOT_IN_ORDER, PROPERTY, Counts, HistoryError, Keep, names, renamed
+from prism.core import change_list, surrogate_keys
+from prism.core.model_history import NOT_IN_ORDER, PROPERTY, VERSION_NUMBER, Counts, HistoryError, Keep, names, renamed
 from prism.core.row_hash import MODEL_COLUMNS
 from prism.core.run_log import log
 
@@ -56,17 +56,20 @@ class Write:
         self.ident = f"{engine.cat}.{layer}.{name}"
         self.start, self.end, self.flag = names(self.settings)
         self.business = [c for c in new.columns if c not in MODEL_COLUMNS]
-        self.before, self.table, self.extra, self.same_columns = None, None, [], False
+        self.before, self.number, self.table, self.extra, self.same_columns = None, None, None, [], False
         stored = engine.spark.table(self.ident) if engine._exists(self.ident) else None
         if stored is None or "key_hash" not in stored.columns:
             return
         self.before = engine._property(self.ident, PROPERTY)
+        self.number = engine._property(self.ident, VERSION_NUMBER) or None
+        if self.number and self.number != keep.number:
+            stored = stored.drop(self.number)
         if self.before is None:  # its rows become the latest versions, from when they were last written
             stored = self._first_versions(stored)
         self.table = every_version(self.settings, stored)
         have = _types(self.table)
-        self.extra = [c for c in have if c not in (*new.columns, *names(self.settings))]
-        self.same_columns = self.before is not None and self.table.columns == stored.columns and all(
+        self.extra = [c for c in have if c not in (*new.columns, *names(self.settings), self.keep.number)]
+        self.same_columns = self.before is not None and self.number == keep.number and self.table.columns == stored.columns and all(
             have.get(c) == t for c, t in _types(new).items())
 
     def _first_versions(self, stored: Any) -> Any:
@@ -132,10 +135,8 @@ class Write:
                 has_list = change_list.same_place(self.engine._last_save(self.ident))
                 if rebuild is not None and (rebuild.moved(counts.latest) or not has_list):
                     self.engine.save_model_place(self.layer, self.name, carry(counts.latest))
-            left = ",".join(self.extra)
-            for name, now, was in ((PROPERTY, self.keep.print, self.before),
-                                   (LEFT_COLUMNS, left, self.engine._property(self.ident, LEFT_COLUMNS) or "")):
-                if self.same_columns and now != was:
+            for name, now in self.keep.says(self.extra).items() if self.same_columns else ():
+                if now != (self.engine._property(self.ident, name) or ""):
                     self.engine._set_property(self.ident, name, now)
             return {"inserted": new, "updated": changed + corrected, "unchanged": total - new - changed - corrected,
                     "deleted": gone}, counts
@@ -157,7 +158,7 @@ class Write:
             .when(F.col(OLD_HASH).eqNullSafe(F.col(NEW_HASH)), "S").otherwise("C" if self.keep.correct_all(self.before) else "U")
         touched = self.new.select("key_hash", F.col("record_hash").alias(NEW_HASH)) \
             .join(found, "key_hash", "full" if delete_missing else "left").select("key_hash", op.alias(OP)).where(f"{OP} <> 'S'")
-        if self.keep.correct_all(self.before) or not self.keep.not_for:
+        if self.keep.correct_all(self.before) or not self.keep.looks_closer(self.before, self.number):
             return touched
         changed = touched.where(f"{OP} = 'U'").select("key_hash").persist()
         sides = [self._tracked(rows.join(changed, "key_hash", "left_semi"), name)
@@ -190,10 +191,28 @@ class Write:
             fits = (own <= now) & F.coalesce(own > before, F.lit(True)) & F.coalesce(own >= ended, F.lit(True))
             at = F.when(fits, own).otherwise(at)
         at = F.when(F.col(OP) == "C", before).otherwise(at)  # a corrected row is still the same version
-        return rows.select(*self.business, *[F.lit(None).cast(self.table.schema[c].dataType).alias(c) for c in self.extra],
+        made = rows.select(*self.business, *[F.lit(None).cast(self.table.schema[c].dataType).alias(c) for c in self.extra],
                            "key_hash", "record_hash", F.coalesce(known(FIRST), "created_ts").alias("created_ts"), "updated_ts",
                            at.alias(self.start), _open_end(self.settings).alias(self.end),
                            F.lit(self.settings.scd2_flags["current"]).alias(self.flag), OP)
+        if not self.keep.number:
+            return made
+        before_hash = len(self.business) + len(self.extra)
+        return made.select(*made.columns[:before_hash], self._number(), *made.columns[before_hash:])
+
+    def _number(self) -> Any:
+        from pyspark.sql import functions as F
+
+        return F.expr(surrogate_keys.spark_version_number("key_hash", f"`{self.start}`")).alias(self.keep.number)
+
+    def _numbered(self, rows: Any) -> Any:
+        """With the numbers of the old versions that were written before the model had a surrogate key."""
+        from pyspark.sql import functions as F
+
+        if not self.keep.key:
+            return rows
+        key = "key_hash" if self.keep.key_is_text else surrogate_keys.spark_of_hash("key_hash")
+        return rows.withColumns({self.keep.key: F.expr(key), self.keep.number: self._number()})
 
     def _changes(self, touched: Any, look_back: Any) -> Any:
         """The rows of the MERGE. I: a version to add. X: a latest version (KEY) that ends at END. C: a latest version (KEY) that
@@ -284,13 +303,14 @@ class Write:
         if not old:
             shape = shape.drop(*self.extra)
             self.extra = []
+        rows = rows.drop(*filter(None, (self.keep.key, self.keep.number)))  # the key can have the other type
         try:
             rows = self.engine._fit_rows(rows, shape, "Give the column a new name", exact=True)
         except RowsDoNotFit as exc:
             raise HistoryError(str(exc)) from exc
-        return _union([rows, *(p.select(*shape.columns) for p in parts)])
+        return self._numbered(_union([rows, *(p.select(*shape.columns) for p in parts)]))
 
     def _replace(self, rows: Any, hashed_key: str = "") -> None:
         self.engine._replace(self.layer, self.name, rows.drop(OP), one_row_per_key=False, hashed_key=hashed_key, wanted=self.wanted,
-                             split_by=self.flag, says={PROPERTY: self.keep.print, LEFT_COLUMNS: ",".join(self.extra)})
+                             split_by=self.flag, says=self.keep.says(self.extra))
 

@@ -18,7 +18,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 
-from prism.core import catalog, freshness, model_steps, waiting
+from prism.core import catalog, freshness, model_steps, surrogate_keys, waiting
 from prism.core.config import Settings
 from prism.core.model_spec import Build, ModelInput, ModelSpec, _line_sql, model_sql, reads_live
 from prism.core.pipeline import SUCCEEDED, WAITING
@@ -35,12 +35,7 @@ _one_run = threading.Lock()  # live marts run one after another, so an older run
 
 def followed(settings: Settings, domain: str, ref: str) -> ModelSpec:
     """The model behind a live input: the published one, so a draft of it changes no live number."""
-    from prism.core import modelling  # it imports this module
-
-    try:
-        return modelling.load_model(settings, domain, ref, prefer_draft=False)[0]
-    except catalog.NotFound:  # only a draft so far
-        return modelling.load_model(settings, domain, ref)[0]
+    return surrogate_keys.published_first(settings, domain, ref)
 
 
 class Expanded(NamedTuple):
@@ -55,6 +50,10 @@ def expanded(settings: Settings, spec: ModelSpec) -> ModelSpec:
 
 
 def expand(settings: Settings, spec: ModelSpec) -> Expanded:
+    """The model as it runs, also with the SQL of its surrogate key and its links (D216)."""
+    from prism.core import modelling
+
+    spec = modelling.with_keys(settings, spec)
     repeats: dict[str, str] = {}
     if not reads_live(spec):
         return Expanded(spec, "", repeats)

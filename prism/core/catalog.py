@@ -812,7 +812,10 @@ def discard_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
 # Data preview ------------------------------------------------------------------------------------
 
 def _json_value(value: Any) -> Any:
-    """Keep amounts exact (Decimal as text) and timestamps as ISO strings."""
+    """Keep amounts exact (Decimal as text), and timestamps as ISO strings. A browser rounds whole numbers over 2**53, such as
+    a surrogate key (D216), so these go as text too."""
+    if isinstance(value, int) and abs(value) >= 2**53:
+        return str(value)
     if isinstance(value, Decimal):
         return str(value)
     if isinstance(value, (datetime, date)):

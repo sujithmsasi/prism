@@ -967,10 +967,11 @@ class LocalIcebergEngine(TableSchemas):
         return model_history.every_version(self.settings, data) if versions else \
             model_history.latest(self.settings, data, tbl.properties)
 
-    def kept_versions(self, layer: str, name: str) -> str | None:
-        """The print of the logic behind the latest versions of a model that keeps history; None for any other table."""
+    def table_says(self, layer: str, name: str, what: str = model_history.PROPERTY) -> str | None:
+        """A property of model_history that a model's table has: the print of the logic behind its latest versions, or another
+        one. None when it does not have it."""
         tbl = self._found(layer, name)
-        return tbl.properties.get(model_history.PROPERTY) if tbl is not None else None
+        return tbl.properties.get(what) if tbl is not None else None
 
     def count_versions(self, layer: str, name: str) -> tuple[int, int | None] | None:
         tbl = self._found(layer, name)
@@ -982,10 +983,10 @@ class LocalIcebergEngine(TableSchemas):
 
     def replace_table(self, layer: str, name: str, data: pa.Table, place: str | None = None,
                       load: change_list.Load | None = None, changes: Iterable[dict[str, Any]] = (),
-                      versions: dict[str, str] | None = None) -> None:
+                      says: dict[str, str] | None = None) -> None:
         """Rebuild a model's output in full. A changed schema recreates the table (models are rebuilt, not merged).
         A model that builds only its changed rows gives the `place` its save carries (D192), and the run and its
-        `changes` for its change list. `versions`: what a table that keeps history says about it (D214)."""
+        `changes` for its change list. `says`: what the table says about its versions and its keys (D214, D216)."""
         try:
             self.catalog.create_namespace(layer)
         except NamespaceAlreadyExistsError:
@@ -997,11 +998,11 @@ class LocalIcebergEngine(TableSchemas):
         ident, tbl = f"{layer}.{name}", self._found(layer, name)
         if tbl is not None and [f.name for f in tbl.schema().fields] == data.schema.names:
             try:
-                if not versions or versions.items() <= tbl.properties.items():
+                if not says or says.items() <= tbl.properties.items():
                     tbl.overwrite(data, snapshot_properties=carry)
                 else:
                     with tbl.transaction() as tx:
-                        tx.set_properties(versions)
+                        tx.set_properties(says)
                         tx.overwrite(data, snapshot_properties=carry)
                 return
             except (ValueError, TypeError):  # a column changed type
@@ -1012,7 +1013,7 @@ class LocalIcebergEngine(TableSchemas):
             with suppress(NoSuchTableError):
                 self.catalog.drop_table(made)
         self.catalog.create_table(made, schema=data.schema, location=tbl.location() if tbl is not None else None,
-                                  properties=TABLE_PROPERTIES | {REPLACES: ident} | (versions or {})).overwrite(data, snapshot_properties=carry)
+                                  properties=TABLE_PROPERTIES | {REPLACES: ident} | (says or {})).overwrite(data, snapshot_properties=carry)
         if tbl is not None:
             self.catalog.drop_table(ident)
             self.catalog.rename_table(made, ident)

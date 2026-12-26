@@ -61,7 +61,7 @@ export function KeepHistory({ domain, spec, setSpec, columns, leftOut }: {
   });
   if (hidden) return null;
   const always = spec.master_type === "transaction";
-  const choices = columns.filter((c) => !spec.key.includes(c.name));
+  const choices = columns.filter((c) => !spec.key.includes(c.name) && c.name !== spec.surrogate_key);
   const times = choices.filter((c) => /^(date|timestamp)/.test(c.type));
   const toggle = (name: string, leave: boolean) => setSpec(setVersions(spec, { not_for: leave ? [...left, name] : left.filter((c) => c !== name) }));
   return (

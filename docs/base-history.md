@@ -1,7 +1,7 @@
 # History in base and master tables
 
-Decision: D214. Code: `prism/core/model_history.py`, `prism/engine/spark_versions.py`, `prism/core/modelling.py`,
-`web/src/components/KeepHistory.tsx`.
+Decisions: D214, and D216 for surrogate keys and links. Code: `prism/core/model_history.py`, `prism/core/surrogate_keys.py`,
+`prism/engine/spark_versions.py`, `prism/core/modelling.py`, `web/src/components/KeepHistory.tsx` and `KeysAndLinks.tsx`.
 
 A table can keep the old versions of a row. Then you can see how a row looked on any day since history was turned on.
 
@@ -78,6 +78,71 @@ If a column changes its type and an old value does not fit, the run stops and no
 - **Reports and tools outside PRISM see the old versions too.** They must read only the rows with `latest_row_indicator = 'Y'`.
 - The **Query** page and its saved queries also see the table as it is. A table with old versions has the word *history* beside
   it. The first query for a model already leaves the old versions out.
+
+## Surrogate keys and links
+
+A **surrogate key** is one number for each row. PRISM makes it from the key columns, so the same key always gets the same number,
+on each engine and in each run. A **link** puts the surrogate key of a row in another model into a column of this model. A report
+can then join the two tables by one column.
+
+1. Open the other model, for example `payment_card`. In the step **Review and publish**, tick **Surrogate key**. PRISM proposes
+   the name `payment_card_sk`. Save, publish and run it.
+2. Open the model that points to it, for example `card_payment`. Choose the other model in **Add a link**. PRISM proposes the
+   column that has its key.
+3. If the other model keeps history, choose **The version at** and a time column. The link then also names the version of that time.
+4. Save and run it.
+
+```yaml
+# payment_card
+surrogate_key: payment_card_sk
+surrogate_key_type: number               # number | text, left out for number
+
+# card_payment
+links:
+  - model: payment_card
+    column: payment_card_sk              # the new column here
+    on: {card_id: card}                  # key column there: column here
+    as_of: paid_at                       # left out without a version
+    no_match: warn                       # warn | fail, left out for warn
+```
+
+| Column | Table | What it has |
+|---|---|---|
+| `payment_card_sk` | both | the number of the card |
+| `payment_card_sk_version` | `payment_card`, with history | the number of this version of the card |
+| `payment_card_sk_version` | `card_payment`, with `as_of` | the number of the version at that time |
+
+To see each payment with the country that the card had then:
+
+```sql
+SELECT p.payment_id, c.country
+FROM base.card_payment p
+JOIN master.payment_card c ON c.payment_card_sk_version = p.payment_card_sk_version
+```
+
+- **The link is worked out from the columns of this model.** So it does not matter which of the two tables is loaded first. A link
+  to a version reads the versions of the other table, so that table must be there.
+- **The time of a link:** a time before the first version gets the first version. A blank time gets no version. It is the same for
+  a time when the other table did not have the row.
+- **Another type:** the value is changed to the type of the key there. The decimal 1001.00 finds the whole number 1001, and
+  1001.50 finds nothing.
+- **Each run checks the links.** It says how many rows have no match, how many have no value, and how many are from before the
+  first version. With `no_match: fail` a row without a match stops the run.
+- **Two keys can get the same number**, though this is very rare. Each run looks for it. If it happens, nothing is written, and
+  the message names both keys. Then choose the type **Text of 64 characters**. Choose text from the start for a table with
+  more than 10 crore rows. Joins by text are slower.
+- **The types of a key** can be whole number, decimal with up to 6 places, text and date. A decimal needs a digit before its
+  places. Other types can be written in more than one way, so PRISM refuses them.
+- **A text that points to a number or a date** must be written plainly, such as `1001`, `1001.00` or `2026-01-05`. With spaces,
+  `1e3` or `1_000` it finds nothing.
+- **A table that has rows already:** the next run gives every row its number. With history no new version starts, and old versions
+  get their numbers too. Without history the run counts every row as updated.
+- **When the other model changes:** if its surrogate key or its key columns get another type, its numbers change. Run it first, and
+  then the models that link to it. Some tables keep rows that a run does not build, such as old versions. There the run stops, and
+  asks for another name for the link.
+- A model that others link to cannot be deleted, and cannot lose its surrogate key. A draft of it changes no link.
+- **With "Only the changed rows"** a new version in the other table does not build old rows again. The next build of all rows does.
+- In AWS, publish waits for the same LUMEN release as history.
 
 ## What cannot be undone
 Turning history off is refused, because the old versions would be lost. For the same reason, a master with old versions

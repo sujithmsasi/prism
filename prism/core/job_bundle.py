@@ -1771,7 +1771,7 @@ def model_requires(spec: Any, adapter: str, live: bool = False) -> list[str]:
         out.add("input_read:changes")
     if live:  # it reads rows that wait in staging
         out.add(live_job.CAPABILITY)
-    if spec.keeps_history or any(i.kind == "model" and i.read == "history" for i in spec.inputs):
+    if spec.keeps_history or spec.surrogate_key or spec.links or any(i.kind == "model" and i.read == "history" for i in spec.inputs):
         out.add(model_history.CAPABILITY)
     return sorted(out)
 
@@ -1799,7 +1799,10 @@ def model_reasons(settings: Settings, spec: Any, lumen_version: str, repo: Domai
         can = f"LUMEN can do this from release {since}, and this job uses {lumen_version}. So it cannot be published yet. It still runs in PRISM"
         every = [i.ref for i in spec.inputs if i.kind == "model" and i.read == "history"]
         if spec.keeps_history:
-            out.append(f"This model keeps history. {can}.")
+            out.append(f"This model keeps history{' and has a surrogate key' if spec.surrogate_key else ''}. {can}.")
+        elif spec.surrogate_key or spec.links:
+            has = "has a surrogate key" if spec.surrogate_key else "links to the surrogate key of another model"
+            out.append(f"This model {has}. {can}.")
         elif every:
             out.append(f"This model reads the old versions of {', '.join(every)}. {can}.")
     if table_format.wants(spec) and (reason := table_format_reason(settings, [spec.model], lumen_version)):

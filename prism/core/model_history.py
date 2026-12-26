@@ -8,8 +8,11 @@ The SQL of a model gives one row for each key, as always. A run compares these r
 
 A table that keeps versions says so in its property `prism.versions`, so every reader knows it without the spec: a plain read
 gives the latest rows, with the columns that a table without versions has. The value is a print of the logic that built the
-latest versions. `prism.left-columns` names the columns that only old versions still have a value in. This module holds what does not depend on an engine, and the rows of the local engine. `spark_versions.py` writes the
-same rows with a MERGE.
+latest versions. `prism.left-columns` names the columns that only old versions still have a value in, and `prism.version-number`
+the column with the number of each version. `prism.keys` says who made the numbers of its keys and links (surrogate_keys.py).
+
+This module holds what does not depend on an engine, and the rows of the local engine. `spark_versions.py` writes the same rows
+with a MERGE.
 """
 
 from __future__ import annotations
@@ -25,13 +28,15 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from prism.core import standard_columns
+from prism.core import standard_columns, surrogate_keys
 from prism.core.config import Settings
 from prism.core.model_spec import BUILTIN_PARAMS, ModelSpec
 from prism.core.row_hash import MODEL_COLUMNS, record_hash
 
 PROPERTY = "prism.versions"
 LEFT_COLUMNS = "prism.left-columns"
+VERSION_NUMBER = "prism.version-number"
+KEYS = "prism.keys"  # also of a table without history
 IDS = ("effective_from", "effective_to", "is_current")
 SINCE = "0.14.0"  # the first LUMEN release that keeps versions, proposed
 CAPABILITY = "spec_field:model_history"
@@ -72,7 +77,7 @@ def is_latest(settings: Settings, flags: Any) -> Any:
 
 def hidden(settings: Settings, columns: Iterable[str], properties: Mapping[str, str]) -> list[str]:
     """The columns that a plain read of the latest rows leaves out."""
-    hide = {*names(settings), *filter(None, properties.get(LEFT_COLUMNS, "").split(","))}
+    hide = {*names(settings), *filter(None, (properties.get(VERSION_NUMBER), *properties.get(LEFT_COLUMNS, "").split(",")))}
     return [c for c in columns if c in hide]
 
 
@@ -136,7 +141,8 @@ def versions_of(settings: Settings, table: Any, key_hash: str) -> pa.Table:
 
 def logic_print(spec: ModelSpec, columns: Mapping[str, str]) -> str:
     """Of what decides the values: the inputs, the SQL, the key and the parameters, and the columns that come out of it (an
-    input can get a new one). Not how the table is written, nor a description: a change there is no new logic."""
+    input can get a new one). Not how the table is written, nor a description: a change there is no new logic. `spec` is the model
+    as it runs, with the SQL of its surrogate key and its links."""
     own = spec.model_dump(mode="json", include={"inputs", "build", "key", "params"}, exclude_none=True)
 
     def values_only(part: Any) -> Any:
@@ -157,15 +163,19 @@ class Keep:
     starts: str | None  # a column of the model, or None for the time of the run
     not_for: tuple[str, ...]
     corrects_logic: bool
+    key: str | None = None  # the surrogate key, which the key of the row decides
+    key_is_text: bool = False
+    keys: str = ""  # what the table says about its keys (surrogate_keys.says)
 
     @classmethod
-    def of(cls, settings: Settings, spec: ModelSpec, now: datetime, columns: Mapping[str, str]) -> Keep | None:
+    def of(cls, settings: Settings, spec: ModelSpec, now: datetime, columns: Mapping[str, str], keys: str = "") -> Keep | None:
         """`columns`: the model's columns with their types."""
         if not spec.keeps_history:
             return None
         v = spec.versions
-        return cls(settings, now, logic_print(spec, columns), v.starts if v and v.starts != "run" else None,
-                   tuple(v.not_for) if v else (), not v or v.new_logic == "correct")
+        return cls(settings, now, logic_print(surrogate_keys.with_keys(settings, spec), columns), v.starts if v and v.starts != "run" else None,
+                   tuple(v.not_for) if v else (), not v or v.new_logic == "correct", spec.surrogate_key,
+                   spec.surrogate_key_type == "text", keys)
 
     def new_logic(self, before: str | None) -> bool:
         """Whether the latest versions were built by other logic. A table that kept no versions before is not asked."""
@@ -176,7 +186,22 @@ class Keep:
 
     def tracked(self, business: Iterable[str]) -> list[str]:
         """The columns whose change starts a version."""
-        return [c for c in business if c not in self.not_for]
+        return [c for c in business if c not in self.not_for and c != self.key]
+
+    def looks_closer(self, before: str | None, number: str | None) -> bool:
+        """Whether a row can change with no change in the columns that start a version. A model that gets or loses its
+        surrogate key changes every row so, also in its first run with history. `number`: the column with the version numbers in
+        the table."""
+        return before is None or bool(self.not_for) or (bool(self.key or number) and self.new_logic(before))
+
+    @property
+    def number(self) -> str | None:
+        """The column with the number of each version."""
+        return surrogate_keys.version_column(self.key) if self.key else None
+
+    def says(self, extra: Iterable[str]) -> dict[str, str]:
+        """What the table says about its versions, beside its rows. `extra`: columns that the model no longer gives."""
+        return {PROPERTY: self.print, LEFT_COLUMNS: ",".join(extra), VERSION_NUMBER: self.number or "", KEYS: self.keys}
 
     # One row of the local engine ------------------------------------------------------------------------------------
     def begin(self, row: Mapping[str, Any], before: datetime | None, ended: datetime | None) -> datetime:
@@ -244,7 +269,7 @@ class Counts:
         rows = f"{self.latest} latest {_rows(self.latest)} and {self.old} old {'version' if self.old == 1 else 'versions'} in the table."
         if self.new_logic and self.corrected:
             return (f"The logic of the model changed, so {self.corrected} latest {_rows(self.corrected)} got the new values and "
-                    f"no new version. A real change of this run is among them. {rows}")
+                    f"no new version. If a row really changed, it is counted here too. {rows}")
         if self.corrected:
             return f"{self.corrected} corrected in place, because only columns that start no version changed. {rows}"
         return rows
@@ -264,10 +289,13 @@ class Local:
     old: pa.Table | None  # every version, or the rows of a table that kept none before
     before: str | None  # the print in the table's property
     business: list[str]
+    number: str | None = None  # the column with the version numbers in the table
     counts: Counts = field(default_factory=Counts)
 
     def __post_init__(self) -> None:
         start, end, flag = names(self.keep.settings)
+        if self.old is not None:  # they are worked out again from the start of each version
+            self.old = self.old.drop_columns([c for c in {self.number, self.keep.number} if c in self.old.column_names])
         self.closed: list[int] = []  # places in `old`
         self.rows: list[dict[str, Any]] = []  # the latest versions
         self.place: dict[str, int] = {}  # key hash of a latest version -> its place in `old`
@@ -299,7 +327,7 @@ class Local:
 
     def changed(self, prev: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
         tracked = self.keep.tracked(self.business)
-        if self.counts.new_logic or (self.keep.not_for and record_hash(prev, tracked) == record_hash(row, tracked)):
+        if self.counts.new_logic or (self.keep.looks_closer(self.before, self.number) and record_hash(prev, tracked) == record_hash(row, tracked)):
             self.corrected += 1
             return self.same(prev, row)
         at = self.keep.begin(row, prev[names(self.keep.settings)[0]], None)
@@ -318,7 +346,7 @@ class Local:
         rows = pa.Table.from_pylist([{f.name: r.get(f.name) for f in schema} for r in latest_rows], schema=schema)
         self.counts.latest, self.counts.old, self.counts.corrected = len(rows), len(self.closed) + len(self.ends), self.corrected
         if self.old is None or not self.counts.old:
-            return rows.drop_columns([f.name for f in extra])  # no version has a value in them any more
+            return self._numbered(rows.drop_columns([f.name for f in extra]))  # no version has a value in them any more
         by_place = {self.place[r["key_hash"]]: r for r in self.rows}
         ended = [self.keep.end(by_place[n], at) for n, at in self.ends.items()]
         stored = pa.schema([*(f for f in self.old.schema if f.name not in {h.name for h in history} | set(MODEL_COLUMNS)),
@@ -326,13 +354,25 @@ class Local:
         old = pa.Table.from_pylist([{f.name: r.get(f.name) for f in stored} for r in ended], schema=stored)
         if self.closed:
             old = pa.concat_tables([self.old.take(self.closed).select(stored.names).cast(stored), old])
+        if self.keep.key in old.column_names:
+            old = old.drop_columns([self.keep.key])  # it can have the other type
         table = pa.concat_tables([_fit(old, schema), rows])
         check_order(self.keep.settings, table)
-        return table
+        return self._numbered(table)
+
+    def _numbered(self, table: pa.Table) -> pa.Table:
+        """With the number of each version, also of the old ones that were written before the model had a surrogate key."""
+        if not self.keep.key:
+            return table
+        hashes, starts = table["key_hash"].to_pylist(), table[names(self.keep.settings)[0]].to_pylist()
+        numbers = pa.array(map(surrogate_keys.version_number, hashes, starts), pa.int64())
+        keys = pa.array(hashes if self.keep.key_is_text else [surrogate_keys.of_hash(h) for h in hashes])
+        at = table.column_names.index(self.keep.key)
+        table = table.set_column(at, table.schema.field(at), keys.cast(table.schema.field(at).type))
+        return table.add_column(table.column_names.index("key_hash"), self.keep.number, numbers)
 
     def properties(self, table: pa.Table) -> dict[str, str]:
-        """What the table says about its versions, beside its rows."""
-        return {PROPERTY: self.keep.print, LEFT_COLUMNS: ",".join(c for c in self.extra if c in table.column_names)}
+        return self.keep.says(c for c in self.extra if c in table.column_names)
 
 
 def _fit(old: pa.Table, schema: pa.Schema) -> pa.Table:

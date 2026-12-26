@@ -1749,6 +1749,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         """For a model that may not be saved yet: its table now, and the columns that should start no version (D214)."""
         return model_call(modelling.history_options, settings, domain, req.spec)
 
+    @app.post("/api/domains/{domain}/models/link-options")
+    def model_link_options(domain: str, req: ModelBody) -> dict[str, Any]:
+        """The surrogate key that PRISM proposes, and the models that this one can point to (D216). Saves nothing."""
+        return model_call(modelling.link_options, settings, domain, req.spec)
+
     @app.post("/api/domains/{domain}/models/day-check-lines")
     def model_day_check_lines(domain: str, req: ModelBody) -> dict[str, Any]:
         """The lines PRISM proposes for the end of day check of this model (D209). Saves nothing."""

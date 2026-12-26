@@ -1704,6 +1704,10 @@ export interface ModelSpec {
   /** scd1: only the latest row of each key. scd2: old versions stay in the table too (D214). */
   history?: string;
   versions?: { starts?: string; not_for?: string[]; new_logic?: "correct" | "new_version" } | null;
+  /** The name of a column with one number for each row, made from the key columns (D216). */
+  surrogate_key?: string | null;
+  surrogate_key_type?: "number" | "text";
+  links?: ModelLink[];
   params?: ModelParam[];
   load?: ModelLoad | null;
   table?: { partition_by: string[]; options: Record<string, string> } | null;
@@ -1711,6 +1715,23 @@ export interface ModelSpec {
   day_check?: { lines: CheckLine[] } | null;
   columns?: OutputColumn[];
   agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
+}
+
+/** The surrogate key of a row in another model, in a column of this one (D216). */
+export interface ModelLink {
+  model: string;
+  column: string;
+  /** Key column there -> column here. */
+  on: Record<string, string>;
+  /** A time column of this model: the link then also names the version of that time. */
+  as_of?: string | null;
+  no_match?: "warn" | "fail";
+}
+
+/** What the form offers for the surrogate key and the links (D216). */
+export interface LinkOptions {
+  surrogate_key: string;
+  models: { model: string; layer: string; surrogate_key: string | null; keeps_history: boolean; on: Record<string, string>; fits: Record<string, string[]> }[];
 }
 
 /** A model's table now, and the columns that PRISM proposes to leave out of the versions (D214). */
@@ -2714,6 +2735,8 @@ export const api = {
     }),
   keepHistory: (domain: string, spec: ModelSpec) =>
     request<HistoryAbout>(`/api/domains/${domain}/models/keep-history`, { method: "POST", body: JSON.stringify({ spec }) }),
+  linkOptions: (domain: string, spec: ModelSpec) =>
+    request<LinkOptions>(`/api/domains/${domain}/models/link-options`, { method: "POST", body: JSON.stringify({ spec }) }),
   versionsOfRow: (domain: string, model: string, keyHash: string, engine?: string) =>
     request<{ columns: string[]; history: string[]; rows: Record<string, unknown>[] }>(
       `/api/domains/${domain}/models/${model}/versions-of-row${query({ key_hash: keyHash, engine })}`,
