@@ -9,14 +9,15 @@ Status per line: PASS (seen, with evidence), FAIL (seen failing, with evidence) 
 the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 
 ## make verify
+The run is of commit cdb5adc: the code of 924e683 with `feature/prism-demo` merged in and the decisions' new numbers.
 ```
-PRISM verify summary: commit 924e683, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+PRISM verify summary: commit cdb5adc, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
 ========================================================================
-PASS          python tests                       3533 passed, 15 skipped, 7 warning [3701s]
+PASS          python tests                       3533 passed, 15 skipped, 7 warning [3853s]
 NOT OBSERVED  skipped python tests               15 skipped: 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
 PASS          AI evals (stand-in AI)             14 golden cases, score 1.00 [3s]
 PASS          web build (type check + bundle)     [16s]
-PASS          web tests                          640 passed [35s]
+PASS          web tests                          653 passed [32s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
