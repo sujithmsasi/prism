@@ -72,14 +72,30 @@ class ModelInput(_Quiet):
         return v or None
 
 
-class JoinKey(_Model):
-    left: str = Field(description="alias.column of an input already in the query")
+JoinOp = Literal["=", "<>", "<", "<=", ">", ">="]
+# What a pair of a join can compare a column with (D225): a number, a text in quotes, a date, a parameter, true or
+# false. An empty value never matches, so it is not one of them. The page has the same rule (modelEdit.ts).
+JOIN_VALUE = re.compile(r"^(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|(date|timestamp) *'[^']*'|:[a-z_][a-z0-9_]*|true|false)$",
+                        re.IGNORECASE | re.ASCII)
+
+
+class JoinKey(_Quiet):
+    """One comparison of a join: a column joined before, or a fixed value, with a column of the joined input."""
+
+    left: str | None = Field(None, description="alias.column of an input already in the query")
     right: str = Field(description="column of the joined input")
+    op: JoinOp = Field("=", description="How the two are compared (D225): left op right, as in txn.paid_at >= rate.valid_from")
+    value: str | None = Field(None, description="A fixed value in place of left (D225): a number, a text in quotes, a "
+                                                "date, a parameter, true or false")
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        return ("op",)
 
     @field_validator("left")
     @classmethod
-    def _left(cls, v: str) -> str:
-        if not QUALIFIED.match(v):
+    def _left(cls, v: str | None) -> str | None:
+        if v is not None and not QUALIFIED.match(v):
             raise ValueError(f"join key {v!r} must be written alias.column")
         return v
 
@@ -88,17 +104,52 @@ class JoinKey(_Model):
     def _right(cls, v: str) -> str:
         return _check_snake(v, "join column")
 
+    @field_validator("value")
+    @classmethod
+    def _value(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if not JOIN_VALUE.match(v.strip()):
+            raise ValueError(f"{v!r} is not a fixed value. Give a number, a text in single quotes, a date, a parameter "
+                             "such as :business_date, true or false")
+        return v.strip()
+
+    @model_validator(mode="after")
+    def _one_side(self) -> "JoinKey":
+        if (self.left is None) == (self.value is None):
+            raise ValueError(f"the join pair of {self.right} needs a column or a fixed value to compare with, and not both")
+        return self
+
+    def sql(self, joined: str) -> str:
+        return f"{self.left if self.value is None else self.value} {self.op} {joined}.{self.right}"
+
 
 class Join(_Model):
     input: str = Field(description="alias of the joined input")
     how: Literal["left", "inner"] = "left"
     on: list[JoinKey] = Field(min_length=1)
 
+    def condition(self) -> str:
+        return " AND ".join(k.sql(self.input) for k in self.on)
+
+
+Total = Literal["sum", "count", "count_distinct", "min", "max", "avg", "own"]
+TOTAL_SQL = {"sum": "SUM({})", "count": "COUNT({})", "count_distinct": "COUNT(DISTINCT {})", "min": "MIN({})",
+             "max": "MAX({})", "avg": "AVG({})", "own": "{}"}
+# A number, a text in quotes, a parameter, or a word for empty, true or false. The page has the same rule (modelEdit.ts).
+FIXED_VALUE = re.compile(r"^[ \t\r\n]*(-?[0-9]+(\.[0-9]+)?|'([^']|'')*'|:[a-z_][a-z0-9_]*|null|true|false)[ \t\r\n]*$",
+                         re.IGNORECASE | re.ASCII)
+_CALL = re.compile(r"[A-Za-z_]\w*\s*\(")
+
 
 class TargetColumn(_Model):
     name: str
     expr: str = Field(description="SQL expression over the inputs, for example s.gross_currency")
     description: str | None = None
+    total: Total | None = Field(
+        None, description="The column is a total of the rows of each group (D223): the function around expr, or own "
+                          "when expr already holds its total, such as SUM(a) / COUNT(*). With a total in a mapping, the "
+                          "columns without one say what a group is")
 
     @field_validator("name")
     @classmethod
@@ -744,6 +795,8 @@ class ModelSpec(_Quiet):
                 if j.input in seen:
                     raise ValueError(f"input {j.input!r} is joined twice")
                 for k in j.on:
+                    if k.left is None:
+                        continue
                     left_alias = k.left.split(".", 1)[0]
                     if left_alias not in seen:
                         raise ValueError(f"join key {k.left!r} must name an input joined before {j.input!r}")
@@ -754,6 +807,9 @@ class ModelSpec(_Quiet):
             missing = [k for k in self.key if k not in names and k not in [c.column for c in self.codes]]
             if missing:
                 raise ValueError(f"key columns {missing} are not target columns")
+            if total := next((c.name for c in m.columns if c.total and c.name in self.key), None):
+                raise ValueError(f"{total} is a total, so it cannot be a key column. The key is made of the columns that "
+                                 "the rows are grouped by")
         for i in self.inputs:
             strange = [k for k in i.touches if k not in self.key] if isinstance(i.touches, dict) else []
             if strange:
@@ -865,15 +921,54 @@ def _why_not_live(spec: ModelSpec) -> str | None:
     return None
 
 
+def group_by(m: Mapping) -> list[str] | None:
+    """The expressions that say what one row of a mapping with totals is (D223); None for a mapping with no total. A
+    fixed value needs no place in it, and the same expression is there once."""
+    if not any(c.total for c in m.columns):
+        return None
+    return list(dict.fromkeys(c.expr.strip() for c in m.columns if not c.total and not FIXED_VALUE.match(c.expr)))
+
+
+def mapping_problem(m: Mapping) -> str | None:
+    """Why this mapping cannot build, in words for the page, where the engine would only give its own error: a column
+    that holds a total such as SUM() and is not marked as one (D223). A running total (OVER) and a total inside a
+    query in brackets are plain values. A mapping of such columns and fixed values only is one row of totals, as it
+    always was."""
+    if any(c.total for c in m.columns):
+        plain = [c for c in m.columns if not c.total]
+    else:
+        plain = list(m.columns)
+    holds = [c for c in plain if _holds_total(c.expr)]
+    if not holds or (len(plain) == len(m.columns) and all(c in holds or FIXED_VALUE.match(c.expr) for c in plain)):
+        return None
+    return (f"The column {holds[0].name} holds a total of many rows, such as SUM() or COUNT(). Under Total, choose "
+            f"\"Own formula with totals\" for it. Or choose Sum, Count or another total there, and leave only "
+            f"the column in the expression.")
+
+
+def _holds_total(expr: str) -> bool:
+    if not _CALL.search(expr):
+        return False
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        tree = sqlglot.parse_one(f"SELECT {expr}", read="duckdb")
+    except Exception:  # noqa: BLE001 - an expression that does not parse is for the engine to explain
+        return False
+    return any(a.find_ancestor(exp.Window) is None and a.find_ancestor(exp.Select) is tree for a in tree.find_all(exp.AggFunc))
+
+
 def compile_mapping(m: Mapping) -> str:
     """Turn a mapping into one plain SELECT (standard SQL, so the Spark engine can run it later)."""
-    cols = ",\n  ".join(f"{c.expr} AS {c.name}" for c in m.columns)
+    cols = ",\n  ".join(f"{TOTAL_SQL[c.total].format(c.expr) if c.total else c.expr} AS {c.name}" for c in m.columns)
     sql = f"SELECT\n  {cols}\nFROM {m.primary}"
     for j in m.joins:
-        cond = " AND ".join(f"{k.left} = {j.input}.{k.right}" for k in j.on)
-        sql += f"\n{'LEFT JOIN' if j.how == 'left' else 'JOIN'} {j.input} ON {cond}"
+        sql += f"\n{'LEFT JOIN' if j.how == 'left' else 'JOIN'} {j.input} ON {j.condition()}"
     if m.filters:
         sql += "\nWHERE " + "\n  AND ".join(f"({f})" for f in m.filters)
+    if groups := group_by(m):
+        sql += "\nGROUP BY\n  " + ",\n  ".join(groups)
     return sql
 
 
