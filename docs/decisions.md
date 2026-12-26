@@ -1751,6 +1751,16 @@ Alternatives: find the totals from the text of each expression, with no field. T
 Extends: D50 (visual mapping), D115 (the Aggregate step, which stays for models in steps).
 Revisit if: a filter on a total is needed on the Visual tab, or the model runner of LUMEN refuses a spec with `total` (it runs the compiled SQL).
 
+## D224. The columns of a visual mapping are chosen with ticks
+- **"Choose columns" sits above the target columns.** It shows each input with its columns and a tick box. A tick adds the column as a target column, `short_name.column`. When another target column has its name, the new one is named `short_name_column`.
+- **Without the tick the column goes**, also from the key. Only a plain copy of the column is removed. A worked-out column that reads it, and a total of it, stay.
+- "All" and "None" do the same for every column of one input. A search box narrows the lists. The columns of an input that is not joined yet cannot be ticked, and the list says to join it first.
+- Nothing changes in the spec. The ticks only edit the target columns of the draft (`modelEdit.tickColumn`, `tickAll`, `ColumnTicks.tsx`).
+Why: the suggestion maps every column of every input, 38 in a model of three tables. A person who wanted eleven of them clicked the bin 27 times. With the list it is "None" for an input and a tick for each column that is wanted.
+Alternatives: a suggestion that maps no column. A copy of the primary input is the most common start, and the person would add each column by hand. A tick box on each row of the target columns with one "Remove ticked" button. It helps to remove, but not to add.
+Extends: D50 (visual mapping), D223.
+Revisit if: inputs with hundreds of columns make the lists slow.
+
 ## Open
 - Time zones in a file (D220): LUMEN reads the zone codes with its own code, and needs the same list before such a file loads in AWS. The columns of a JSON child table have no time zone choice in the form yet
 - History in AWS (D219): PRISM does not see a job that somebody copied into a repository by hand under another folder, or a second open pull request of the same reader

@@ -44,6 +44,7 @@ import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
 import { BUILD_NAME, TOTAL_CHOICES, addInput, aliasProblem, bringBack, compileMapping, emptySpec, groupColumns, hasBuild, keepsHistory, type CheckChange, leftColumns, nextPair, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, setPrimary, setTotal, toSql, totalChoice, type TotalChoice, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
+import { ColumnTicks } from "./ColumnTicks";
 import { ModelDayCheck } from "./ModelDayCheck";
 import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
@@ -301,6 +302,8 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
         />
       </div>
 
+      <ColumnTicks spec={spec} setSpec={setSpec} columnsOf={columnsOf} />
+
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <div className="text-sm font-medium">Target columns ({m.columns.length})</div>
@@ -321,9 +324,9 @@ function VisualBuilder({ spec, setSpec, columnsOf, keyOf, onSuggest, suggesting 
           <table className="w-full text-sm">
             <thead className="sticky top-0 bg-muted text-xs text-muted-foreground">
               <tr>
-                <th className="px-2 py-1.5 text-left font-medium">Key</th>
-                <th className="px-2 py-1.5 text-left font-medium">Name</th>
-                <th className="px-2 py-1.5 text-left font-medium" title="Choose a total to get one row for each group, not one row for each input row.">Total</th>
+                <th className="w-12 px-2 py-1.5 text-left font-medium">Key</th>
+                <th className="w-64 px-2 py-1.5 text-left font-medium">Name</th>
+                <th className="w-60 px-2 py-1.5 text-left font-medium" title="Choose a total to get one row for each group, not one row for each input row.">Total</th>
                 <th className="px-2 py-1.5 text-left font-medium">Expression</th>
                 <th />
               </tr>

@@ -153,6 +153,37 @@ export function setTotal(spec: ModelSpec, index: number, choice: TotalChoice): M
   return { ...spec, key, build: { ...spec.build, mapping: { ...m, columns } } };
 }
 
+// The tick list of columns (D224) ---------------------------------------------------------------------
+
+const copies = (c: TargetColumn, alias: string, column: string) => !c.total && c.expr.trim() === `${alias}.${column}`;
+
+/** Whether a column of an input is a target column as it is: not worked out, and not a total. */
+export const isTicked = (m: ModelMapping, alias: string, column: string): boolean => m.columns.some((c) => copies(c, alias, column));
+
+function ticked(spec: ModelSpec, alias: string, columns: string[], on: boolean): ModelSpec {
+  const m = spec.build.mapping;
+  if (!m) return spec;
+  if (!on) {
+    const gone = m.columns.filter((c) => columns.some((col) => copies(c, alias, col)));
+    if (!gone.length) return spec;
+    const left = m.columns.filter((c) => !gone.includes(c));
+    return { ...spec, key: spec.key.filter((k) => left.some((c) => c.name === k)), build: { ...spec.build, mapping: { ...m, columns: left } } };
+  }
+  const added = [...m.columns];
+  for (const column of columns.filter((col) => !isTicked(m, alias, col))) {
+    const taken = added.map((c) => c.name);
+    added.push({ name: taken.includes(column) ? uniqueName(`${alias}_${column}`, taken) : column, expr: `${alias}.${column}` });
+  }
+  return added.length === m.columns.length ? spec : { ...spec, build: { ...spec.build, mapping: { ...m, columns: added } } };
+}
+
+/** A tick on a column of an input: the column becomes a target column, under the name of the input when another
+ *  column has its name. Without the tick it goes, also from the key. A worked-out column and a total stay. */
+export const tickColumn = (spec: ModelSpec, alias: string, column: string, on: boolean): ModelSpec => ticked(spec, alias, [column], on);
+
+/** The same for every column of an input. */
+export const tickAll = (spec: ModelSpec, alias: string, columns: string[], on: boolean): ModelSpec => ticked(spec, alias, columns, on);
+
 /** Same SQL as core's compile_mapping, for "Edit as SQL" without a round trip. */
 export function compileMapping(m: ModelMapping): string {
   const cols = m.columns.map((c) => `${c.total ? TOTAL_SQL[c.total](c.expr) : c.expr} AS ${c.name}`).join(",\n  ");
